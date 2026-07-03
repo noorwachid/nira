@@ -1,0 +1,10 @@
+call()!
+
+object.x! # getter error propagation
+
+object.x = 1! # setter error propagation
+
+call() or {
+	print("error occured here")
+	return
+}

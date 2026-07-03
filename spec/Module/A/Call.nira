@@ -1,0 +1,3 @@
+func call() {
+	print("hello from module A")
+}

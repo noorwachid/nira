@@ -1,0 +1,17 @@
+if true {
+	print("true")
+}
+
+if false {
+	print("false")
+} else {
+	print("true")
+}
+
+if false {
+	print("false")
+} else if false {
+	print("still false")
+} else {
+	print("true")
+}

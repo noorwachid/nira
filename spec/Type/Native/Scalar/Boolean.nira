@@ -1,0 +1,5 @@
+var x Bool
+# the default initialization value is false
+
+x = true
+x = false

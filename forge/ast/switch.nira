@@ -1,0 +1,11 @@
+switch x {
+	case 1 {
+		print("one")
+	}
+	case 1, 2, 3 {
+		print("mid")
+	}
+	case {
+		print("default")
+	}
+}

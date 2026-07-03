@@ -1,0 +1,85 @@
+# nira run --c-library raylib C.nira
+
+# # platform dependent c types
+# var cChar C.Char
+# var cShort C.Short
+# var cInt C.Int
+# var cLong C.Long
+# var cLongLong C.LongLong
+#
+# var cUChar C.UChar
+# var cUShort C.UShort
+# var cUInt C.UInt
+# var cULong C.ULong
+# var cULongLong C.ULongLong
+#
+# var cFloat C.Float
+# var cDouble C.Double
+# var cLongDouble C.LongDouble
+#
+# var cPointer C.Pointer<C.Char>
+# var cAnyPointer C.AnyPointer # void*
+#
+# var cString C.String # type helper to convert native string to null terminated c string
+
+# var size = C.Size
+# var pointerDiff = C.PointerDiff
+# 
+# the rest of type is match exacly nira type e.g. int32_t -> Int32, uint32_t -> UInt32
+
+foreign C {
+	# enum Enum {
+	#     a, b, c,
+	# }
+	enum Enum {
+		a,
+		b,
+		c,
+	}
+
+	# foreign struct or foreign union fields 
+	# cannot have managed type like String, Array, HashTable, Class etc
+	# 
+	# struct Struct {
+	#     int i;
+	#     float f;
+	#     char *c;
+	#     int d[100];
+	# };
+	struct Struct {
+		var i C.Int
+		var f C.Float
+		var c C.Pointer<C.Char>
+		var d C.Array<C.Int, 100>
+	}
+
+	# union Union {
+	#     int i;
+	#     float f;
+	# };
+	union Union {
+		var i C.Int
+		var f C.Float
+	}
+
+	# external variable
+	var readonlyMemoryOffset C.Char
+
+	# function
+	func callMe(message C.String) C.Int
+
+	var pointer C.Pointer<C.Int>
+
+	# function pointer, last template parameter of CFunc is the return type
+	func setErrorCallback(callback C.Func<C.Int, C.Int, C.String, Void>)
+}
+
+callMe("hello world")
+
+var value C.Int = 10
+var pointer C.Pointer<C.Int>
+pointer = C.addressOf(value)
+pointer.value = 20
+
+print("value: \{value}") # 20
+

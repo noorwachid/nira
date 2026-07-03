@@ -1,0 +1,31 @@
+class Person {
+	# create method is required
+	create (name String) {
+		self.name = name
+		print("\{name} is born")
+	}
+
+	# field
+	var name String
+
+	var alias String {
+		get {
+			return name
+		}
+	}
+
+	# method
+	func greet() {
+		print("hi! my name is \{name}.")
+	}
+
+	# destroy method
+	destroy {
+		print("\{name} is dead")
+	}
+}
+
+var a = Person("jack")
+a.greet()
+print(a.alias)
+

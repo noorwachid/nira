@@ -1,0 +1,16 @@
+var x [Int] = [1, 2, 3]
+
+x = [1, 2, 3]
+x = [1]
+x = []
+
+var animals = [
+	"donkey",
+	"fish",
+	"gorilla",
+]
+
+animals[1] = "horse"
+
+print(animals[1])
+

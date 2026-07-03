@@ -1,0 +1,29 @@
+class Component {
+	var value Int
+	create (newValue Int) {
+		value = newValue
+	}
+
+	func call() {
+	}
+}
+
+var x Component? = Component(123)
+
+if x != null {
+	print("got value: \{x.value}")
+}
+
+if x != null {
+	print("got value: \{x.value}")
+} else {
+	print("got null")
+}
+
+x = null
+
+if x == null {
+	print("got null")
+} else {
+	print("got value: \{x.value}")
+}

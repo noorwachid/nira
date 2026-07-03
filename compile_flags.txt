@@ -1,0 +1,5 @@
+-I./source
+-I./vendor/wx/source
+-std=c++17
+-xc++
+

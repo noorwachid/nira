@@ -1,0 +1,15 @@
+var x Int
+# the default initialization value is 0
+
+x = 1
+x = 1'000
+x = 1'000'000
+
+x = 0b101 # binary literal
+x = 0o101 # octal literal
+x = 0x101 # hexadecimal literal
+
+x = 'A' # byte literal
+
+Int.minValue
+Int.maxValue

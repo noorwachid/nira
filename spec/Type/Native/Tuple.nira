@@ -1,0 +1,13 @@
+var packed (Int, String) = (1, "hello")
+
+# tuple can be accessed through field
+packed.a
+packed.b
+
+# or through unpacking declaration
+# var x, y = packed
+
+# # or through unpacking assignment
+# x, y = (2, "world")
+
+var point (x Int, y Int) = (x: 1, y: 2)

@@ -1,0 +1,19 @@
+# field or property
+enemy.x
+
+enemy.weapon.x
+
+# subscript
+items[1]
+
+# call
+start()
+
+# method call
+enemy.attack()
+
+# module
+Math.Constant.pi
+
+
+

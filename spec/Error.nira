@@ -1,0 +1,70 @@
+# `Error` is base class that can be used to create error
+
+func divide(a Int, b Int) Int! {
+	if b == 0 {
+		return Error("cannot divide by zero")
+	}
+	return a / b
+}
+
+func wrapDivide(a Int, b Int) Int! {
+	# propagate error
+	var result = divide(a, b)!
+	return result
+}
+
+# handle error
+var result = divide(10, 0) or {
+	print("error: \{error.message}")
+	return
+}
+
+func sideEffect()! {
+	if true {
+		return
+	}
+	return Error("something went wrong")
+}
+
+func wrapSideEffect()! {
+	sideEffect()!
+}
+
+sideEffect() or {
+	print("error: \{error.message}")
+	return
+}
+
+class CouldError {
+	create()! {
+		throw()!
+	}
+	func wrap()! {
+		throw()!
+	}
+	var value Int {
+		get! {
+			throw()!
+			return 1
+		}
+		set! {
+			throw()!
+		}
+	}
+	func throw()! {
+		return Error("something went wrong")
+	}
+}
+
+var ce = CouldError()!
+
+var x = ce.value!
+
+# if the value of setter could fail 
+# you must split the value fail check in different line
+ce.value = x!
+
+ce.value = x or {
+	# ...
+	return
+}

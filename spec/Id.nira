@@ -1,0 +1,4 @@
+var z Int = 1 # formal declaration
+var x Int # Int default value is 0
+var y = 1 # the compiler infer the type
+# const w = 10 # one time assignment

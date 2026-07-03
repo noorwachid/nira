@@ -1,0 +1,8 @@
+(x) # paren
+(x, y) # tuple
+(x) -> x # closure
+(x, y) -> x + y # closure
+
+x # id
+x -> x # closure
+

@@ -1,0 +1,11 @@
+# construction
+Vector2<Float>(1.0, 2.0)
+
+# func call
+add<Float>(1.0, 2.0)
+
+# method call
+scene.instanciate<T>()
+
+# static field or property
+Module.Constant<Float>.pi

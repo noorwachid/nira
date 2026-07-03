@@ -1,0 +1,18 @@
+if true {
+	print("got you!")
+}
+
+if false {
+	print("i did not get you")
+} else {
+	print("got you!")
+}
+
+if false {
+	print("i did not get you")
+} else if true {
+	print("got you!")
+} else {
+	print("i did not get you")
+}
+

@@ -1,0 +1,43 @@
+# by default class cannot be inherited
+
+open class Animal {
+	var name String
+	create (name String) {
+		self.name = name
+		print("creating animal \{name}")
+	}
+
+	func describe() {
+		print("this is \{name}")
+	}
+}
+
+open class Bear: Animal {
+	create(name String) {
+		base(name)
+	}
+
+	func wrap() {
+		describe()
+	}
+}
+
+class Panda: Bear {
+}
+
+var a = Animal("ant")
+a.describe()
+
+var p = Panda("panda")
+p.describe()
+p.wrap()
+
+
+# implicit upcast
+
+var b Animal = Bear("bear1")
+b = Bear("bear2")
+
+func ret() Animal {
+	return Bear("bear3")
+}

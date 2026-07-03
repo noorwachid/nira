@@ -1,0 +1,20 @@
+var closure0 () -> Int = () -> 10
+var closure1 (Int) -> Int = (x) -> x * x
+var closure1alt Int -> Int = x -> x * x
+var closure2 (Int, Int) -> Int = (x, y) -> x * y
+var closure2long (Int, Int) -> Int = (x, y) -> {
+	return x * y
+}
+
+func generate() () -> Void {
+	var x = 10
+	return () -> {
+		var y = 1
+		print("x: \{x}, y: \{y}")
+	}
+}
+
+var closure = generate()
+
+closure()
+

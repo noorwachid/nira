@@ -1,0 +1,32 @@
+struct Name {
+	var first String
+	create (first String) {
+		self.first = first
+	}
+	func getFirst() String {
+		return first
+	}
+}
+
+struct Person {
+	# create method is required
+	create (name Name) {
+		self.name = name
+	}
+
+	# field
+	var name Name
+
+	# method
+	func getName() Name {
+		return name
+	}
+
+	func indirection() Name {
+		return getName()
+	}
+}
+
+var p = Person(Name("jack"))
+print(p.getName().getFirst())
+

@@ -1,0 +1,14 @@
+"hello world".count
+# 11
+
+var x = "hello world"
+
+x.count
+# 11
+
+x.append("!")
+# "hello world!"
+
+"hello world".slice(1, 4)
+# "ello"
+

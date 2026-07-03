@@ -1,0 +1,9 @@
+enum Status {
+	todo = 1,
+	inProgress,
+	done,
+}
+
+var status = Status.inProgress
+var dot Status = .inProgress
+

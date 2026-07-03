@@ -1,0 +1,14 @@
+typealias Unit = Int
+typealias UnitA = (Int)
+typealias Optional = Int?
+typealias Error = Int!
+typealias Array = [Int]
+typealias HashTable = [String: Int]
+typealias Tuple = (Int, Float, String)
+typealias NamedTuple = (x Int, y Float, z String)
+typealias Closure = () -> Int
+typealias Closure1 = (Int) -> Int
+typealias Closure1A = Int -> Int
+typealias Closure2 = (Int, Int) -> Int
+typealias Generic = Awesome<T>
+typealias Generic2 = Awesome<A, B>

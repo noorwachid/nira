@@ -1,0 +1,33 @@
+var x = ""
+
+x = "quick brown fox jumps over the lazy dog"
+
+print(x)
+
+# multiline
+# create minimum """ three double quotes followed by new lines
+# if the string contains """ create the string with """" or more
+var y = (
+	"""
+	hello darkness my old friend
+	i've come to talk with you again
+	"""
+)
+
+# # escape sequence
+x = "\" quote"
+x = "\\ backslash"
+x = "\r cariage return"
+x = "\n line feed"
+x = "\t tab"
+# x = "\xFF ascii hex value"
+
+var byte Byte
+byte = '\''
+byte = '\\'
+byte = '\r'
+byte = '\n'
+byte = '\t'
+
+var first = x[0]
+x[0] = first

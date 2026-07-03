@@ -1,0 +1,46 @@
+var x Int
+
+x = -x
+x = 1 + 2
+x = 1 - 2
+x = 1 * 2
+x = 1 / 2
+x = 1 % 2
+
+x += 2 # shorthand for x = x + 2
+x -= 2
+x *= 2
+x /= 2
+x %= 2
+
+x++ # short hand for x = x + 1
+x--
+
+x = ~x
+x = 1 & 2
+x = 1 | 2
+x = 1 ^ 2
+x = 1 << 2
+x = 1 >> 2
+
+var y Float
+
+y = -y
+y = 1.0 + 2.0
+y = 1.0 - 2.0
+y = 1.0 * 2.0
+y = 1.0 / 2.0
+
+var z Bool
+
+z = !true
+z = true && false
+z = true || false
+
+z = 1 == 2
+z = 1 != 2
+z = 1 < 2
+z = 1 <= 2
+z = 1 > 2
+z = 1 >= 2
+
