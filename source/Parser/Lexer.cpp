@@ -1,7 +1,7 @@
-#include "parser/lexer.h"
+#include "Parser/Lexer.h"
 
 struct Lexer {
-	Array<Token> tokens;
+	List<Token> tokens;
 	int index;
 	int indexMarked;
 
@@ -10,9 +10,9 @@ struct Lexer {
 	int column;
 	int columnMarked;
 
-	StringSpan source;
+	Span<Byte> source;
 
-	void SetSource(StringSpan s) {
+	void SetSource(Span<Byte> s) {
 		source = s;
 		index = 0;
 		line = 0;
@@ -490,7 +490,7 @@ struct Lexer {
 	}
 };
 
-Array<Token> lex(StringSpan source) {
+List<Token> lex(Span<Byte> source) {
 	Lexer lex;
 	lex.SetSource(source);
 	while (lex.isInsideBound()) {

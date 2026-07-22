@@ -1,6 +1,7 @@
-#include "parser/range.h"
-#include "wx/stringspan.h"
-#include "wx/array.h"
+#include "Parser/Pos.h"
+#include "Wx/Numeric.h"
+#include "Wx/Span.h"
+#include "Wx/List.h"
 
 enum TokenKind {
 	TokenKind_Invalid,
@@ -79,9 +80,9 @@ enum TokenKind {
 struct Token {
 	TokenKind kind;
 	Range range;
-	StringSpan content;
+	Span<Byte> content;
 };
 
-Array<Token> lex(StringSpan content);
+List<Token> lex(Span<Byte> content);
 
 char const* enum_c(TokenKind kind);

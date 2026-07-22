@@ -5,16 +5,14 @@ project(nira)
 
 add_executable(nira
 	"source/main.cpp"
-	"source/parser/lexer.cpp"
+	"source/Parser/Lexer.cpp"
 )
 
 target_include_directories(nira PUBLIC
 	"source"
-	"vendor/wx/source"
+	"vendor/wxcore/source"
 )
 
-add_subdirectory("vendor/wx")
+add_subdirectory("vendor/wxcore")
 
-target_link_libraries(nira PUBLIC
-	wx
-)
+target_link_libraries(nira PRIVATE wxcore)
