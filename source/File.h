@@ -3,4 +3,4 @@
 #include "Wx/String.h"
 #include "Wx/List.h"
 
-List<Byte> ReadFile(String const& path);
+List<Byte> readFile(String const& path);

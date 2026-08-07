@@ -12,16 +12,16 @@ struct Lexer {
 
 	Span<Byte> source;
 
-	void SetSource(Span<Byte> s) {
+	void setSource(Span<Byte> s) {
 		source = s;
 		index = 0;
 		line = 0;
 		column = 0;
-		Mark();
+		mark();
 	}
 
-	void Parse() {
-		switch (GetByte()) {
+	void parse() {
+		switch (getByte()) {
 			case 'a': case 'b': case 'c': case 'd': case 'e':
 			case 'f': case 'g': case 'h': case 'i': case 'j':
 			case 'k': case 'l': case 'm': case 'n': case 'o':
@@ -34,413 +34,413 @@ struct Lexer {
 			case 'P': case 'Q': case 'R': case 'S': case 'T':
 			case 'U': case 'V': case 'W': case 'X': case 'Y':
 			case 'Z': case '_':
-				ParseSymbol();
+				parseSymbol();
 				break;
 
 			case '0': case '1': case '2': case '3': case '4':
 			case '5': case '6': case '7': case '8': case '9':
-				Mark();
-				ParseInt();
+				mark();
+				parseInt();
 				break;
 
 			case '\'':
-				ParseByte();
+				parseByte();
 				break;
 
 			case '"':
-				ParseString();
+				parseString();
 				break;
 
 			case '+':
-				Mark();
-				Advance();
-				if (InBound()) {
-					if (GetByte() == '+') {
-						AdvanceAndAdd(TokenKind::PlusPlus);
+				mark();
+				advance();
+				if (inBound()) {
+					if (getByte() == '+') {
+						advanceAndAdd(TokenKind::PlusPlus);
 						break;
 					}
-					if (GetByte() == '=') {
-						AdvanceAndAdd(TokenKind::AddSelf);
+					if (getByte() == '=') {
+						advanceAndAdd(TokenKind::AddSelf);
 						break;
 					}
 				}
-				Add(TokenKind::Plus);
+				add(TokenKind::Plus);
 				break;
 			case '-':
-				Mark();
-				Advance();
-				if (InBound()) {
-					if (IsDigit(GetByte())) {
-						ParseInt();
+				mark();
+				advance();
+				if (inBound()) {
+					if (isDigit(getByte())) {
+						parseInt();
 						break;
 					}
-					if (GetByte() == '-') {
-						AdvanceAndAdd(TokenKind::MinusMinus);
+					if (getByte() == '-') {
+						advanceAndAdd(TokenKind::MinusMinus);
 						break;
 					}
-					if (GetByte() == '>') {
-						AdvanceAndAdd(TokenKind::Arrow);
+					if (getByte() == '>') {
+						advanceAndAdd(TokenKind::Arrow);
 						break;
 					}
-					if (GetByte() == '=') {
-						AdvanceAndAdd(TokenKind::SubstractSelf);
+					if (getByte() == '=') {
+						advanceAndAdd(TokenKind::SubstractSelf);
 						break;
 					}
 				}
-				Add(TokenKind::Minus);
+				add(TokenKind::Minus);
 				break;
 			case '*':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '=') {
-					AdvanceAndAdd(TokenKind::MultiplySelf);
+				mark();
+				advance();
+				if (inBound() && getByte() == '=') {
+					advanceAndAdd(TokenKind::MultiplySelf);
 					break;
 				}
-				Add(TokenKind::Asterisk);
+				add(TokenKind::Asterisk);
 				break;
 			case '/':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '=') {
-					AdvanceAndAdd(TokenKind::MultiplySelf);
+				mark();
+				advance();
+				if (inBound() && getByte() == '=') {
+					advanceAndAdd(TokenKind::MultiplySelf);
 					break;
 				}
-				Add(TokenKind::Slash);
+				add(TokenKind::Slash);
 				break;
 			case '%':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '=') {
-					AdvanceAndAdd(TokenKind::ModuloSelf);
+				mark();
+				advance();
+				if (inBound() && getByte() == '=') {
+					advanceAndAdd(TokenKind::ModuloSelf);
 					break;
 				}
-				Add(TokenKind::Percent);
+				add(TokenKind::Percent);
 				break;
 
 			case '|':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '|') {
-					AdvanceAndAdd(TokenKind::LogicOr);
+				mark();
+				advance();
+				if (inBound() && getByte() == '|') {
+					advanceAndAdd(TokenKind::LogicOr);
 					break;
 				}
-				Add(TokenKind::Pipe);
+				add(TokenKind::Pipe);
 				break;
 			case '&':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '&') {
-					AdvanceAndAdd(TokenKind::LogicAnd);
+				mark();
+				advance();
+				if (inBound() && getByte() == '&') {
+					advanceAndAdd(TokenKind::LogicAnd);
 					break;
 				}
-				Add(TokenKind::Ampersand);
+				add(TokenKind::Ampersand);
 				break;
 			case '^':
-				Mark();
-				AdvanceAndAdd(TokenKind::Caret);
+				mark();
+				advanceAndAdd(TokenKind::Caret);
 				break;
 			case '~':
-				Mark();
-				AdvanceAndAdd(TokenKind::Tilde);
+				mark();
+				advanceAndAdd(TokenKind::Tilde);
 				break;
 
 			case '<':
-				Mark();
-				Advance();
-				if (InBound()) {
-					if (GetByte() == '<') {
-						AdvanceAndAdd(TokenKind::ShiftLeft);
+				mark();
+				advance();
+				if (inBound()) {
+					if (getByte() == '<') {
+						advanceAndAdd(TokenKind::ShiftLeft);
 						break;
 					}
-					if (GetByte() == '=') {
-						AdvanceAndAdd(TokenKind::LessEqual);
+					if (getByte() == '=') {
+						advanceAndAdd(TokenKind::LessEqual);
 						break;
 					}
 				}
-				Add(TokenKind::Less);
+				add(TokenKind::Less);
 				break;
 
 			case '>':
-				Mark();
-				Advance();
-				if (InBound()) {
-					if (GetByte() == '>') {
-						AdvanceAndAdd(TokenKind::ShiftRight);
+				mark();
+				advance();
+				if (inBound()) {
+					if (getByte() == '>') {
+						advanceAndAdd(TokenKind::ShiftRight);
 						break;
 					}
-					if (GetByte() == '=') {
-						AdvanceAndAdd(TokenKind::GreaterEqual);
+					if (getByte() == '=') {
+						advanceAndAdd(TokenKind::GreaterEqual);
 						break;
 					}
 				}
-				Add(TokenKind::Greater);
+				add(TokenKind::Greater);
 				break;
 
 			case '=':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '=') {
-					AdvanceAndAdd(TokenKind::Equal);
+				mark();
+				advance();
+				if (inBound() && getByte() == '=') {
+					advanceAndAdd(TokenKind::Equal);
 					break;
 				}
-				Add(TokenKind::Assign);
+				add(TokenKind::Assign);
 				break;
 			case '!':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '=') {
-					AdvanceAndAdd(TokenKind::NotEqual);
+				mark();
+				advance();
+				if (inBound() && getByte() == '=') {
+					advanceAndAdd(TokenKind::NotEqual);
 					break;
 				}
-				Add(TokenKind::ExclMark);
+				add(TokenKind::ExclMark);
 				break;
 			case '?':
-				Mark();
-				AdvanceAndAdd(TokenKind::QuestMark);
+				mark();
+				advanceAndAdd(TokenKind::QuestMark);
 				break;
 			case '.':
-				Mark();
-				Advance();
-				if (InBound() && GetByte() == '.') {
-					Advance();
-					if (InBound()) {
-						if (GetByte() == '.') {
-							AdvanceAndAdd(TokenKind::DotDotDot);
+				mark();
+				advance();
+				if (inBound() && getByte() == '.') {
+					advance();
+					if (inBound()) {
+						if (getByte() == '.') {
+							advanceAndAdd(TokenKind::DotDotDot);
 							break;
 						}
-						if (GetByte() == '<') {
-							AdvanceAndAdd(TokenKind::DotDotLess);
+						if (getByte() == '<') {
+							advanceAndAdd(TokenKind::DotDotLess);
 							break;
 						}
 					}
 					// TODO: invalid syntax `..`
 				}
-				Add(TokenKind::Dot);
+				add(TokenKind::Dot);
 				break;
 			case ',':
-				Mark();
-				AdvanceAndAdd(TokenKind::Comma);
+				mark();
+				advanceAndAdd(TokenKind::Comma);
 				break;
 
 			case ':':
-				Mark();
-				AdvanceAndAdd(TokenKind::Colon);
+				mark();
+				advanceAndAdd(TokenKind::Colon);
 				break;
 			case ';':
-				Mark();
-				AdvanceAndAdd(TokenKind::Semicolon);
+				mark();
+				advanceAndAdd(TokenKind::Semicolon);
 				break;
 
 			case '(':
-				Mark();
-				AdvanceAndAdd(TokenKind::ParenOpen);
+				mark();
+				advanceAndAdd(TokenKind::ParenOpen);
 				break;
 			case ')':
-				Mark();
-				AdvanceAndAdd(TokenKind::ParenClose);
+				mark();
+				advanceAndAdd(TokenKind::ParenClose);
 				break;
 			case '[':
-				Mark();
-				AdvanceAndAdd(TokenKind::SquareOpen);
+				mark();
+				advanceAndAdd(TokenKind::SquareOpen);
 				break;
 			case ']':
-				Mark();
-				AdvanceAndAdd(TokenKind::SquareClose);
+				mark();
+				advanceAndAdd(TokenKind::SquareClose);
 				break;
 			case '{':
-				Mark();
-				AdvanceAndAdd(TokenKind::CurlyOpen);
+				mark();
+				advanceAndAdd(TokenKind::CurlyOpen);
 				break;
 			case '}':
-				Mark();
-				AdvanceAndAdd(TokenKind::CurlyClose);
+				mark();
+				advanceAndAdd(TokenKind::CurlyClose);
 				break;
 			
 			case '#':
-				Advance();
-				while (InBound() && GetByte() != '\n') {
-					Advance();
+				advance();
+				while (inBound() && getByte() != '\n') {
+					advance();
 				}
 				break;
 
 			case '\r':
 			case '\n':
-				Mark();
-				while (InBound() && (GetByte() == '\n' || GetByte() == '\r')) {
-					Advance();
+				mark();
+				while (inBound() && (getByte() == '\n' || getByte() == '\r')) {
+					advance();
 				}
 				break;
 
 			default:
-				Advance();
+				advance();
 				break;
 		}
 	}
 
-	void ParseSymbol() {
-		Mark();
-		while (InBound() && IsSymbol(GetByte())) {
-			Advance();
+	void parseSymbol() {
+		mark();
+		while (inBound() && isSymbol(getByte())) {
+			advance();
 		}
-		Add(TokenKind::Symbol);
-		if (InBound() && GetByte() == '<') {
-			ParseGeneric();
+		add(TokenKind::Symbol);
+		if (inBound() && getByte() == '<') {
+			parseGeneric();
 		}
 	}
 
-	void ParseGeneric() {
-		Mark();
-		AdvanceAndAdd(TokenKind::AngleOpen);
-		while (InBound()) {
-			Mark();
-			if (GetByte() == '>') {
-				AdvanceAndAdd(TokenKind::AngleClose);
+	void parseGeneric() {
+		mark();
+		advanceAndAdd(TokenKind::AngleOpen);
+		while (inBound()) {
+			mark();
+			if (getByte() == '>') {
+				advanceAndAdd(TokenKind::AngleClose);
 				break;
 			}
-			Parse();
+			parse();
 		}
 	}
 
-	void ParseInt() {
-		while (InBound() && (IsDigit(GetByte()) || GetByte() == '\'')) {
-			Advance();
+	void parseInt() {
+		while (inBound() && (isDigit(getByte()) || getByte() == '\'')) {
+			advance();
 		}
-		if (InBound() && GetByte() == '.') {
-			Advance();
-			while (InBound() && (IsDigit(GetByte()) || GetByte() == '\'')) {
-				Advance();
+		if (inBound() && getByte() == '.') {
+			advance();
+			while (inBound() && (isDigit(getByte()) || getByte() == '\'')) {
+				advance();
 			}
-			Add(TokenKind::Float);
+			add(TokenKind::Float);
 			return;
 		}
-		Add(TokenKind::Int);
+		add(TokenKind::Int);
 	}
 
-	void ParseByte() {
-		Mark();
-		Advance();
-		if (!InBound()) {
+	void parseByte() {
+		mark();
+		advance();
+		if (!inBound()) {
 			return;
 		}
-		Byte b = GetByte();
+		Byte b = getByte();
 		if (b > 31 && b < 127 && b != '\\') {
-			Advance();
-			if (InBound()) {
-				if (GetByte() == '\'') {
-					AdvanceAndAdd(TokenKind::Byte);
+			advance();
+			if (inBound()) {
+				if (getByte() == '\'') {
+					advanceAndAdd(TokenKind::Byte);
 					return;
 				}
 			}
-			Add(TokenKind::Invalid);
+			add(TokenKind::Invalid);
 		} else if (b == '\\') {
-			Advance();
-			if (InBound()) {
-				if (GetByte() == '\'' || 
-					GetByte() == '\\' ||
-					GetByte() == 'n' ||
-					GetByte() == 'r' ||
-					GetByte() == 't') {
-					Advance();
-					if (InBound()) {
-						if (GetByte() == '\'') {
-							AdvanceAndAdd(TokenKind::ByteEscape);
+			advance();
+			if (inBound()) {
+				if (getByte() == '\'' || 
+					getByte() == '\\' ||
+					getByte() == 'n' ||
+					getByte() == 'r' ||
+					getByte() == 't') {
+					advance();
+					if (inBound()) {
+						if (getByte() == '\'') {
+							advanceAndAdd(TokenKind::ByteEscape);
 							return;
 						}
 					}
 					return;
 				}
 			}
-			Add(TokenKind::Invalid);
+			add(TokenKind::Invalid);
 		} else {
-			Add(TokenKind::Invalid);
+			add(TokenKind::Invalid);
 		}
 	}
 
-	void ParseString() {
-		Mark();
+	void parseString() {
+		mark();
 		int numberOfQuote = 0;
-		while (InBound() && GetByte() == '"') {
-			Advance();
+		while (inBound() && getByte() == '"') {
+			advance();
 			numberOfQuote++;
 		}
 		if (numberOfQuote == 2) {
-			Add(TokenKind::StringQuoteEmpty);
+			add(TokenKind::StringQuoteEmpty);
 			return;
 		}
-		Add(TokenKind::StringQuote);
+		add(TokenKind::StringQuote);
 
-		while (InBound()) {
-			Mark();
+		while (inBound()) {
+			mark();
 			int numberOfClosingQuote = 0;
-			if (GetByte() == '"') {
-				while (InBound() && GetByte() == '"') {
+			if (getByte() == '"') {
+				while (inBound() && getByte() == '"') {
 					numberOfClosingQuote++;
-					Advance();
+					advance();
 					if (numberOfQuote == numberOfClosingQuote) {
 						break;
 					}
 				}
 				if (numberOfQuote == numberOfClosingQuote) {
-					Add(TokenKind::StringQuote);
+					add(TokenKind::StringQuote);
 				} else {
-					Add(TokenKind::StringText);
+					add(TokenKind::StringText);
 				}
 				break;
 			}
-			if (GetByte() == '\\') {
-				Advance();
-				if (InBound()) {
-					if (GetByte() == '{') {
-						AdvanceAndAdd(TokenKind::StringInterpOpen);
-						while (InBound()) {
-							Mark();
-							if (GetByte() == '}') {
-								AdvanceAndAdd(TokenKind::StringInterpClose);
+			if (getByte() == '\\') {
+				advance();
+				if (inBound()) {
+					if (getByte() == '{') {
+						advanceAndAdd(TokenKind::StringInterpOpen);
+						while (inBound()) {
+							mark();
+							if (getByte() == '}') {
+								advanceAndAdd(TokenKind::StringInterpClose);
 								break;
 							}
-							Parse();
+							parse();
 						}
 						continue;
 					}
 
-					AdvanceAndAdd(TokenKind::StringEscape);
+					advanceAndAdd(TokenKind::StringEscape);
 					continue;
 				}
-				AdvanceAndAdd(TokenKind::Invalid);
+				advanceAndAdd(TokenKind::Invalid);
 				continue;
 			}
-			if (GetByte() == '\n') {
-				Advance();
+			if (getByte() == '\n') {
+				advance();
 				continue;
 			}
-			while (InBound() && !(GetByte() == '"' || GetByte() == '\\' || GetByte() == '\n')) {
-				Advance();
+			while (inBound() && !(getByte() == '"' || getByte() == '\\' || getByte() == '\n')) {
+				advance();
 			}
-			Add(TokenKind::StringText);
+			add(TokenKind::StringText);
 		}
 	}
 
-	Byte GetByte() {
+	Byte getByte() {
 		return source[index];
 	}
 
-	Byte GetNextByte(int count) {
+	Byte getNextByte(int count) {
 		return source[index + count];
 	}
 
-	bool InBound() {
-		return index < source.Count();
+	bool inBound() {
+		return index < source.count();
 	}
 
-	bool IsNextInBound(int count) {
-		return index + count < source.Count();
+	bool isNextInBound(int count) {
+		return index + count < source.count();
 	}
 
-	void Advance() {
-		if (GetByte() == '\n') {
+	void advance() {
+		if (getByte() == '\n') {
 			column++;
-			if (tokens.Count() == 0 || tokens.GetLast().kind != TokenKind::Newline) {
-				Add(TokenKind::Newline);
+			if (tokens.count() == 0 || tokens.getLast().kind != TokenKind::Newline) {
+				add(TokenKind::Newline);
 			}
 			line++;
 			column = 0;
@@ -450,17 +450,17 @@ struct Lexer {
 		index++;
 	}
 
-	void Mark() {
+	void mark() {
 		indexMarked = index;
 		lineMarked = line;
 		columnMarked = column;
 	}
 
-	bool IsWhitespace(Byte c) {
+	bool isWhitespace(Byte c) {
 		return (c == ' ' || c == '\t' || c == '\r');
 	}
 
-	bool IsSymbol(Byte c) {
+	bool isSymbol(Byte c) {
 		return (
 			(c >= 'a' && c <= 'z') ||
 			(c >= 'A' && c <= 'Z') ||
@@ -469,37 +469,37 @@ struct Lexer {
 		);
 	}
 
-	bool IsDigit(Byte c) {
+	bool isDigit(Byte c) {
 		return (c >= '0' && c <= '9');
 	}
 
-	void AdvanceAndAdd(TokenKind kind) {
-		Advance();
-		Add(kind);
+	void advanceAndAdd(TokenKind kind) {
+		advance();
+		add(kind);
 	}
 
-	void Add(TokenKind kind) {
+	void add(TokenKind kind) {
 		Token token;
 		token.kind = kind;
 		token.range.start.line = lineMarked;
 		token.range.start.column = columnMarked;
 		token.range.end.line = line;
 		token.range.end.column = column - 1;
-		token.content = source.Slice(indexMarked, index - indexMarked);
-		tokens.Append(token);
+		token.content = source.slice(indexMarked, index - indexMarked);
+		tokens.append(token);
 	}
 };
 
-List<Token> Lex(Span<Byte> source) {
+List<Token> lex(Span<Byte> source) {
 	Lexer lex;
-	lex.SetSource(source);
-	while (lex.InBound()) {
-		lex.Parse();
+	lex.setSource(source);
+	while (lex.inBound()) {
+		lex.parse();
 	}
 	return lex.tokens;
 }
 
-char const* EnumCPtr(TokenKind kind) {
+char const* enumCptr(TokenKind kind) {
 	static char const* cstr[] = {
 		"Invalid",
 

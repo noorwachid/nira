@@ -1,15 +1,15 @@
 #include "File.h"
 #include <cstdio>
 
-List<Byte> ReadFile(String const& path) {
-	if (path.IsEmpty()) {
+List<Byte> readFile(String const& path) {
+	if (path.isEmpty()) {
 		printf("missing path\n");
 		return {};
 	}
 
-	FILE* file = fopen(path.CPtr(), "r");
+	FILE* file = fopen(path.cptr(), "r");
 	if (file == nullptr) {
-		printf("cannot open %s\n", path.CPtr());
+		printf("cannot open %s\n", path.cptr());
 		return {};
 	}
 
@@ -18,10 +18,10 @@ List<Byte> ReadFile(String const& path) {
 	fseek(file, 0, SEEK_SET);
 
 	List<Byte> content;
-	content.Reserve(fileSize);
-	for (int i = 0; i < fileSize; i++) content.Append(0);
+	content.reserve(fileSize);
+	for (int i = 0; i < fileSize; i++) content.append(0);
 
-	fread(content.Ptr(), sizeof(Byte), fileSize, file);
+	fread(content.ptr(), sizeof(Byte), fileSize, file);
 	fclose(file);
 	return content;
 }

@@ -83,6 +83,6 @@ struct Token {
 	Span<Byte> content;
 };
 
-List<Token> Lex(Span<Byte> content);
+List<Token> lex(Span<Byte> content);
 
-char const* EnumCPtr(TokenKind kind);
+char const* enumCptr(TokenKind kind);
