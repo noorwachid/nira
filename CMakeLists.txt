@@ -6,6 +6,7 @@ project(nira)
 add_executable(nira
 	"source/main.cpp"
 	"source/Parser/Lexer.cpp"
+	"source/File.cpp"
 )
 
 target_include_directories(nira PUBLIC

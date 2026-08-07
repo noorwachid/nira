@@ -3,78 +3,78 @@
 #include "Wx/Span.h"
 #include "Wx/List.h"
 
-enum TokenKind {
-	TokenKind_Invalid,
+enum struct TokenKind {
+	Invalid,
 
-	TokenKind_Byte,
-	TokenKind_ByteEscape,
-	TokenKind_Int,
-	TokenKind_Float,
-	TokenKind_Symbol,
+	Byte,
+	ByteEscape,
+	Int,
+	Float,
+	Symbol,
 
-	TokenKind_StringQuote,
-	TokenKind_StringText,
-	TokenKind_StringEscape,
-	TokenKind_StringInterpOpen,
-	TokenKind_StringInterpClose,
-	TokenKind_StringQuoteEmpty,
+	StringQuote,
+	StringText,
+	StringEscape,
+	StringInterpOpen,
+	StringInterpClose,
+	StringQuoteEmpty,
 
-	TokenKind_Plus,
-	TokenKind_Minus,
-	TokenKind_Asterisk,
-	TokenKind_Slash,
-	TokenKind_Percent,
+	Plus,
+	Minus,
+	Asterisk,
+	Slash,
+	Percent,
 
-	TokenKind_PlusPlus,
-	TokenKind_MinusMinus,
+	PlusPlus,
+	MinusMinus,
 
-	TokenKind_AddSelf,
-	TokenKind_SubstractSelf,
-	TokenKind_MultiplySelf,
-	TokenKind_DivideSelf,
-	TokenKind_ModuloSelf,
+	AddSelf,
+	SubstractSelf,
+	MultiplySelf,
+	DivideSelf,
+	ModuloSelf,
 
-	TokenKind_Newline,
-	TokenKind_Dot,
-	TokenKind_DotDotDot,
-	TokenKind_DotDotLess,
-	TokenKind_Comma,
-	TokenKind_Colon,
-	TokenKind_Semicolon,
-	TokenKind_ExclMark,
-	TokenKind_QuestMark,
+	Newline,
+	Dot,
+	DotDotDot,
+	DotDotLess,
+	Comma,
+	Colon,
+	Semicolon,
+	ExclMark,
+	QuestMark,
 
-	TokenKind_Assign,
+	Assign,
 
-	TokenKind_Equal,
-	TokenKind_NotEqual,
-	TokenKind_Less,
-	TokenKind_LessEqual,
-	TokenKind_Greater,
-	TokenKind_GreaterEqual,
+	Equal,
+	NotEqual,
+	Less,
+	LessEqual,
+	Greater,
+	GreaterEqual,
 
-	TokenKind_Tilde,
-	TokenKind_Pipe,
-	TokenKind_Caret,
-	TokenKind_Ampersand,
-	TokenKind_ShiftLeft,
-	TokenKind_ShiftRight,
+	Tilde,
+	Pipe,
+	Caret,
+	Ampersand,
+	ShiftLeft,
+	ShiftRight,
 
-	TokenKind_LogicOr,
-	TokenKind_LogicAnd,
+	LogicOr,
+	LogicAnd,
 
-	TokenKind_Arrow,
+	Arrow,
 
-	TokenKind_ParenOpen,
-	TokenKind_ParenClose,
-	TokenKind_SquareOpen,
-	TokenKind_SquareClose,
-	TokenKind_CurlyOpen,
-	TokenKind_CurlyClose,
-	TokenKind_AngleOpen,
-	TokenKind_AngleClose,
+	ParenOpen,
+	ParenClose,
+	SquareOpen,
+	SquareClose,
+	CurlyOpen,
+	CurlyClose,
+	AngleOpen,
+	AngleClose,
 
-	TokenKind_COUNT,
+	COUNT__,
 };
 
 struct Token {
@@ -83,6 +83,6 @@ struct Token {
 	Span<Byte> content;
 };
 
-List<Token> lex(Span<Byte> content);
+List<Token> Lex(Span<Byte> content);
 
-char const* enum_c(TokenKind kind);
+char const* EnumCPtr(TokenKind kind);
