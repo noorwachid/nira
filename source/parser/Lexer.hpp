@@ -1,7 +1,7 @@
-#include "Parser/Pos.h"
-#include "Wx/Numeric.h"
-#include "Wx/Span.h"
-#include "Wx/List.h"
+#include "parser/Pos.hpp"
+#include "wx/core/Numeric.hpp"
+#include "wx/core/Span.hpp"
+#include "wx/core/List.hpp"
 
 enum struct TokenKind {
 	Invalid,
@@ -80,9 +80,9 @@ enum struct TokenKind {
 struct Token {
 	TokenKind kind;
 	Range range;
-	Span<Byte> content;
+	wx::Span<wx::Byte> content;
 };
 
-List<Token> lex(Span<Byte> content);
+wx::List<Token> lex(wx::Span<wx::Byte> content);
 
 char const* enumCptr(TokenKind kind);

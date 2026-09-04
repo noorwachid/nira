@@ -1,7 +1,7 @@
-#include "Parser/Lexer.h"
+#include "parser/Lexer.hpp"
 
 struct Lexer {
-	List<Token> tokens;
+	wx::List<Token> tokens;
 	int index;
 	int indexMarked;
 
@@ -10,9 +10,9 @@ struct Lexer {
 	int column;
 	int columnMarked;
 
-	Span<Byte> source;
+	wx::Span<wx::Byte> source;
 
-	void setSource(Span<Byte> s) {
+	void setSource(wx::Span<wx::Byte> s) {
 		source = s;
 		index = 0;
 		line = 0;
@@ -322,7 +322,7 @@ struct Lexer {
 		if (!inBound()) {
 			return;
 		}
-		Byte b = getByte();
+		wx::Byte b = getByte();
 		if (b > 31 && b < 127 && b != '\\') {
 			advance();
 			if (inBound()) {
@@ -420,11 +420,11 @@ struct Lexer {
 		}
 	}
 
-	Byte getByte() {
+	wx::Byte getByte() {
 		return source[index];
 	}
 
-	Byte getNextByte(int count) {
+	wx::Byte getNextByte(int count) {
 		return source[index + count];
 	}
 
@@ -456,11 +456,11 @@ struct Lexer {
 		columnMarked = column;
 	}
 
-	bool isWhitespace(Byte c) {
+	bool isWhitespace(wx::Byte c) {
 		return (c == ' ' || c == '\t' || c == '\r');
 	}
 
-	bool isSymbol(Byte c) {
+	bool isSymbol(wx::Byte c) {
 		return (
 			(c >= 'a' && c <= 'z') ||
 			(c >= 'A' && c <= 'Z') ||
@@ -469,7 +469,7 @@ struct Lexer {
 		);
 	}
 
-	bool isDigit(Byte c) {
+	bool isDigit(wx::Byte c) {
 		return (c >= '0' && c <= '9');
 	}
 
@@ -490,7 +490,7 @@ struct Lexer {
 	}
 };
 
-List<Token> lex(Span<Byte> source) {
+wx::List<Token> lex(wx::Span<wx::Byte> source) {
 	Lexer lex;
 	lex.setSource(source);
 	while (lex.inBound()) {

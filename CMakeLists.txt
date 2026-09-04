@@ -4,10 +4,10 @@ set(CMAKE_CXX_STANDARD 17)
 project(nira)
 
 add_executable(nira
-	"source/main.cpp"
-	"source/Parser/Lexer.cpp"
-	"source/Parser/Ast.cpp"
-	"source/Parser/DebugAst.cpp"
+	"source/EntryPoint.cpp"
+	"source/parser/Lexer.cpp"
+	"source/parser/Ast.cpp"
+	"source/parser/DebugAst.cpp"
 	"source/File.cpp"
 )
 

@@ -1,9 +1,9 @@
-#include "Parser/DebugAst.h"
-#include "Parser/Ast.h"
+#include "parser/DebugAst.hpp"
+#include "parser/Ast.hpp"
 #include <cstdio>
 
 struct NodePrinter {
-	void print(Ref<Node> const& node) {
+	void print(wx::Ref<Node> const& node) {
 		switch (node->kind) {
 			case NodeKind::IntLiteral:
 				printf("%ld\n", cast<IntLiteral>(node)->value);
@@ -41,7 +41,7 @@ struct NodePrinter {
 		depth--;
 	}
 
-	void addList(char const* key, List<Ref<Node>> const& listNode) {
+	void addList(char const* key, wx::List<wx::Ref<Node>> const& listNode) {
 		for (int i = 0; i < listNode.count(); i++) {
 			indent();
 			printf("- ");
@@ -49,7 +49,7 @@ struct NodePrinter {
 		}
 	}
 
-	void addValue(char const* key, Ref<Node> const& node) {
+	void addValue(char const* key, wx::Ref<Node> const& node) {
 		indent();
 		printf("%s: ", key);
 		print(node);
@@ -60,14 +60,14 @@ struct NodePrinter {
 	}
 
 	template <typename T>
-	T* cast(Ref<Node> const& node) {
+	T* cast(wx::Ref<Node> const& node) {
 		return static_cast<T*>(node.ptr());
 	}
 
 	int depth = 0;
 };
 
-void debugAst(Ref<Node> const& node) {
+void debugAst(wx::Ref<Node> const& node) {
 	NodePrinter printer;
 	printer.print(node);
 }

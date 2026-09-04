@@ -1,4 +1,4 @@
-#include "Parser/Ast.h"
+#include "parser/Ast.hpp"
 
 char const* enumCptr(NodeKind kind) {
 	static char const* cstr[] = {
