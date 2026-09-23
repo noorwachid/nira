@@ -38,7 +38,7 @@ foreign C {
 	}
 
 	# foreign struct or foreign union fields 
-	# cannot have managed type like String, Array, HashTable, Class etc
+	# cannot have managed type like String, List, HashTable, Class etc
 	# 
 	# struct Struct {
 	#     int i;

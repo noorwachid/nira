@@ -1,4 +1,4 @@
-#include "parser/Analyzer.hpp"
+#include "analyzer/Analyzer.hpp"
 #include "parser/Node.hpp"
 #include "parser/Type.hpp"
 
