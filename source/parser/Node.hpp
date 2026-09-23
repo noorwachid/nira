@@ -8,16 +8,48 @@
 
 enum struct NodeKind {
 	Unknown,
+	Source,
 	IntLiteral,
 	ListLiteral,
 	BinOp,
+	UnOp,
+	ID,
+	Decl,
+	Assign,
+	TypeLiteral,
 };
 
 enum struct Op {
+	Negate,
+	Not,
+
+	Multiply,
+	Divide,
+	Modulo,
+
 	Add,
 	Substract,
 
-	Negate,
+	ShiftLeft,
+	ShiftRight,
+
+	And,
+
+	Xor,
+
+	Or,
+
+	Less,
+	LessEqual,
+	Greater,
+	GreaterEqual,
+
+	Equal,
+	NotEqual,
+
+	LogicAnd,
+
+	LogicOr,
 };
 
 struct Node: public wx::RefObject {
@@ -26,6 +58,13 @@ struct Node: public wx::RefObject {
 	wx::Ref<Type> type;
 
 	Node(NodeKind kind, Range range): kind{kind}, range{range} {
+	}
+};
+
+struct Source: Node {
+	wx::List<wx::Ref<Node>> body;
+
+	Source(Range range, wx::List<wx::Ref<Node>> const& body): Node(NodeKind::Source, range), body{body} {
 	}
 };
 
@@ -57,4 +96,48 @@ struct BinOp: Node {
 	}
 };
 
+struct UnOp: Node {
+	Op op;
+	wx::Ref<Node> expr;
+
+	UnOp(Range range, Op op, wx::Ref<Node> const& expr): Node(NodeKind::UnOp, range),
+		op{op},
+		expr{expr} {
+	}
+};
+
+struct TypeLiteral: Node {
+	TypeLiteral(Range range, wx::Ref<Type> const& type): Node(NodeKind::TypeLiteral, range) {
+		this->type = type;
+	}
+};
+
+struct ID: Node {
+	wx::String symbol;
+
+	ID(Range range, wx::String const& symbol): Node(NodeKind::ID, range), symbol{symbol} {
+	}
+};
+
+struct Decl: Node {
+	wx::String symbol;
+	wx::Ref<TypeLiteral> typeLiteral;
+	wx::Ref<Node> value;
+
+	Decl(Range range, wx::String const& symbol, wx::Ref<TypeLiteral> const& typeLiteral, wx::Ref<Node> const& value): 
+		Node(NodeKind::Decl, range), symbol{symbol}, typeLiteral{typeLiteral}, value{value} {
+	}
+};
+
+struct Assign: Node {
+	wx::String symbol;
+	wx::Ref<Node> value;
+
+	Assign(Range range, wx::String const& symbol, wx::Ref<Node> const& value): 
+		Node(NodeKind::Assign, range), symbol{symbol}, value{value} {
+	}
+};
+
 char const* enumCptr(NodeKind kind);
+
+char const* enumCptr(Op op);

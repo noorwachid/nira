@@ -6,7 +6,6 @@ struct TypeWriter {
 
 	void build(wx::Ref<Type> const& type) {
 		if (type == nullptr) {
-			buffer.append("unknown");
 			return;
 		}
 		if (type->kind == TypeKind::Unit) {

@@ -1,11 +1,14 @@
 #include "parser/Parser.hpp"
 #include "parser/Lexer.hpp"
 #include "parser/Node.hpp"
+#include "parser/Type.hpp"
 #include "wx/core/Conv.hpp"
 #include "wx/core/String.hpp"
 #include <cstdio>
 
 #define TRY_DECL(id_, value_) wx::Ref<Node> id_ = (value_); if (id_ == nullptr) return nullptr;
+
+#define TRY_ASSIGN(id_, value_) id_ = (value_); if (id_ == nullptr) return nullptr;
 
 #define TRY_ADVANCE() {                                   \
 		Range tail = get().range;                         \
@@ -22,6 +25,10 @@
 		if (!bound()) {                                   \
 			return error(tail, "unexpected end of line"); \
 		}                                                 \
+	}
+
+#define EXPECT(kind_, message_) {                            \
+		if (!is(kind_)) return error(get().range, message_); \
 	}
 
 struct SyntaxError {
@@ -47,25 +54,202 @@ struct Parser {
 
 		if (!bound()) return;
 
-		root = parseExpr();
+		skipNL();
+
+		wx::List<wx::Ref<Node>> body;
+
+		while (bound()) {
+			wx::Ref<Node> stmt = parseStmt();
+			if (stmt == nullptr) return;
+			body.append(stmt);
+		}
+
+		root = new Source(merge(tokens.getFirst().range, tokens.getLast().range), body);
 	}
 
+public: // STATEMENTS
+	wx::Ref<Node> parseStmt() {
+		wx::Ref<Node> node = parseStmtOnly();
+		// TODO: also skip terminator
+		skipNL();
+		return node;
+	}
+
+	wx::Ref<Node> parseStmtOnly() {
+		if (is(TokenKind::Symbol)) {
+			if (is("var")) {
+				return parseDecl();
+			}
+		}
+
+		TRY_DECL(expr, parseExpr());
+		return expr;
+	}
+
+	wx::Ref<Node> parseDecl() {
+		Range range = get().range;
+		TRY_ADVANCE();
+
+		EXPECT(TokenKind::Symbol, "expect symbol");
+		wx::String symbol = getContent();
+		TRY_ADVANCE();
+
+		wx::Ref<TypeLiteral> typeLiteral;
+		wx::Ref<Node> value;
+
+		if (isTypeLiteral()) {
+			TRY_ASSIGN(typeLiteral, parseTypeLiteral());
+			range.end = typeLiteral->range.end;
+			if (bound() && is(TokenKind::Assign)) {
+				TRY_ADVANCE();
+				TRY_ASSIGN(value, parseExpr());
+				range.end = value->range.end;
+			}
+		} else {
+			EXPECT(TokenKind::Assign, "expect assign");
+			TRY_ADVANCE();
+			TRY_ASSIGN(value, parseExpr());
+			range.end = value->range.end;
+		}
+
+		return new Decl(range, symbol, typeLiteral, value);
+	}
+
+public: // EXPRESSION
 
 	wx::Ref<Node> parseExpr() {
-		TRY_DECL(node, parseAdd());
+		TRY_DECL(node, parseLogicOr());
 
 		return node;
 	}
 
-	wx::Ref<Node> parseAdd() {
-		TRY_DECL(left, parseAtom());
-		while (bound() && (is(TokenKind::Plus) || is(TokenKind::Minus))) {
-			Op op = get().kind == TokenKind::Plus ? Op::Add : Op::Substract;
+	wx::Ref<Node> parseLogicOr() {
+		TRY_DECL(left, parseLogicAnd());
+		while (bound() && is(TokenKind::LogicOr)) {
 			TRY_ADVANCE_SKIP_NL();
-			TRY_DECL(right, parseAtom());
+			TRY_DECL(right, parseLogicAnd());
+			left = new BinOp(merge(left->range, right->range), Op::LogicOr, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseLogicAnd() {
+		TRY_DECL(left, parseEquality());
+		while (bound() && is(TokenKind::LogicOr)) {
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseEquality());
+			left = new BinOp(merge(left->range, right->range), Op::LogicOr, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseEquality() {
+		TRY_DECL(left, parseRelation());
+		while (bound() && (is(TokenKind::Equal) || is(TokenKind::NotEqual))) {
+			Op op = get().kind == TokenKind::Equal ? Op::Equal : Op::NotEqual;
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseRelation());
 			left = new BinOp(merge(left->range, right->range), op, left, right);
 		}
 		return left;
+	}
+
+	wx::Ref<Node> parseRelation() {
+		TRY_DECL(left, parseOr());
+		while (bound() && (is(TokenKind::Less) || is(TokenKind::LessEqual) || is(TokenKind::Greater) || is(TokenKind::GreaterEqual))) {
+			Op op;
+			switch (get().kind) {
+				case TokenKind::Less: op = Op::Multiply; break;
+				case TokenKind::LessEqual: op = Op::Divide; break;
+				case TokenKind::Greater: op = Op::Modulo; break;
+				case TokenKind::GreaterEqual: op = Op::Modulo; break;
+				default: break;
+			}
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseOr());
+			left = new BinOp(merge(left->range, right->range), op, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseOr() {
+		TRY_DECL(left, parseXor());
+		while (bound() && is(TokenKind::Pipe)) {
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseXor());
+			left = new BinOp(merge(left->range, right->range), Op::Or, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseXor() {
+		TRY_DECL(left, parseAnd());
+		while (bound() && is(TokenKind::Caret)) {
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseAnd());
+			left = new BinOp(merge(left->range, right->range), Op::Xor, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseAnd() {
+		TRY_DECL(left, parseShift());
+		while (bound() && is(TokenKind::Caret)) {
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseShift());
+			left = new BinOp(merge(left->range, right->range), Op::Xor, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseShift() {
+		TRY_DECL(left, parseAdditive());
+		while (bound() && (is(TokenKind::ShiftLeft) || is(TokenKind::ShiftRight))) {
+			Op op = get().kind == TokenKind::ShiftLeft ? Op::ShiftLeft : Op::ShiftRight;
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseAdditive());
+			left = new BinOp(merge(left->range, right->range), op, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseAdditive() {
+		TRY_DECL(left, parseMultiplicative());
+		while (bound() && (is(TokenKind::Plus) || is(TokenKind::Minus))) {
+			Op op = get().kind == TokenKind::Plus ? Op::Add : Op::Substract;
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseMultiplicative());
+			left = new BinOp(merge(left->range, right->range), op, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseMultiplicative() {
+		TRY_DECL(left, parseUnOp());
+		while (bound() && (is(TokenKind::Asterisk) || is(TokenKind::Slash) || is(TokenKind::Percent))) {
+			Op op;
+			switch (get().kind) {
+				case TokenKind::Asterisk: op = Op::Multiply; break;
+				case TokenKind::Slash: op = Op::Divide; break;
+				case TokenKind::Percent: op = Op::Modulo; break;
+				default: break;
+			}
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(right, parseUnOp());
+			left = new BinOp(merge(left->range, right->range), op, left, right);
+		}
+		return left;
+	}
+
+	wx::Ref<Node> parseUnOp() {
+		if (is(TokenKind::Minus) || is(TokenKind::ExclMark)) {
+			Op op = is(TokenKind::Minus) ? Op::Negate : Op::Not;
+			Range range = get().range;
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(value, parseAtom());
+			return new UnOp(merge(range, value->range), op, value);
+		}
+		return parseAtom();
 	}
 
 	wx::Ref<Node> parseAtom() {
@@ -78,12 +262,55 @@ struct Parser {
 		return nullptr;
 	}
 
+public: // TYPE LITERALS
+
+	wx::Ref<TypeLiteral> parseTypeLiteral() {
+		Range range = get().range;
+
+		wx::Ref<Type> type = parseType();
+		wx::Ref<TypeLiteral> literal = new TypeLiteral(range, type);
+
+		return literal;
+	}
+
+	wx::Ref<Type> parseType() {
+		if (is(TokenKind::Symbol)) {
+			wx::Ref<Type> type = new UnitType(getContent());
+			advanceSkipNL();
+			return type;
+		}
+		return nullptr;
+	}
+
+public: // HELPERS
+
 	Token& get() {
 		return tokens[index];
 	}
 
+	wx::String getContent() {
+		return wx::String(get().content.count(), get().content.ptr());
+	}
+
 	bool is(TokenKind kind) {
 		return get().kind == kind;
+	}
+
+	bool is(char const* literal) {
+		int count = wx::String::ccount(literal);
+		if (count != get().content.count()) return false;
+		for (int i = 0; i < count; i++) {
+			if (get().content[i] != literal[i]) return false;
+		}
+		return true;
+	}
+
+	bool isTypeLiteral() {
+		switch (get().kind) {
+			case TokenKind::Symbol:
+				return true;
+			default: return false;
+		}
 	}
 
 	bool bound() {
@@ -96,6 +323,11 @@ struct Parser {
 
 	void skipNL() {
 		while (bound() && is(TokenKind::Newline)) advance();
+	}
+
+	void advanceSkipNL() {
+		advance();
+		skipNL();
 	}
 
 	Range merge(Range a, Range b) {
