@@ -83,6 +83,13 @@ public: // STATEMENTS
 		}
 
 		TRY_DECL(expr, parseExpr());
+
+		if (bound() && is(TokenKind::Assign)) {
+			TRY_ADVANCE_SKIP_NL();
+			TRY_DECL(value, parseExpr());
+			return new Assign(merge(expr->range, value->range), expr, value);
+		}
+
 		return expr;
 	}
 
@@ -135,7 +142,7 @@ public: // EXPRESSION
 
 	wx::Ref<Node> parseLogicAnd() {
 		TRY_DECL(left, parseEquality());
-		while (bound() && is(TokenKind::LogicOr)) {
+		while (bound() && is(TokenKind::LogicAnd)) {
 			TRY_ADVANCE_SKIP_NL();
 			TRY_DECL(right, parseEquality());
 			left = new BinOp(merge(left->range, right->range), Op::LogicOr, left, right);
@@ -194,7 +201,7 @@ public: // EXPRESSION
 
 	wx::Ref<Node> parseAnd() {
 		TRY_DECL(left, parseShift());
-		while (bound() && is(TokenKind::Caret)) {
+		while (bound() && is(TokenKind::Ampersand)) {
 			TRY_ADVANCE_SKIP_NL();
 			TRY_DECL(right, parseShift());
 			left = new BinOp(merge(left->range, right->range), Op::Xor, left, right);
@@ -242,8 +249,14 @@ public: // EXPRESSION
 	}
 
 	wx::Ref<Node> parseUnOp() {
-		if (is(TokenKind::Minus) || is(TokenKind::ExclMark)) {
-			Op op = is(TokenKind::Minus) ? Op::Negate : Op::Not;
+		if (is(TokenKind::Minus) || is(TokenKind::ExclMark) || is(TokenKind::Tilde)) {
+			Op op;
+			switch (get().kind) {
+				case TokenKind::Minus: op = Op::Negate; break;
+				case TokenKind::Tilde: op = Op::Not; break;
+				case TokenKind::ExclMark: op = Op::LogicNot; break;
+				default: break;
+			}
 			Range range = get().range;
 			TRY_ADVANCE_SKIP_NL();
 			TRY_DECL(value, parseAtom());
@@ -253,9 +266,20 @@ public: // EXPRESSION
 	}
 
 	wx::Ref<Node> parseAtom() {
+		if (is(TokenKind::Symbol)) {
+			wx::Ref<Node> node = new ID(get().range, getContent());
+			advance();
+			return node;
+		}
 		if (is(TokenKind::Int)) {
 			wx::Int64 value = wx::stringToInt64Ex(get().content.count(), get().content.ptr());
 			wx::Ref<Node> node = new IntLiteral(get().range, value);
+			advance();
+			return node;
+		}
+		if (is(TokenKind::Float)) {
+			wx::Float64 value = wx::stringToFloat64Ex(get().content.count(), get().content.ptr());
+			wx::Ref<Node> node = new FloatLiteral(get().range, value);
 			advance();
 			return node;
 		}

@@ -10,6 +10,7 @@ enum struct NodeKind {
 	Unknown,
 	Source,
 	IntLiteral,
+	FloatLiteral,
 	ListLiteral,
 	BinOp,
 	UnOp,
@@ -22,6 +23,7 @@ enum struct NodeKind {
 enum struct Op {
 	Negate,
 	Not,
+	LogicNot,
 
 	Multiply,
 	Divide,
@@ -72,6 +74,14 @@ struct IntLiteral: Node {
 	wx::Int64 value;
 
 	IntLiteral(Range range, wx::Int64 value): Node(NodeKind::IntLiteral, range),
+		value{value} {
+	}
+};
+
+struct FloatLiteral: Node {
+	wx::Float64 value;
+
+	FloatLiteral(Range range, wx::Float64 value): Node(NodeKind::FloatLiteral, range),
 		value{value} {
 	}
 };
@@ -130,11 +140,11 @@ struct Decl: Node {
 };
 
 struct Assign: Node {
-	wx::String symbol;
+	wx::Ref<Node> target;
 	wx::Ref<Node> value;
 
-	Assign(Range range, wx::String const& symbol, wx::Ref<Node> const& value): 
-		Node(NodeKind::Assign, range), symbol{symbol}, value{value} {
+	Assign(Range range, wx::Ref<Node> const& target, wx::Ref<Node> const& value): 
+		Node(NodeKind::Assign, range), target{target}, value{value} {
 	}
 };
 

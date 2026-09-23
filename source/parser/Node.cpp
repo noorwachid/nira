@@ -5,6 +5,7 @@ char const* enumCptr(NodeKind kind) {
 		"Unknown",
 		"Source",
 		"IntLiteral",
+		"FloatLiteral",
 		"ListLiteral",
 		"BinOp",
 		"UnOp",
@@ -20,6 +21,7 @@ char const* enumCptr(Op op) {
 	static char const* cstr[] = {
 		"Negate",
 		"Not",
+		"LogicNot",
 
 		"Multiply",
 		"Divide",

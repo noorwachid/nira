@@ -27,9 +27,21 @@ struct NodeWriter {
 				break;
 			}
 
+			case NodeKind::ID: {
+				header(node);
+				printf(" = %s\n", cast<ID>(node)->symbol.cptr());
+				break;
+			}
+
 			case NodeKind::IntLiteral: {
 				header(node);
 				printf(" = %ld\n", cast<IntLiteral>(node)->value);
+				break;
+			}
+
+			case NodeKind::FloatLiteral: {
+				header(node);
+				printf(" = %g\n", cast<FloatLiteral>(node)->value);
 				break;
 			}
 
@@ -65,6 +77,15 @@ struct NodeWriter {
 					field("symbol", decl->symbol);
 					field("typeLiteral", decl->typeLiteral);
 					field("value", decl->value);
+				end();
+				break;
+			}
+
+			case NodeKind::Assign: {
+				auto assign = cast<Assign>(node);
+				begin(node);
+					field("target", assign->target);
+					field("value", assign->value);
 				end();
 				break;
 			}
@@ -167,6 +188,7 @@ struct NodeWriter {
 		switch (node->kind) {
 			case NodeKind::Unknown:
 			case NodeKind::IntLiteral:
+			case NodeKind::ID:
 				return true;
 			default: return false;
 		}
