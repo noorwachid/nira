@@ -6,8 +6,12 @@ project(nira)
 add_executable(nira
 	"source/EntryPoint.cpp"
 	"source/parser/Lexer.cpp"
-	"source/parser/Ast.cpp"
-	"source/parser/DebugAst.cpp"
+	"source/parser/Node.cpp"
+	"source/parser/NodeWriter.cpp"
+	"source/parser/Type.cpp"
+	"source/parser/TypeWriter.cpp"
+	"source/parser/Analyzer.cpp"
+	"source/parser/Parser.cpp"
 	"source/File.cpp"
 )
 

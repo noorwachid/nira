@@ -1,8 +1,10 @@
 #pragma once
 
+#include "parser/Pos.hpp"
 #include "wx/core/Numeric.hpp"
 #include "wx/core/Ref.hpp"
 #include "wx/core/List.hpp"
+#include "parser/Type.hpp"
 
 enum struct NodeKind {
 	Unknown,
@@ -11,26 +13,26 @@ enum struct NodeKind {
 	BinOp,
 };
 
-enum struct BinOpKind {
+enum struct Op {
 	Add,
 	Substract,
-};
 
-enum struct UnOpKind {
 	Negate,
 };
 
 struct Node: public wx::RefObject {
 	NodeKind kind;
+	Range range;
+	wx::Ref<Type> type;
 
-	Node(NodeKind kind): kind{kind} {
+	Node(NodeKind kind, Range range): kind{kind}, range{range} {
 	}
 };
 
 struct IntLiteral: Node {
 	wx::Int64 value;
 
-	IntLiteral(wx::Int64 value): Node(NodeKind::IntLiteral),
+	IntLiteral(Range range, wx::Int64 value): Node(NodeKind::IntLiteral, range),
 		value{value} {
 	}
 };
@@ -38,16 +40,18 @@ struct IntLiteral: Node {
 struct ListLiteral: Node {
 	wx::List<wx::Ref<Node>> items;
 
-	ListLiteral(wx::List<wx::Ref<Node>> const& items): Node(NodeKind::ListLiteral),
+	ListLiteral(Range range, wx::List<wx::Ref<Node>> const& items): Node(NodeKind::ListLiteral, range),
 		items{items} {
 	}
 };
 
 struct BinOp: Node {
+	Op op;
 	wx::Ref<Node> left;
 	wx::Ref<Node> right;
 
-	BinOp(wx::Ref<Node> const& left, wx::Ref<Node> const& right): Node(NodeKind::BinOp),
+	BinOp(Range range, Op op, wx::Ref<Node> const& left, wx::Ref<Node> const& right): Node(NodeKind::BinOp, range),
+		op{op},
 		left{left}, 
 		right{right} {
 	}
