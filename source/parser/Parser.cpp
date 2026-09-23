@@ -145,7 +145,7 @@ public: // EXPRESSION
 		while (bound() && is(TokenKind::LogicAnd)) {
 			TRY_ADVANCE_SKIP_NL();
 			TRY_DECL(right, parseEquality());
-			left = new BinOp(merge(left->range, right->range), Op::LogicOr, left, right);
+			left = new BinOp(merge(left->range, right->range), Op::LogicAnd, left, right);
 		}
 		return left;
 	}
@@ -166,10 +166,10 @@ public: // EXPRESSION
 		while (bound() && (is(TokenKind::Less) || is(TokenKind::LessEqual) || is(TokenKind::Greater) || is(TokenKind::GreaterEqual))) {
 			Op op;
 			switch (get().kind) {
-				case TokenKind::Less: op = Op::Multiply; break;
-				case TokenKind::LessEqual: op = Op::Divide; break;
-				case TokenKind::Greater: op = Op::Modulo; break;
-				case TokenKind::GreaterEqual: op = Op::Modulo; break;
+				case TokenKind::Less: op = Op::Less; break;
+				case TokenKind::LessEqual: op = Op::LessEqual; break;
+				case TokenKind::Greater: op = Op::Greater; break;
+				case TokenKind::GreaterEqual: op = Op::GreaterEqual; break;
 				default: break;
 			}
 			TRY_ADVANCE_SKIP_NL();
@@ -204,7 +204,7 @@ public: // EXPRESSION
 		while (bound() && is(TokenKind::Ampersand)) {
 			TRY_ADVANCE_SKIP_NL();
 			TRY_DECL(right, parseShift());
-			left = new BinOp(merge(left->range, right->range), Op::Xor, left, right);
+			left = new BinOp(merge(left->range, right->range), Op::And, left, right);
 		}
 		return left;
 	}
