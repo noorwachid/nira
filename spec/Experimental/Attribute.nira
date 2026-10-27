@@ -1,0 +1,13 @@
+@FieldAttribute
+struct Range {
+	var start Float
+	var end Float
+}
+
+class Node {
+}
+
+class Player {
+	@Range(10, 40)
+	var speed Float
+}

@@ -2,15 +2,20 @@
 
 - `source/parser`: convert source text to AST
 - `source/analyzer`:
-  - Core pass, convert AST to core AST (desuggaring)
+  - Core pass, convert AST to HIR (desuggaring)
     - `SymbolResolver`, check for name conflict
     - `TypeResolver`, check for type mismatch
-  - Optimization pass (optional)
-    - `RefCountReducer`, remove unnececary atomic increment/decrement
+    - Materialize generic
+    - Convert closure to class and heap value capture (boxed)
+  - HIR optimization pass
     - `ConstantFolder`, remove runtime computation
+    - `ConstantPropagator`, remove runtime computation
     - `DeadCodeEliminator`, remove unusead branch
-- `source/generator`:
-  - `CppGenerator`, AST to managed C++ runtime
-  - `CGenerator`, AST to C runtime
-
-
+    - `BoundReducer`, remove unusead bounds check
+    - `Inliner`, inline short function and method
+    - `EscapeAnalyzer`, convert heap object to stack if possible
+  - Lowering to MIR (semi-flat code)
+  - MIR optimization pass
+    - `RefCountReducer`, remove unnececary atomic increment/decrement
+- `source/generator/c`: 
+  - `CGenerator`, covert MIR to C

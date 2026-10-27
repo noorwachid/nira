@@ -19,17 +19,5 @@ int main(int argc, char** argv) {
 
 	build(path);
 
-	// wx::Ref<BinOp> binOp = new BinOp(new IntLiteral(4), new IntLiteral(2));
-	//
-	// wx::List<wx::Ref<Node>> list;
-	// list.append(new IntLiteral(1));
-	// list.append(new IntLiteral(2));
-	// list.append(new IntLiteral(3));
-	// list.append(binOp);
-	// wx::Ref<ListLiteral> listLiteral = new ListLiteral(list);
-	//
-	//
-	// writeNode(analyze(binOp));
-
 	return 0;
 }

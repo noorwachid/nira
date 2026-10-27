@@ -27,6 +27,9 @@
 # 
 # the rest of type is match exacly nira type e.g. int32_t -> Int32, uint32_t -> UInt32
 
+# all c standard library can be accessed in the module C.Library
+import C.Library
+
 foreign C {
 	# enum Enum {
 	#     a, b, c,
@@ -71,15 +74,21 @@ foreign C {
 	var pointer C.Pointer<C.Int>
 
 	# function pointer, last template parameter of CFunc is the return type
-	func setErrorCallback(callback C.Func<C.Int, C.Int, C.String, Void>)
+	func setErrorCallback(callback C.FuncPointer<C.Int, C.Int, C.String, Void>)
 }
 
+# string literal is automatically casted to C.String
 callMe("hello world")
 
 var value C.Int = 10
 var pointer C.Pointer<C.Int>
 pointer = C.addressOf(value)
 pointer.value = 20
+
+# as long as the closure literal does not capture you can pass to C.FuncPointer directly
+setErrorCallback((exitCode, errCode, errMessage) -> {
+	print("exitCode: \{exitCode}, errCode: \{errCode}, errMessage: \{errMessage}")
+})
 
 print("value: \{value}") # 20
 
