@@ -10,8 +10,8 @@ add_executable(nira
 	"source/parser/NodeWriter.cpp"
 	"source/parser/Type.cpp"
 	"source/parser/TypeWriter.cpp"
-	"source/parser/Analyzer.cpp"
 	"source/parser/Parser.cpp"
+	"source/analyzer/Analyzer.cpp"
 	"source/File.cpp"
 )
 
