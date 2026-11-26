@@ -35,11 +35,13 @@ struct SymbolInfo: public wx::RefObject {
 	wx::Ref<Node> declNode;
 	wx::Ref<Type> type;
 	wx::Ref<Scope> memberScope; // For Class, Struct, Union, Enum, Module
+	Scope* declScope = nullptr; // Enclosing scope where symbol was declared
 	wx::List<wx::String> modulePath; // Non-empty when symbol belongs to an imported module
 	wx::String ownerTypeName; // Non-empty when symbol is a field/property/method of a Class/Struct
 	bool isOpen = false;
 	bool isOverride = false;
 	bool isForeign = false;
+	bool isInitializing = false;
 
 	SymbolInfo(wx::String const& name, SymbolKind kind, Range range):
 		name{name}, kind{kind}, range{range} {
@@ -87,10 +89,12 @@ struct ModuleEntry {
 	wx::List<wx::String> path;
 	wx::Ref<Scope> scope;
 	wx::List<wx::Ref<Node>> astRoots;
+	wx::List<wx::String> filePaths;
 };
 
 struct AnalyzerContext {
 	wx::List<SemanticError> errors;
+	wx::String currentFilePath;
 
 	wx::Ref<Scope> builtinScope;
 	wx::Ref<Scope> foreignScope;
@@ -109,8 +113,6 @@ struct AnalyzerContext {
 	wx::Ref<Type> typeString;
 	wx::Ref<Type> typeError;
 
-	// Maps Node* (as integer key or string, wait: we can attach resolved type directly on Node->type,
-	// and store symbol links in a list or lookup by scope/name)
 	wx::HashTable<wx::String, wx::Ref<SymbolInfo>> globalTypes;
 	wx::HashTable<wx::String, wx::Ref<SymbolInfo>> typeAliases;
 
@@ -128,8 +130,11 @@ struct AnalyzerContext {
 	// Module helpers
 	wx::Ref<Scope> getOrCreateModuleScope(wx::List<wx::String> const& path);
 	wx::String joinModulePath(wx::List<wx::String> const& path) const;
+	wx::Ref<Type> makeModuleMemberType(wx::List<wx::String> const& modPath, wx::String const& memberName) const;
 
-	// Type utilities
+	// Generic & Type utilities
+	wx::Ref<Type> substituteType(wx::Ref<Type> const& type, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings);
+	bool containsGenericParam(Scope* scope, wx::Ref<Type> const& type) const;
 	wx::Ref<Type> canonicalizeType(wx::Ref<Type> const& type, Scope* scope = nullptr);
 	wx::Ref<SymbolInfo> resolveTypeSymbol(wx::Ref<Type> const& type, Scope* scope = nullptr) const;
 	bool typeEquals(wx::Ref<Type> const& a, wx::Ref<Type> const& b);
@@ -138,6 +143,7 @@ struct AnalyzerContext {
 	bool isFloatType(wx::Ref<Type> const& type);
 	bool isVoidType(wx::Ref<Type> const& type);
 	bool isSubclassOf(wx::Ref<SymbolInfo> const& child, wx::Ref<SymbolInfo> const& base) const;
+	bool isAssignableTypeChain(wx::Ref<Type> const& targetType, wx::Ref<Type> const& valueType);
 	bool isAssignable(wx::Ref<Type> const& target, wx::Ref<Type> const& value, wx::Ref<Node> const& valueNode = nullptr);
 	wx::Ref<Type> unwrapOptional(wx::Ref<Type> const& type);
 	wx::Ref<Type> unwrapError(wx::Ref<Type> const& type);

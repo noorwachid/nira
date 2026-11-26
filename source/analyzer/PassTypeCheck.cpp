@@ -1,5 +1,6 @@
 #include "analyzer/PassTypeCheck.hpp"
 #include "parser/TypeWriter.hpp"
+#include <cstdio>
 
 struct NarrowFact {
 	wx::String path;
@@ -16,6 +17,17 @@ struct TypeCheckImpl {
 	wx::List<NarrowFact> narrowStack;
 	wx::List<wx::Ref<Type>> collectedReturnTypes;
 
+	wx::HashTable<wx::String, wx::Ref<SymbolInfo>> materializedTypes;
+	wx::HashTable<wx::String, wx::Ref<Type>> materializedFuncs;
+	wx::HashTable<wx::String, bool> checkedTopDecls;
+	wx::HashTable<wx::String, bool> checkingTopDecls;
+
+	static wx::String ptrKey(void const* p) {
+		char buf[64];
+		snprintf(buf, sizeof(buf), "%p", p);
+		return wx::String(buf);
+	}
+
 	TypeCheckImpl(AnalyzerContext& ctx): ctx{ctx} {
 	}
 
@@ -24,6 +36,12 @@ struct TypeCheckImpl {
 		auto* src = static_cast<Source*>(root.ptr());
 		for (int i = 0; i < src->body.count(); i++) {
 			populateDeclSignature(scope, src->body[i]);
+		}
+	}
+
+	void populateSignaturesForFiles(Scope* scope, wx::List<wx::Ref<Node>> const& roots) {
+		for (int i = 0; i < roots.count(); i++) {
+			populateSignatures(scope, roots[i]);
 		}
 	}
 
@@ -41,7 +59,13 @@ struct TypeCheckImpl {
 			auto* fn = static_cast<FuncDecl*>(stmt.ptr());
 			wx::Ref<SymbolInfo> sym = scope->lookupLocal(fn->name);
 			if (sym != nullptr) {
-				sym->type = buildFuncType(scope, fn);
+				wx::Ref<Scope> sigScope = new Scope(ScopeKind::Function, scope);
+				for (int i = 0; i < fn->typeParams.count(); i++) {
+					wx::Ref<SymbolInfo> gp = new SymbolInfo(fn->typeParams[i], SymbolKind::GenericParam, fn->range);
+					gp->type = new UnitType(fn->typeParams[i]);
+					sigScope->define(gp);
+				}
+				sym->type = buildFuncType(sigScope.ptr(), fn);
 			}
 			return;
 		}
@@ -49,7 +73,11 @@ struct TypeCheckImpl {
 			auto* ta = static_cast<TypeAliasDecl*>(stmt.ptr());
 			wx::Ref<SymbolInfo> sym = scope->lookupLocal(ta->name);
 			if (sym != nullptr && ta->typeLiteral != nullptr) {
-				sym->type = ctx.canonicalizeType(ta->typeLiteral->type, scope);
+				if (ta->typeParams.isEmpty()) {
+					sym->type = ctx.canonicalizeType(ta->typeLiteral->type, scope);
+				} else {
+					sym->type = ta->typeLiteral->type;
+				}
 			}
 			return;
 		}
@@ -82,7 +110,15 @@ struct TypeCheckImpl {
 					if (m->kind == NodeKind::FuncDecl) {
 						auto* fn = static_cast<FuncDecl*>(m.ptr());
 						wx::Ref<SymbolInfo> ms = typeSym->memberScope->lookupLocal(fn->name);
-						if (ms != nullptr) ms->type = buildFuncType(typeSym->memberScope.ptr(), fn);
+						if (ms != nullptr) {
+							wx::Ref<Scope> sigScope = new Scope(ScopeKind::Function, typeSym->memberScope.ptr());
+							for (int p = 0; p < fn->typeParams.count(); p++) {
+								wx::Ref<SymbolInfo> gp = new SymbolInfo(fn->typeParams[p], SymbolKind::GenericParam, fn->range);
+								gp->type = new UnitType(fn->typeParams[p]);
+								sigScope->define(gp);
+							}
+							ms->type = buildFuncType(sigScope.ptr(), fn);
+						}
 					} else if (m->kind == NodeKind::Decl) {
 						auto* dl = static_cast<Decl*>(m.ptr());
 						wx::Ref<SymbolInfo> ms = typeSym->memberScope->lookupLocal(dl->symbol);
@@ -119,15 +155,71 @@ struct TypeCheckImpl {
 		return new ClosureType(paramTypes, retType);
 	}
 
+	void checkFiles(Scope* scope, wx::List<wx::Ref<Node>> const& roots, wx::List<wx::String> const& filePaths) {
+		wx::String savedPath = ctx.currentFilePath;
+
+		// Phase 1: TypeAliasDecl, EnumDecl, ForeignDecl, and top-level Decl across all files
+		for (int f = 0; f < roots.count(); f++) {
+			wx::Ref<Node> root = roots[f];
+			if (root == nullptr || root->kind != NodeKind::Source) continue;
+			ctx.currentFilePath = (f < filePaths.count()) ? filePaths[f] : wx::String("");
+			auto* src = static_cast<Source*>(root.ptr());
+			for (int i = 0; i < src->body.count(); i++) {
+				wx::Ref<Node> s = src->body[i];
+				if (s == nullptr) continue;
+				if (s->kind == NodeKind::TypeAliasDecl || s->kind == NodeKind::EnumDecl ||
+					s->kind == NodeKind::ForeignDecl || s->kind == NodeKind::Decl) {
+					src->body[i] = checkStmt(scope, s);
+				}
+			}
+		}
+
+		// Phase 2: ClassDecl, StructDecl, UnionDecl, FuncDecl across all files (generic defs skipped)
+		for (int f = 0; f < roots.count(); f++) {
+			wx::Ref<Node> root = roots[f];
+			if (root == nullptr || root->kind != NodeKind::Source) continue;
+			ctx.currentFilePath = (f < filePaths.count()) ? filePaths[f] : wx::String("");
+			auto* src = static_cast<Source*>(root.ptr());
+			for (int i = 0; i < src->body.count(); i++) {
+				wx::Ref<Node> s = src->body[i];
+				if (s == nullptr) continue;
+				if (s->kind == NodeKind::ClassDecl || s->kind == NodeKind::StructDecl ||
+					s->kind == NodeKind::UnionDecl || s->kind == NodeKind::FuncDecl) {
+					src->body[i] = checkStmt(scope, s);
+				}
+			}
+		}
+
+		// Phase 3: Remaining top-level statements in source order
+		for (int f = 0; f < roots.count(); f++) {
+			wx::Ref<Node> root = roots[f];
+			if (root == nullptr || root->kind != NodeKind::Source) continue;
+			ctx.currentFilePath = (f < filePaths.count()) ? filePaths[f] : wx::String("");
+			auto* src = static_cast<Source*>(root.ptr());
+			for (int i = 0; i < src->body.count(); i++) {
+				wx::Ref<Node> s = src->body[i];
+				if (s == nullptr) continue;
+				if (s->kind != NodeKind::TypeAliasDecl && s->kind != NodeKind::EnumDecl &&
+					s->kind != NodeKind::ForeignDecl && s->kind != NodeKind::Decl &&
+					s->kind != NodeKind::ClassDecl && s->kind != NodeKind::StructDecl &&
+					s->kind != NodeKind::UnionDecl && s->kind != NodeKind::FuncDecl) {
+					src->body[i] = checkStmt(scope, s);
+				}
+			}
+		}
+
+		ctx.currentFilePath = savedPath;
+	}
+
 	wx::Ref<Node> run(wx::Ref<Node> const& root) {
 		if (root == nullptr || root->kind != NodeKind::Source) return root;
-		auto* src = static_cast<Source*>(root.ptr());
+		wx::List<wx::Ref<Node>> roots;
+		roots.append(root);
+		wx::List<wx::String> paths;
+		paths.append(ctx.currentFilePath);
 
-		populateSignatures(ctx.rootScope.ptr(), root);
-
-		for (int i = 0; i < src->body.count(); i++) {
-			src->body[i] = checkStmt(ctx.rootScope.ptr(), src->body[i]);
-		}
+		populateSignaturesForFiles(ctx.rootScope.ptr(), roots);
+		checkFiles(ctx.rootScope.ptr(), roots, paths);
 		return root;
 	}
 
@@ -142,7 +234,11 @@ struct TypeCheckImpl {
 
 			case NodeKind::TypeAliasDecl: {
 				auto* ta = static_cast<TypeAliasDecl*>(stmt.ptr());
+				if (!ta->typeParams.isEmpty()) {
+					return stmt; // Skip generic typealias definition
+				}
 				if (ta->typeLiteral != nullptr) {
+					ensureMaterializedType(scope, ta->typeLiteral->type, ta->typeLiteral->range);
 					checkTypeDefaults(scope, ta->typeLiteral->type);
 				}
 				return stmt;
@@ -152,11 +248,22 @@ struct TypeCheckImpl {
 				return checkBlock(scope, stmt, ScopeKind::Block);
 
 			case NodeKind::Decl: {
+				wx::String declKey = ptrKey(stmt.ptr());
+				if ((scope->kind == ScopeKind::Global || scope->kind == ScopeKind::Module) &&
+					checkedTopDecls.has(declKey)) {
+					return stmt;
+				}
+				if (checkingTopDecls.has(declKey)) {
+					return stmt;
+				}
+				checkingTopDecls.set(declKey, true);
+
 				auto* dl = static_cast<Decl*>(stmt.ptr());
 				wx::Ref<Type> declaredType;
 				if (dl->typeLiteral != nullptr && dl->typeLiteral->type != nullptr) {
 					declaredType = ctx.canonicalizeType(dl->typeLiteral->type, scope);
 					dl->typeLiteral->type = declaredType;
+					ensureMaterializedType(scope, declaredType, dl->typeLiteral->range);
 				}
 				if (dl->value != nullptr) {
 					dl->value = checkExpr(scope, dl->value, declaredType);
@@ -187,9 +294,15 @@ struct TypeCheckImpl {
 					} else {
 						wx::Ref<SymbolInfo> vs = new SymbolInfo(dl->symbol, SymbolKind::Var, dl->range);
 						vs->declNode = stmt;
+						vs->declScope = scope;
 						vs->type = declaredType;
 						scope->define(vs);
 					}
+				}
+
+				checkingTopDecls.remove(declKey);
+				if (scope->kind == ScopeKind::Global || scope->kind == ScopeKind::Module) {
+					checkedTopDecls.set(declKey, true);
 				}
 				return stmt;
 			}
@@ -309,7 +422,7 @@ struct TypeCheckImpl {
 		if (targetProp != nullptr && targetProp->declNode != nullptr && targetProp->declNode->kind == NodeKind::PropertyDecl) {
 			auto* prop = static_cast<PropertyDecl*>(targetProp->declNode.ptr());
 			asgn->target = checkExpr(scope, asgn->target);
-			wx::Ref<Type> propType = targetProp->type ? targetProp->type : ctx.typeUnknown;
+			wx::Ref<Type> propType = asgn->target->type ? asgn->target->type : (targetProp->type ? targetProp->type : ctx.typeUnknown);
 
 			if (prop->setterCanThrow) {
 				if (asgn->value != nullptr && asgn->value->kind == NodeKind::ErrorPropagate) {
@@ -401,9 +514,19 @@ struct TypeCheckImpl {
 			fnScope->define(gp);
 		}
 
+		// Skip typechecking generic function definitions; they are checked on materialized instantiations
+		if (!fn->typeParams.isEmpty()) {
+			fn->type = buildFuncType(fnScope.ptr(), fn);
+			return node;
+		}
+
 		for (int i = 0; i < fn->params.count(); i++) {
 			FuncParam& p = fn->params[i];
 			wx::Ref<Type> pt = p.typeLiteral ? ctx.canonicalizeType(p.typeLiteral->type, fnScope.ptr()) : ctx.typeUnknown;
+			if (p.typeLiteral != nullptr) {
+				p.typeLiteral->type = pt;
+				ensureMaterializedType(fnScope.ptr(), pt, p.typeLiteral->range);
+			}
 			if (p.defaultValue != nullptr) {
 				p.defaultValue = checkExpr(fnScope.ptr(), p.defaultValue, pt);
 				if (!ctx.isAssignable(pt, p.defaultValue->type, p.defaultValue)) {
@@ -413,6 +536,11 @@ struct TypeCheckImpl {
 			wx::Ref<SymbolInfo> ps = new SymbolInfo(p.name, SymbolKind::Param, p.range);
 			ps->type = pt;
 			fnScope->define(ps);
+		}
+
+		if (fn->returnType != nullptr) {
+			fn->returnType->type = ctx.canonicalizeType(fn->returnType->type, fnScope.ptr());
+			ensureMaterializedType(fnScope.ptr(), fn->returnType->type, fn->returnType->range);
 		}
 
 		wx::Ref<Type> fnType = buildFuncType(fnScope.ptr(), fn);
@@ -441,6 +569,10 @@ struct TypeCheckImpl {
 		for (int i = 0; i < cr->params.count(); i++) {
 			FuncParam& p = cr->params[i];
 			wx::Ref<Type> pt = p.typeLiteral ? ctx.canonicalizeType(p.typeLiteral->type, crScope.ptr()) : ctx.typeUnknown;
+			if (p.typeLiteral != nullptr) {
+				p.typeLiteral->type = pt;
+				ensureMaterializedType(crScope.ptr(), pt, p.typeLiteral->range);
+			}
 			if (p.defaultValue != nullptr) {
 				p.defaultValue = checkExpr(crScope.ptr(), p.defaultValue, pt);
 			}
@@ -488,6 +620,10 @@ struct TypeCheckImpl {
 	wx::Ref<Node> checkPropertyDecl(Scope* scope, wx::Ref<Node> const& node) {
 		auto* prop = static_cast<PropertyDecl*>(node.ptr());
 		wx::Ref<Type> propType = prop->typeLiteral ? ctx.canonicalizeType(prop->typeLiteral->type, scope) : ctx.typeUnknown;
+		if (prop->typeLiteral != nullptr) {
+			prop->typeLiteral->type = propType;
+			ensureMaterializedType(scope, propType, prop->typeLiteral->range);
+		}
 		prop->type = propType;
 
 		wx::Ref<Type> savedRet = currentReturnType;
@@ -519,17 +655,25 @@ struct TypeCheckImpl {
 
 	wx::Ref<Node> checkClassDecl(Scope* scope, wx::Ref<Node> const& node) {
 		auto* cl = static_cast<ClassDecl*>(node.ptr());
+		if (!cl->typeParams.isEmpty()) {
+			return node; // Skip generic class definition; checked when materialized
+		}
 		wx::Ref<SymbolInfo> sym = scope->lookupLocal(cl->name);
+		return checkClassDeclWithSym(scope, node, sym);
+	}
+
+	wx::Ref<Node> checkClassDeclWithSym(Scope* scope, wx::Ref<Node> const& node, wx::Ref<SymbolInfo> const& sym) {
+		auto* cl = static_cast<ClassDecl*>(node.ptr());
 		wx::Ref<Scope> typeScope = sym && sym->memberScope ? sym->memberScope : new Scope(ScopeKind::TypeBody, scope);
+
+		if (cl->baseType != nullptr && cl->baseType->type != nullptr) {
+			cl->baseType->type = ctx.canonicalizeType(cl->baseType->type, scope);
+			ensureMaterializedType(scope, cl->baseType->type, cl->baseType->range);
+		}
 
 		wx::Ref<SymbolInfo> savedOwner = currentOwnerType;
 		currentOwnerType = sym;
 
-		for (int i = 0; i < cl->typeParams.count(); i++) {
-			wx::Ref<SymbolInfo> gp = new SymbolInfo(cl->typeParams[i], SymbolKind::GenericParam, cl->range);
-			gp->type = new UnitType(cl->typeParams[i]);
-			typeScope->define(gp);
-		}
 		for (int i = 0; i < cl->members.count(); i++) {
 			cl->members[i] = checkStmt(typeScope.ptr(), cl->members[i]);
 		}
@@ -540,17 +684,20 @@ struct TypeCheckImpl {
 
 	wx::Ref<Node> checkStructDecl(Scope* scope, wx::Ref<Node> const& node) {
 		auto* st = static_cast<StructDecl*>(node.ptr());
+		if (!st->typeParams.isEmpty()) {
+			return node; // Skip generic struct definition; checked when materialized
+		}
 		wx::Ref<SymbolInfo> sym = scope->lookupLocal(st->name);
+		return checkStructDeclWithSym(scope, node, sym);
+	}
+
+	wx::Ref<Node> checkStructDeclWithSym(Scope* scope, wx::Ref<Node> const& node, wx::Ref<SymbolInfo> const& sym) {
+		auto* st = static_cast<StructDecl*>(node.ptr());
 		wx::Ref<Scope> typeScope = sym && sym->memberScope ? sym->memberScope : new Scope(ScopeKind::TypeBody, scope);
 
 		wx::Ref<SymbolInfo> savedOwner = currentOwnerType;
 		currentOwnerType = sym;
 
-		for (int i = 0; i < st->typeParams.count(); i++) {
-			wx::Ref<SymbolInfo> gp = new SymbolInfo(st->typeParams[i], SymbolKind::GenericParam, st->range);
-			gp->type = new UnitType(st->typeParams[i]);
-			typeScope->define(gp);
-		}
 		for (int i = 0; i < st->members.count(); i++) {
 			st->members[i] = checkStmt(typeScope.ptr(), st->members[i]);
 		}
@@ -608,6 +755,7 @@ struct TypeCheckImpl {
 			case NodeKind::TypeLiteral: {
 				auto* tl = static_cast<TypeLiteral*>(expr.ptr());
 				tl->type = ctx.canonicalizeType(tl->type, scope);
+				ensureMaterializedType(scope, tl->type, tl->range);
 				return expr;
 			}
 
@@ -632,7 +780,11 @@ struct TypeCheckImpl {
 				}
 				wx::Ref<SymbolInfo> sym = ctx.lookupSymbol(scope, id->symbol);
 				if (sym != nullptr) {
-					expr->type = sym->type ? ctx.canonicalizeType(sym->type, scope) : ctx.typeUnknown;
+					if (sym->kind == SymbolKind::Var && sym->type == nullptr &&
+						sym->declNode != nullptr && sym->declNode->kind == NodeKind::Decl) {
+						checkStmt(sym->declScope ? sym->declScope : scope, sym->declNode);
+					}
+					expr->type = sym->type ? ctx.canonicalizeType(sym->type, sym->declScope ? sym->declScope : scope) : ctx.typeUnknown;
 				} else {
 					expr->type = ctx.typeUnknown;
 				}
@@ -658,10 +810,19 @@ struct TypeCheckImpl {
 					expr->type = ctx.typeUnknown;
 					return expr;
 				}
-				// Desugar `.member` -> `EnumName.member` preserving exact Range!
-				wx::Ref<Node> enumId = new ID(im->range, enumSym->name);
-				enumId->type = enumSym->type;
-				wx::Ref<Node> desugared = new MemberAccess(im->range, enumId, im->symbol);
+				// Desugar `.member` -> `EnumName.member` (or `Module.EnumName.member`) preserving exact Range!
+				wx::Ref<Node> enumBase;
+				if (!enumSym->modulePath.isEmpty()) {
+					enumBase = new ID(im->range, enumSym->modulePath[0]);
+					for (int i = 1; i < enumSym->modulePath.count(); i++) {
+						enumBase = new MemberAccess(im->range, enumBase, enumSym->modulePath[i]);
+					}
+					enumBase = new MemberAccess(im->range, enumBase, enumSym->name);
+				} else {
+					enumBase = new ID(im->range, enumSym->name);
+				}
+				enumBase->type = enumSym->type;
+				wx::Ref<Node> desugared = new MemberAccess(im->range, enumBase, im->symbol);
 				desugared->type = enumSym->type;
 				return desugared;
 			}
@@ -696,6 +857,7 @@ struct TypeCheckImpl {
 				tc->expr = checkExpr(scope, tc->expr);
 				if (tc->typeLiteral != nullptr) {
 					tc->typeLiteral->type = ctx.canonicalizeType(tc->typeLiteral->type, scope);
+					ensureMaterializedType(scope, tc->typeLiteral->type, tc->typeLiteral->range);
 				}
 				expr->type = ctx.typeBool;
 				return expr;
@@ -706,6 +868,7 @@ struct TypeCheckImpl {
 				tc->expr = checkExpr(scope, tc->expr);
 				if (tc->typeLiteral != nullptr) {
 					tc->typeLiteral->type = ctx.canonicalizeType(tc->typeLiteral->type, scope);
+					ensureMaterializedType(scope, tc->typeLiteral->type, tc->typeLiteral->range);
 					expr->type = tc->typeLiteral->type;
 				} else {
 					expr->type = ctx.typeUnknown;
@@ -1103,6 +1266,10 @@ struct TypeCheckImpl {
 				orig->type = ctx.typeUnknown;
 				return orig;
 			}
+			if (mSym->kind == SymbolKind::Var && mSym->type == nullptr &&
+				mSym->declNode != nullptr && mSym->declNode->kind == NodeKind::Decl) {
+				checkStmt(mSym->declScope ? mSym->declScope : modScope.ptr(), mSym->declNode);
+			}
 			orig->type = mSym->type ? ctx.canonicalizeType(mSym->type, modScope.ptr()) : ctx.typeUnknown;
 			return orig;
 		}
@@ -1211,21 +1378,18 @@ struct TypeCheckImpl {
 			}
 		}
 
-		// User-defined Class / Struct / Union / BuiltinType
-		wx::Ref<SymbolInfo> typeSym = ctx.resolveTypeSymbol(tt, scope);
-		if (typeSym != nullptr) {
-			wx::Ref<SymbolInfo> mem = ctx.lookupMemberInType(typeSym, ma->member);
-			if (mem != nullptr) {
-				wx::Ref<Type> memType = mem->type ? ctx.canonicalizeType(mem->type, scope) : ctx.typeUnknown;
-				if (wrapThrowingGetter && mem->declNode != nullptr && mem->declNode->kind == NodeKind::PropertyDecl) {
-					auto* prop = static_cast<PropertyDecl*>(mem->declNode.ptr());
-					if (prop->getterCanThrow && !ctx.isErrorType(memType)) {
-						memType = new ErrorType(memType);
-					}
+		// User-defined Class / Struct / Union / BuiltinType (including generic classes/structs and inheritance)
+		wx::Ref<SymbolInfo> mem;
+		wx::Ref<Type> memType;
+		if (lookupMemberInTypeWithSubstitution(scope, tt, ma->member, ma->range, mem, memType)) {
+			if (wrapThrowingGetter && mem->declNode != nullptr && mem->declNode->kind == NodeKind::PropertyDecl) {
+				auto* prop = static_cast<PropertyDecl*>(mem->declNode.ptr());
+				if (prop->getterCanThrow && !ctx.isErrorType(memType)) {
+					memType = new ErrorType(memType);
 				}
-				orig->type = memType;
-				return orig;
 			}
+			orig->type = memType ? memType : ctx.typeUnknown;
+			return orig;
 		}
 
 		wx::String msg("type '");
@@ -1263,13 +1427,69 @@ struct TypeCheckImpl {
 		return nullptr;
 	}
 
+	wx::Ref<SymbolInfo> resolveCalleeSymbol(Scope* scope, wx::Ref<Node> const& node) {
+		if (node == nullptr) return nullptr;
+		if (node->kind == NodeKind::ID) {
+			wx::String const& name = static_cast<ID*>(node.ptr())->symbol;
+			wx::Ref<SymbolInfo> sym = ctx.lookupSymbol(scope, name);
+			if (sym != nullptr) return sym;
+			return ctx.lookupTypeSymbol(scope, name);
+		}
+		if (node->kind == NodeKind::MemberAccess) {
+			auto* ma = static_cast<MemberAccess*>(node.ptr());
+			wx::Ref<Scope> modScope = tryResolveModuleScope(scope, ma->target);
+			if (modScope != nullptr) {
+				return modScope->lookupLocal(ma->member);
+			}
+		}
+		return nullptr;
+	}
+
 	wx::Ref<Node> checkGenericArgs(Scope* scope, GenericArgs* ga, wx::Ref<Node> const& orig) {
 		ga->target = checkExpr(scope, ga->target);
 		wx::List<wx::Ref<Type>> argTypes;
 		for (int i = 0; i < ga->args.count(); i++) {
 			ga->args[i]->type = ctx.canonicalizeType(ga->args[i]->type, scope);
+			ensureMaterializedType(scope, ga->args[i]->type, ga->args[i]->range);
 			argTypes.append(ga->args[i]->type);
 		}
+
+		// 1. Method call generic args: `receiver.method<Args...>`
+		if (ga->target != nullptr && ga->target->kind == NodeKind::MemberAccess) {
+			auto* ma = static_cast<MemberAccess*>(ga->target.ptr());
+			wx::Ref<Scope> modScope = tryResolveModuleScope(scope, ma->target);
+			if (modScope == nullptr && ma->target != nullptr && ma->target->type != nullptr) {
+				wx::Ref<Type> recvType = ctx.canonicalizeType(ma->target->type, scope);
+				wx::Ref<SymbolInfo> origOwnerSym;
+				wx::Ref<SymbolInfo> matOwnerSym;
+				wx::Ref<SymbolInfo> memSym;
+				wx::Ref<Type> dummyType;
+				if (findMemberAndOwner(scope, recvType, ma->member, ga->range, origOwnerSym, matOwnerSym, memSym, dummyType)) {
+					if (memSym != nullptr && memSym->kind == SymbolKind::Func &&
+						memSym->declNode != nullptr && memSym->declNode->kind == NodeKind::FuncDecl) {
+						orig->type = materializeFunc(scope, memSym, matOwnerSym, origOwnerSym, argTypes, ga->range);
+						return orig;
+					}
+				}
+			}
+		}
+
+		// 2. Top-level / module / local generic function or generic class/struct
+		wx::Ref<SymbolInfo> sym = resolveCalleeSymbol(scope, ga->target);
+		if (sym != nullptr) {
+			if (sym->kind == SymbolKind::Func && sym->declNode != nullptr && sym->declNode->kind == NodeKind::FuncDecl) {
+				orig->type = materializeFunc(scope, sym, nullptr, nullptr, argTypes, ga->range);
+				return orig;
+			}
+			if (sym->kind == SymbolKind::Class || sym->kind == SymbolKind::Struct) {
+				materializeType(scope, sym, argTypes, ga->range);
+				wx::Ref<Type> baseType = sym->type ? sym->type : wx::Ref<Type>(new UnitType(sym->name));
+				orig->type = new GenericType(baseType, argTypes);
+				return orig;
+			}
+		}
+
+		// 3. Builtin C generic types (e.g. C.Pointer<...>) or fallback
 		if (ga->target->type != nullptr && ga->target->type->kind != TypeKind::Unknown) {
 			orig->type = new GenericType(ga->target->type, argTypes);
 		} else {
@@ -1287,7 +1507,17 @@ struct TypeCheckImpl {
 				auto* cl = static_cast<ClassDecl*>(currentOwnerType->declNode.ptr());
 				wx::Ref<SymbolInfo> baseSym = cl->baseType ? ctx.resolveTypeSymbol(cl->baseType->type, scope) : nullptr;
 				if (baseSym != nullptr && baseSym->declNode != nullptr && baseSym->declNode->kind == NodeKind::ClassDecl) {
-					checkConstructorArgs(scope, static_cast<ClassDecl*>(baseSym->declNode.ptr()), call);
+					wx::HashTable<wx::String, wx::Ref<Type>> baseBindings;
+					if (cl->baseType->type != nullptr && cl->baseType->type->kind == TypeKind::Generic) {
+						auto* bcl = static_cast<ClassDecl*>(baseSym->declNode.ptr());
+						auto* gt = static_cast<GenericType*>(cl->baseType->type.ptr());
+						if (bcl->typeParams.count() == gt->args.count()) {
+							for (int i = 0; i < bcl->typeParams.count(); i++) {
+								baseBindings.set(bcl->typeParams[i], gt->args[i]);
+							}
+						}
+					}
+					checkConstructorArgs(scope, static_cast<ClassDecl*>(baseSym->declNode.ptr()), call, baseBindings);
 				}
 			}
 			orig->type = ctx.typeVoid;
@@ -1322,13 +1552,27 @@ struct TypeCheckImpl {
 			}
 		}
 
-		// 4. Check Class / Struct constructor call (`Person("jack")`, `Error("msg")`, `CouldError()`)
-		if (call->callee != nullptr && call->callee->kind == NodeKind::ID) {
-			wx::String const& cname = static_cast<ID*>(call->callee.ptr())->symbol;
-			wx::Ref<SymbolInfo> sym = ctx.lookupTypeSymbol(scope, cname);
-			if (sym != nullptr && (sym->kind == SymbolKind::Class || sym->kind == SymbolKind::Struct)) {
-				call->callee->type = sym->type;
-				if (cname == "Error") {
+		// 4. Check Class / Struct constructor call:
+		//    - `Person("jack")`
+		//    - `A.Person("jack")`
+		//    - `Queue<Int>()`
+		//    - `A.Queue<Int>()`
+		{
+			wx::Ref<Node> calleeNode = call->callee;
+			GenericArgs* ga = nullptr;
+			if (calleeNode != nullptr && calleeNode->kind == NodeKind::GenericArgs) {
+				ga = static_cast<GenericArgs*>(calleeNode.ptr());
+				calleeNode = ga->target;
+			}
+			wx::Ref<SymbolInfo> typeSym = resolveCalleeSymbol(scope, calleeNode);
+			if (typeSym != nullptr && (typeSym->kind == SymbolKind::Class || typeSym->kind == SymbolKind::Struct)) {
+				if (calleeNode->kind == NodeKind::MemberAccess) {
+					calleeNode = checkExpr(scope, calleeNode);
+				} else {
+					calleeNode->type = typeSym->type;
+				}
+
+				if (typeSym->name == "Error" && typeSym->modulePath.isEmpty()) {
 					for (int i = 0; i < call->args.count(); i++) {
 						call->args[i] = checkExpr(scope, call->args[i], ctx.typeString);
 					}
@@ -1338,26 +1582,63 @@ struct TypeCheckImpl {
 					orig->type = ctx.typeError;
 					return orig;
 				}
+
+				wx::List<wx::String>* typeParams = nullptr;
+				if (typeSym->declNode != nullptr) {
+					if (typeSym->declNode->kind == NodeKind::ClassDecl) {
+						typeParams = &static_cast<ClassDecl*>(typeSym->declNode.ptr())->typeParams;
+					} else if (typeSym->declNode->kind == NodeKind::StructDecl) {
+						typeParams = &static_cast<StructDecl*>(typeSym->declNode.ptr())->typeParams;
+					}
+				}
+
+				wx::HashTable<wx::String, wx::Ref<Type>> ctorBindings;
+				wx::Ref<Type> constructedType = typeSym->type;
+
+				if (ga != nullptr) {
+					wx::List<wx::Ref<Type>> argTypes;
+					for (int i = 0; i < ga->args.count(); i++) {
+						ga->args[i]->type = ctx.canonicalizeType(ga->args[i]->type, scope);
+						ensureMaterializedType(scope, ga->args[i]->type, ga->args[i]->range);
+						argTypes.append(ga->args[i]->type);
+					}
+					wx::Ref<SymbolInfo> matSym = materializeType(scope, typeSym, argTypes, ga->range);
+					if (typeParams != nullptr && typeParams->count() == argTypes.count()) {
+						for (int i = 0; i < typeParams->count(); i++) {
+							ctorBindings.set((*typeParams)[i], argTypes[i]);
+						}
+					}
+					wx::Ref<Type> baseType = typeSym->type ? typeSym->type : wx::Ref<Type>(new UnitType(typeSym->name));
+					constructedType = new GenericType(baseType, argTypes);
+					ga->type = constructedType;
+					(void)matSym;
+				} else if (typeParams != nullptr && !typeParams->isEmpty()) {
+					ctx.error(call->callee->range, "generic type requires type arguments");
+				}
+
 				bool ctorThrows = false;
-				if (sym->declNode != nullptr) {
-					if (sym->declNode->kind == NodeKind::ClassDecl) {
-						ctorThrows = checkConstructorArgs(scope, static_cast<ClassDecl*>(sym->declNode.ptr()), call);
-					} else if (sym->declNode->kind == NodeKind::StructDecl) {
-						ctorThrows = checkStructConstructorArgs(scope, static_cast<StructDecl*>(sym->declNode.ptr()), call);
+				if (typeSym->declNode != nullptr) {
+					if (typeSym->declNode->kind == NodeKind::ClassDecl) {
+						ctorThrows = checkConstructorArgs(scope, static_cast<ClassDecl*>(typeSym->declNode.ptr()), call, ctorBindings);
+					} else if (typeSym->declNode->kind == NodeKind::StructDecl) {
+						ctorThrows = checkStructConstructorArgs(scope, static_cast<StructDecl*>(typeSym->declNode.ptr()), call, ctorBindings);
 					}
 				} else {
 					for (int i = 0; i < call->args.count(); i++) {
 						call->args[i] = checkExpr(scope, call->args[i]);
 					}
 				}
-				orig->type = ctorThrows ? wx::Ref<Type>(new ErrorType(sym->type)) : sym->type;
+				orig->type = ctorThrows ? wx::Ref<Type>(new ErrorType(constructedType)) : constructedType;
 				return orig;
 			}
 		}
 
-		// 5. General callable (`FuncDecl`, method, closure)
+		// 5. General callable (`FuncDecl`, generic function/method, closure)
 		call->callee = checkExpr(scope, call->callee);
 		wx::Ref<FuncDecl> fnDecl = findFuncDeclForCallee(scope, call->callee);
+		if (fnDecl != nullptr && !fnDecl->typeParams.isEmpty() && call->callee->kind != NodeKind::GenericArgs) {
+			ctx.error(call->callee->range, "generic function requires type arguments");
+		}
 		wx::Ref<Type> calleeType = call->callee->type ? ctx.canonicalizeType(call->callee->type, scope) : ctx.typeUnknown;
 
 		if (calleeType->kind == TypeKind::Unknown) {
@@ -1411,6 +1692,11 @@ struct TypeCheckImpl {
 		}
 		if (cl->baseType != nullptr) {
 			wx::Ref<SymbolInfo> baseSym = ctx.resolveTypeSymbol(cl->baseType->type, scope);
+			if (baseSym != nullptr && cl->baseType->type != nullptr && cl->baseType->type->kind == TypeKind::Generic) {
+				auto* gt = static_cast<GenericType*>(cl->baseType->type.ptr());
+				wx::Ref<SymbolInfo> matBase = materializeType(scope, baseSym, gt->args, cl->baseType->range);
+				if (matBase != nullptr) baseSym = matBase;
+			}
 			if (baseSym != nullptr && baseSym->declNode != nullptr && baseSym->declNode->kind == NodeKind::ClassDecl) {
 				return findCreateInClass(static_cast<ClassDecl*>(baseSym->declNode.ptr()), scope);
 			}
@@ -1418,7 +1704,7 @@ struct TypeCheckImpl {
 		return nullptr;
 	}
 
-	bool checkCreateArgs(Scope* scope, CreateDecl* cr, Call* call) {
+	bool checkCreateArgs(Scope* scope, CreateDecl* cr, Call* call, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings) {
 		if (cr == nullptr) {
 			for (int i = 0; i < call->args.count(); i++) {
 				call->args[i] = checkExpr(scope, call->args[i]);
@@ -1434,7 +1720,11 @@ struct TypeCheckImpl {
 			if (cr->params[i].defaultValue == nullptr) minArgs = i + 1;
 		}
 		for (int i = 0; i < call->args.count(); i++) {
-			wx::Ref<Type> exp = (i < maxArgs && cr->params[i].typeLiteral) ? ctx.canonicalizeType(cr->params[i].typeLiteral->type, scope) : nullptr;
+			wx::Ref<Type> exp;
+			if (i < maxArgs && cr->params[i].typeLiteral != nullptr) {
+				exp = ctx.substituteType(cr->params[i].typeLiteral->type, bindings);
+				exp = ctx.canonicalizeType(exp, scope);
+			}
 			call->args[i] = checkExpr(scope, call->args[i], exp);
 			if (exp != nullptr && !ctx.isAssignable(exp, call->args[i]->type, call->args[i])) {
 				reportTypeMismatch(call->args[i]->range, exp, call->args[i]->type);
@@ -1446,11 +1736,11 @@ struct TypeCheckImpl {
 		return cr->canThrow;
 	}
 
-	bool checkConstructorArgs(Scope* scope, ClassDecl* cl, Call* call) {
-		return checkCreateArgs(scope, findCreateInClass(cl, scope), call);
+	bool checkConstructorArgs(Scope* scope, ClassDecl* cl, Call* call, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings) {
+		return checkCreateArgs(scope, findCreateInClass(cl, scope), call, bindings);
 	}
 
-	bool checkStructConstructorArgs(Scope* scope, StructDecl* st, Call* call) {
+	bool checkStructConstructorArgs(Scope* scope, StructDecl* st, Call* call, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings) {
 		CreateDecl* cr = nullptr;
 		for (int i = 0; i < st->members.count(); i++) {
 			if (st->members[i] != nullptr && st->members[i]->kind == NodeKind::CreateDecl) {
@@ -1458,18 +1748,24 @@ struct TypeCheckImpl {
 				break;
 			}
 		}
-		return checkCreateArgs(scope, cr, call);
+		return checkCreateArgs(scope, cr, call, bindings);
 	}
 
 	wx::Ref<FuncDecl> findFuncDeclForCallee(Scope* scope, wx::Ref<Node> const& callee) {
 		if (callee == nullptr) return nullptr;
-		if (callee->kind == NodeKind::ID) {
-			wx::Ref<SymbolInfo> sym = ctx.lookupSymbol(scope, static_cast<ID*>(callee.ptr())->symbol);
+		wx::Ref<Node> target = callee;
+		if (target->kind == NodeKind::GenericArgs) {
+			target = static_cast<GenericArgs*>(target.ptr())->target;
+		}
+		if (target == nullptr) return nullptr;
+
+		if (target->kind == NodeKind::ID) {
+			wx::Ref<SymbolInfo> sym = ctx.lookupSymbol(scope, static_cast<ID*>(target.ptr())->symbol);
 			if (sym != nullptr && sym->declNode != nullptr && sym->declNode->kind == NodeKind::FuncDecl) {
 				return static_cast<FuncDecl*>(sym->declNode.ptr());
 			}
-		} else if (callee->kind == NodeKind::MemberAccess) {
-			auto* ma = static_cast<MemberAccess*>(callee.ptr());
+		} else if (target->kind == NodeKind::MemberAccess) {
+			auto* ma = static_cast<MemberAccess*>(target.ptr());
 			wx::Ref<Scope> modScope = tryResolveModuleScope(scope, ma->target);
 			if (modScope != nullptr) {
 				wx::Ref<SymbolInfo> sym = modScope->lookupLocal(ma->member);
@@ -1698,14 +1994,767 @@ struct TypeCheckImpl {
 		msg.append("'");
 		ctx.error(range, msg);
 	}
+
+	// ---- Generic Materialization & AST Cloning ----
+
+	wx::String buildInstantiationKey(
+		void const* declPtr,
+		wx::List<wx::Ref<Type>> const& ownerArgs,
+		wx::List<wx::Ref<Type>> const& args
+	) const {
+		char buf[64];
+		snprintf(buf, sizeof(buf), "%p", declPtr);
+		wx::String key(buf);
+		if (!ownerArgs.isEmpty()) {
+			key.append("[");
+			for (int i = 0; i < ownerArgs.count(); i++) {
+				if (i > 0) key.append(",");
+				key.append(typeToString(ownerArgs[i]));
+			}
+			key.append("]");
+		}
+		key.append("<");
+		for (int i = 0; i < args.count(); i++) {
+			if (i > 0) key.append(",");
+			key.append(typeToString(args[i]));
+		}
+		key.append(">");
+		return key;
+	}
+
+	void ensureMaterializedType(Scope* scope, wx::Ref<Type> const& type, Range range) {
+		if (type == nullptr) return;
+		switch (type->kind) {
+			case TypeKind::Generic: {
+				auto* gt = static_cast<GenericType*>(type.ptr());
+				ensureMaterializedType(scope, gt->base, range);
+				for (int i = 0; i < gt->args.count(); i++) {
+					ensureMaterializedType(scope, gt->args[i], range);
+				}
+				wx::Ref<SymbolInfo> baseSym = ctx.resolveTypeSymbol(gt->base, scope);
+				if (baseSym != nullptr && (baseSym->kind == SymbolKind::Class || baseSym->kind == SymbolKind::Struct) &&
+					baseSym->declNode != nullptr) {
+					materializeType(scope, baseSym, gt->args, range);
+				}
+				break;
+			}
+			case TypeKind::Optional:
+				ensureMaterializedType(scope, static_cast<OptionalType*>(type.ptr())->inner, range);
+				break;
+			case TypeKind::Error:
+				ensureMaterializedType(scope, static_cast<ErrorType*>(type.ptr())->inner, range);
+				break;
+			case TypeKind::Array:
+				ensureMaterializedType(scope, static_cast<ArrayType*>(type.ptr())->element, range);
+				break;
+			case TypeKind::HashTable: {
+				auto* ht = static_cast<HashTableType*>(type.ptr());
+				ensureMaterializedType(scope, ht->key, range);
+				ensureMaterializedType(scope, ht->value, range);
+				break;
+			}
+			case TypeKind::Paren:
+				ensureMaterializedType(scope, static_cast<ParenType*>(type.ptr())->inner, range);
+				break;
+			case TypeKind::Tuple: {
+				auto* tt = static_cast<TupleType*>(type.ptr());
+				for (int i = 0; i < tt->elements.count(); i++) {
+					ensureMaterializedType(scope, tt->elements[i].type, range);
+				}
+				break;
+			}
+			case TypeKind::Closure: {
+				auto* ct = static_cast<ClosureType*>(type.ptr());
+				for (int i = 0; i < ct->params.count(); i++) {
+					ensureMaterializedType(scope, ct->params[i], range);
+				}
+				ensureMaterializedType(scope, ct->returnType, range);
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	bool findMemberAndOwner(
+		Scope* scope,
+		wx::Ref<Type> const& receiverType,
+		wx::String const& memberName,
+		Range range,
+		wx::Ref<SymbolInfo>& outOrigOwnerSym,
+		wx::Ref<SymbolInfo>& outMatOwnerSym,
+		wx::Ref<SymbolInfo>& outMemSym,
+		wx::Ref<Type>& outMemberType
+	) {
+		wx::Ref<Type> curType = receiverType;
+		int guard = 0;
+		while (curType != nullptr && guard < 64) {
+			guard++;
+			wx::Ref<SymbolInfo> curSym = ctx.resolveTypeSymbol(curType, scope);
+			if (curSym == nullptr) break;
+
+			wx::HashTable<wx::String, wx::Ref<Type>> bindings;
+			wx::Ref<SymbolInfo> matSym;
+
+			if (curType->kind == TypeKind::Generic &&
+				(curSym->kind == SymbolKind::Class || curSym->kind == SymbolKind::Struct) &&
+				curSym->declNode != nullptr) {
+				auto* gt = static_cast<GenericType*>(curType.ptr());
+				matSym = materializeType(scope, curSym, gt->args, range);
+
+				wx::List<wx::String>* tparams = nullptr;
+				if (curSym->declNode->kind == NodeKind::ClassDecl) {
+					tparams = &static_cast<ClassDecl*>(curSym->declNode.ptr())->typeParams;
+				} else if (curSym->declNode->kind == NodeKind::StructDecl) {
+					tparams = &static_cast<StructDecl*>(curSym->declNode.ptr())->typeParams;
+				}
+				if (tparams != nullptr && tparams->count() == gt->args.count()) {
+					for (int i = 0; i < tparams->count(); i++) {
+						bindings.set((*tparams)[i], gt->args[i]);
+					}
+				}
+			}
+
+			wx::Ref<SymbolInfo> searchSym = matSym ? matSym : curSym;
+			if (searchSym->memberScope != nullptr) {
+				wx::Ref<SymbolInfo> direct = searchSym->memberScope->lookupLocal(memberName);
+				if (direct != nullptr) {
+					outOrigOwnerSym = curSym;
+					outMatOwnerSym = matSym ? matSym : curSym;
+					outMemSym = direct;
+					wx::Ref<Type> mt = direct->type ? direct->type : ctx.typeUnknown;
+					if (matSym == nullptr && !bindings.isEmpty()) {
+						mt = ctx.substituteType(mt, bindings);
+					}
+					outMemberType = ctx.canonicalizeType(mt, searchSym->memberScope.ptr());
+					return true;
+				}
+			}
+
+			if (curSym->declNode != nullptr && curSym->declNode->kind == NodeKind::ClassDecl) {
+				auto* cl = static_cast<ClassDecl*>(curSym->declNode.ptr());
+				if (cl->baseType != nullptr && cl->baseType->type != nullptr) {
+					wx::Ref<Type> nextType = ctx.substituteType(cl->baseType->type, bindings);
+					curType = ctx.canonicalizeType(nextType, curSym->declScope ? curSym->declScope : scope);
+					continue;
+				}
+			}
+			break;
+		}
+		return false;
+	}
+
+	bool lookupMemberInTypeWithSubstitution(
+		Scope* scope,
+		wx::Ref<Type> const& receiverType,
+		wx::String const& memberName,
+		Range range,
+		wx::Ref<SymbolInfo>& outMemSym,
+		wx::Ref<Type>& outMemberType
+	) {
+		wx::Ref<SymbolInfo> origOwner;
+		wx::Ref<SymbolInfo> matOwner;
+		return findMemberAndOwner(scope, receiverType, memberName, range, origOwner, matOwner, outMemSym, outMemberType);
+	}
+
+	wx::Ref<SymbolInfo> materializeType(
+		Scope* useScope,
+		wx::Ref<SymbolInfo> const& baseSym,
+		wx::List<wx::Ref<Type>> const& args,
+		Range range
+	) {
+		if (baseSym == nullptr || baseSym->declNode == nullptr) return nullptr;
+
+		wx::List<wx::String>* typeParams = nullptr;
+		if (baseSym->declNode->kind == NodeKind::ClassDecl) {
+			typeParams = &static_cast<ClassDecl*>(baseSym->declNode.ptr())->typeParams;
+		} else if (baseSym->declNode->kind == NodeKind::StructDecl) {
+			typeParams = &static_cast<StructDecl*>(baseSym->declNode.ptr())->typeParams;
+		} else {
+			return nullptr;
+		}
+
+		if (typeParams->isEmpty()) {
+			if (!args.isEmpty()) {
+				ctx.error(range, "type is not generic");
+			}
+			return nullptr;
+		}
+		if (args.count() != typeParams->count()) {
+			ctx.error(range, "incorrect number of generic type arguments");
+			return nullptr;
+		}
+		for (int i = 0; i < args.count(); i++) {
+			if (args[i] == nullptr || args[i]->kind == TypeKind::Unknown || ctx.containsGenericParam(useScope, args[i])) {
+				return nullptr;
+			}
+		}
+
+		wx::List<wx::Ref<Type>> emptyOwnerArgs;
+		wx::String key = buildInstantiationKey(baseSym->declNode.ptr(), emptyOwnerArgs, args);
+		wx::Ref<SymbolInfo>* cached = materializedTypes.getOrNull(key);
+		if (cached != nullptr) {
+			return *cached;
+		}
+
+		wx::HashTable<wx::String, wx::Ref<Type>> bindings;
+		for (int i = 0; i < typeParams->count(); i++) {
+			bindings.set((*typeParams)[i], args[i]);
+		}
+
+		wx::Ref<Node> clonedDecl = cloneAndSubRootDecl(baseSym->declNode, bindings);
+
+		wx::Ref<Type> baseType = baseSym->type ? baseSym->type : wx::Ref<Type>(new UnitType(baseSym->name));
+		wx::Ref<SymbolInfo> matSym = new SymbolInfo(baseSym->name, baseSym->kind, baseSym->range);
+		matSym->type = new GenericType(baseType, args);
+		matSym->declNode = clonedDecl;
+		matSym->declScope = baseSym->declScope ? baseSym->declScope : ctx.rootScope.ptr();
+		matSym->modulePath = baseSym->modulePath;
+		matSym->isOpen = baseSym->isOpen;
+		matSym->memberScope = new Scope(ScopeKind::TypeBody, matSym->declScope);
+		matSym->memberScope->ownerType = matSym;
+
+		wx::List<wx::Ref<Node>>* members = nullptr;
+		if (clonedDecl->kind == NodeKind::ClassDecl) {
+			auto* c = static_cast<ClassDecl*>(clonedDecl.ptr());
+			c->typeParams.clear();
+			members = &c->members;
+		} else if (clonedDecl->kind == NodeKind::StructDecl) {
+			auto* s = static_cast<StructDecl*>(clonedDecl.ptr());
+			s->typeParams.clear();
+			members = &s->members;
+		}
+
+		if (members != nullptr) {
+			for (int i = 0; i < members->count(); i++) {
+				wx::Ref<Node> m = (*members)[i];
+				if (m == nullptr) continue;
+				wx::Ref<SymbolInfo> ms;
+				if (m->kind == NodeKind::Decl) {
+					auto* dl = static_cast<Decl*>(m.ptr());
+					ms = new SymbolInfo(dl->symbol, SymbolKind::Var, dl->range);
+					ms->declNode = m;
+					ms->declScope = matSym->memberScope.ptr();
+					ms->ownerTypeName = matSym->name;
+					ms->modulePath = matSym->modulePath;
+					if (dl->typeLiteral != nullptr) {
+						ms->type = ctx.canonicalizeType(dl->typeLiteral->type, matSym->memberScope.ptr());
+					}
+				} else if (m->kind == NodeKind::PropertyDecl) {
+					auto* prop = static_cast<PropertyDecl*>(m.ptr());
+					ms = new SymbolInfo(prop->symbol, SymbolKind::Property, prop->range);
+					ms->declNode = m;
+					ms->declScope = matSym->memberScope.ptr();
+					ms->ownerTypeName = matSym->name;
+					ms->modulePath = matSym->modulePath;
+					if (prop->typeLiteral != nullptr) {
+						ms->type = ctx.canonicalizeType(prop->typeLiteral->type, matSym->memberScope.ptr());
+					}
+				} else if (m->kind == NodeKind::FuncDecl) {
+					auto* fn = static_cast<FuncDecl*>(m.ptr());
+					ms = new SymbolInfo(fn->name, SymbolKind::Func, fn->range);
+					ms->declNode = m;
+					ms->declScope = matSym->memberScope.ptr();
+					ms->ownerTypeName = matSym->name;
+					ms->modulePath = matSym->modulePath;
+					ms->isOpen = fn->isOpen;
+					ms->isOverride = fn->isOverride;
+
+					wx::Ref<Scope> sigScope = new Scope(ScopeKind::Function, matSym->memberScope.ptr());
+					for (int p = 0; p < fn->typeParams.count(); p++) {
+						wx::Ref<SymbolInfo> gp = new SymbolInfo(fn->typeParams[p], SymbolKind::GenericParam, fn->range);
+						gp->type = new UnitType(fn->typeParams[p]);
+						sigScope->define(gp);
+					}
+					ms->type = buildFuncType(sigScope.ptr(), fn);
+				} else {
+					continue;
+				}
+				matSym->memberScope->define(ms);
+			}
+		}
+
+		// Register before checking members to break cycles on recursive generics (e.g. Node<T>)
+		materializedTypes.set(key, matSym);
+
+		wx::Ref<SymbolInfo> savedOwner = currentOwnerType;
+		wx::Ref<Type> savedRet = currentReturnType;
+		bool savedThrow = currentCanThrow;
+		bool savedInFn = inFunction;
+		wx::List<NarrowFact> savedNarrow = narrowStack;
+		wx::List<wx::Ref<Type>> savedCollected = collectedReturnTypes;
+
+		narrowStack.clear();
+		collectedReturnTypes.clear();
+		inFunction = false;
+		currentReturnType = nullptr;
+		currentCanThrow = true;
+
+		if (clonedDecl->kind == NodeKind::ClassDecl) {
+			checkClassDeclWithSym(matSym->declScope, clonedDecl, matSym);
+		} else {
+			checkStructDeclWithSym(matSym->declScope, clonedDecl, matSym);
+		}
+
+		currentOwnerType = savedOwner;
+		currentReturnType = savedRet;
+		currentCanThrow = savedThrow;
+		inFunction = savedInFn;
+		narrowStack = savedNarrow;
+		collectedReturnTypes = savedCollected;
+
+		return matSym;
+	}
+
+	wx::Ref<Type> materializeFunc(
+		Scope* useScope,
+		wx::Ref<SymbolInfo> const& fnSym,
+		wx::Ref<SymbolInfo> const& ownerMatSym,
+		wx::Ref<SymbolInfo> const& origOwnerSym,
+		wx::List<wx::Ref<Type>> const& methodArgs,
+		Range range
+	) {
+		if (fnSym == nullptr || fnSym->declNode == nullptr || fnSym->declNode->kind != NodeKind::FuncDecl) {
+			return ctx.typeUnknown;
+		}
+		auto* fn = static_cast<FuncDecl*>(fnSym->declNode.ptr());
+		if (fn->typeParams.isEmpty()) {
+			if (!methodArgs.isEmpty()) {
+				ctx.error(range, "function is not generic");
+			}
+			return fnSym->type ? fnSym->type : ctx.typeUnknown;
+		}
+		if (methodArgs.count() != fn->typeParams.count()) {
+			ctx.error(range, "incorrect number of generic type arguments");
+			return ctx.typeUnknown;
+		}
+		for (int i = 0; i < methodArgs.count(); i++) {
+			if (methodArgs[i] == nullptr || methodArgs[i]->kind == TypeKind::Unknown || ctx.containsGenericParam(useScope, methodArgs[i])) {
+				return fnSym->type ? fnSym->type : ctx.typeUnknown;
+			}
+		}
+
+		wx::List<wx::Ref<Type>> ownerArgs;
+		wx::HashTable<wx::String, wx::Ref<Type>> bindings;
+		if (ownerMatSym != nullptr && ownerMatSym->type != nullptr && ownerMatSym->type->kind == TypeKind::Generic) {
+			ownerArgs = static_cast<GenericType*>(ownerMatSym->type.ptr())->args;
+			if (origOwnerSym != nullptr && origOwnerSym->declNode != nullptr) {
+				wx::List<wx::String>* ownerParams = nullptr;
+				if (origOwnerSym->declNode->kind == NodeKind::ClassDecl) {
+					ownerParams = &static_cast<ClassDecl*>(origOwnerSym->declNode.ptr())->typeParams;
+				} else if (origOwnerSym->declNode->kind == NodeKind::StructDecl) {
+					ownerParams = &static_cast<StructDecl*>(origOwnerSym->declNode.ptr())->typeParams;
+				}
+				if (ownerParams != nullptr && ownerParams->count() == ownerArgs.count()) {
+					for (int i = 0; i < ownerParams->count(); i++) {
+						bindings.set((*ownerParams)[i], ownerArgs[i]);
+					}
+				}
+			}
+		}
+		for (int i = 0; i < fn->typeParams.count(); i++) {
+			bindings.set(fn->typeParams[i], methodArgs[i]);
+		}
+
+		wx::String key = buildInstantiationKey(fn, ownerArgs, methodArgs);
+		wx::Ref<Type>* cached = materializedFuncs.getOrNull(key);
+		if (cached != nullptr) {
+			return *cached;
+		}
+
+		Scope* defScope = ownerMatSym ? ownerMatSym->memberScope.ptr() : (fnSym->declScope ? fnSym->declScope : ctx.rootScope.ptr());
+		wx::Ref<Node> clonedNode = cloneAndSubRootDecl(fnSym->declNode, bindings);
+		auto* clonedFn = static_cast<FuncDecl*>(clonedNode.ptr());
+		clonedFn->typeParams.clear();
+
+		wx::Ref<Type> concreteType = buildFuncType(defScope, clonedFn);
+		materializedFuncs.set(key, concreteType);
+
+		wx::Ref<SymbolInfo> savedOwner = currentOwnerType;
+		wx::Ref<Type> savedRet = currentReturnType;
+		bool savedThrow = currentCanThrow;
+		bool savedInFn = inFunction;
+		wx::List<NarrowFact> savedNarrow = narrowStack;
+		wx::List<wx::Ref<Type>> savedCollected = collectedReturnTypes;
+
+		if (ownerMatSym != nullptr) {
+			currentOwnerType = ownerMatSym;
+		}
+		narrowStack.clear();
+		collectedReturnTypes.clear();
+
+		checkFuncDecl(defScope, clonedNode);
+
+		currentOwnerType = savedOwner;
+		currentReturnType = savedRet;
+		currentCanThrow = savedThrow;
+		inFunction = savedInFn;
+		narrowStack = savedNarrow;
+		collectedReturnTypes = savedCollected;
+
+		return clonedFn->type ? clonedFn->type : concreteType;
+	}
+
+	wx::HashTable<wx::String, wx::Ref<Type>> filterBindings(
+		wx::HashTable<wx::String, wx::Ref<Type>> const& bindings,
+		wx::List<wx::String> const& shadowed
+	) {
+		if (shadowed.isEmpty() || bindings.isEmpty()) return bindings;
+		wx::HashTable<wx::String, wx::Ref<Type>> filtered = bindings;
+		for (int i = 0; i < shadowed.count(); i++) {
+			filtered.remove(shadowed[i]);
+		}
+		return filtered;
+	}
+
+	wx::Ref<TypeLiteral> cloneAndSubTypeLit(
+		wx::Ref<TypeLiteral> const& tl,
+		wx::HashTable<wx::String, wx::Ref<Type>> const& bindings
+	) {
+		if (tl == nullptr) return nullptr;
+		return new TypeLiteral(tl->range, ctx.substituteType(tl->type, bindings));
+	}
+
+	wx::List<FuncParam> cloneAndSubParams(
+		wx::List<FuncParam> const& params,
+		wx::HashTable<wx::String, wx::Ref<Type>> const& bindings
+	) {
+		wx::List<FuncParam> out;
+		for (int i = 0; i < params.count(); i++) {
+			FuncParam p;
+			p.range = params[i].range;
+			p.name = params[i].name;
+			p.typeLiteral = cloneAndSubTypeLit(params[i].typeLiteral, bindings);
+			p.defaultValue = cloneAndSubNode(params[i].defaultValue, bindings);
+			out.append(p);
+		}
+		return out;
+	}
+
+	wx::Ref<Node> cloneAndSubRootDecl(
+		wx::Ref<Node> const& node,
+		wx::HashTable<wx::String, wx::Ref<Type>> const& bindings
+	) {
+		if (node == nullptr) return nullptr;
+		if (node->kind == NodeKind::FuncDecl) {
+			auto* fn = static_cast<FuncDecl*>(node.ptr());
+			return new FuncDecl(
+				fn->range,
+				fn->name,
+				fn->typeParams,
+				cloneAndSubParams(fn->params, bindings),
+				cloneAndSubTypeLit(fn->returnType, bindings),
+				fn->canThrow,
+				fn->isOpen,
+				fn->isOverride,
+				cloneAndSubNode(fn->body, bindings)
+			);
+		}
+		if (node->kind == NodeKind::ClassDecl) {
+			auto* cl = static_cast<ClassDecl*>(node.ptr());
+			wx::List<wx::Ref<Node>> members;
+			for (int i = 0; i < cl->members.count(); i++) {
+				members.append(cloneAndSubNode(cl->members[i], bindings));
+			}
+			return new ClassDecl(
+				cl->range,
+				cl->name,
+				cl->typeParams,
+				cl->isOpen,
+				cloneAndSubTypeLit(cl->baseType, bindings),
+				members
+			);
+		}
+		if (node->kind == NodeKind::StructDecl) {
+			auto* st = static_cast<StructDecl*>(node.ptr());
+			wx::List<wx::Ref<Node>> members;
+			for (int i = 0; i < st->members.count(); i++) {
+				members.append(cloneAndSubNode(st->members[i], bindings));
+			}
+			return new StructDecl(st->range, st->name, st->typeParams, members);
+		}
+		return cloneAndSubNode(node, bindings);
+	}
+
+	wx::Ref<Node> cloneAndSubNode(
+		wx::Ref<Node> const& node,
+		wx::HashTable<wx::String, wx::Ref<Type>> const& bindings
+	) {
+		if (node == nullptr) return nullptr;
+		Range r = node->range;
+
+		switch (node->kind) {
+			case NodeKind::Block: {
+				auto* b = static_cast<Block*>(node.ptr());
+				wx::List<wx::Ref<Node>> body;
+				for (int i = 0; i < b->body.count(); i++) {
+					body.append(cloneAndSubNode(b->body[i], bindings));
+				}
+				return new Block(r, body);
+			}
+			case NodeKind::NullLiteral:
+				return new NullLiteral(r);
+			case NodeKind::BoolLiteral:
+				return new BoolLiteral(r, static_cast<BoolLiteral*>(node.ptr())->value);
+			case NodeKind::ByteLiteral:
+				return new ByteLiteral(r, static_cast<ByteLiteral*>(node.ptr())->value);
+			case NodeKind::IntLiteral:
+				return new IntLiteral(r, static_cast<IntLiteral*>(node.ptr())->value);
+			case NodeKind::FloatLiteral:
+				return new FloatLiteral(r, static_cast<FloatLiteral*>(node.ptr())->value);
+			case NodeKind::StringLiteral:
+				return new StringLiteral(r, static_cast<StringLiteral*>(node.ptr())->value);
+			case NodeKind::StringInterp: {
+				auto* s = static_cast<StringInterp*>(node.ptr());
+				wx::List<wx::Ref<Node>> parts;
+				for (int i = 0; i < s->parts.count(); i++) {
+					parts.append(cloneAndSubNode(s->parts[i], bindings));
+				}
+				return new StringInterp(r, parts);
+			}
+			case NodeKind::ListLiteral: {
+				auto* l = static_cast<ListLiteral*>(node.ptr());
+				wx::List<wx::Ref<Node>> items;
+				for (int i = 0; i < l->items.count(); i++) {
+					items.append(cloneAndSubNode(l->items[i], bindings));
+				}
+				return new ListLiteral(r, items);
+			}
+			case NodeKind::HashTableLiteral: {
+				auto* h = static_cast<HashTableLiteral*>(node.ptr());
+				wx::List<HashTableEntry> entries;
+				for (int i = 0; i < h->entries.count(); i++) {
+					entries.append(HashTableEntry{
+						cloneAndSubNode(h->entries[i].key, bindings),
+						cloneAndSubNode(h->entries[i].value, bindings)
+					});
+				}
+				return new HashTableLiteral(r, entries);
+			}
+			case NodeKind::TupleLiteral: {
+				auto* t = static_cast<TupleLiteral*>(node.ptr());
+				wx::List<TupleEntry> entries;
+				for (int i = 0; i < t->entries.count(); i++) {
+					entries.append(TupleEntry{t->entries[i].name, cloneAndSubNode(t->entries[i].value, bindings)});
+				}
+				return new TupleLiteral(r, entries);
+			}
+			case NodeKind::ParenExpr:
+				return new ParenExpr(r, cloneAndSubNode(static_cast<ParenExpr*>(node.ptr())->expr, bindings));
+			case NodeKind::TypeLiteral:
+				return cloneAndSubTypeLit(wx::Ref<TypeLiteral>(static_cast<TypeLiteral*>(node.ptr())), bindings);
+			case NodeKind::ClosureLiteral: {
+				auto* c = static_cast<ClosureLiteral*>(node.ptr());
+				wx::List<ClosureParam> ps;
+				for (int i = 0; i < c->params.count(); i++) {
+					ps.append(ClosureParam{
+						c->params[i].range,
+						c->params[i].name,
+						cloneAndSubTypeLit(c->params[i].typeLiteral, bindings)
+					});
+				}
+				return new ClosureLiteral(r, ps, cloneAndSubTypeLit(c->returnType, bindings), cloneAndSubNode(c->body, bindings));
+			}
+			case NodeKind::ID:
+				return new ID(r, static_cast<ID*>(node.ptr())->symbol);
+			case NodeKind::ImplicitMember:
+				return new ImplicitMember(r, static_cast<ImplicitMember*>(node.ptr())->symbol);
+			case NodeKind::BinOp: {
+				auto* bo = static_cast<BinOp*>(node.ptr());
+				return new BinOp(r, bo->op, cloneAndSubNode(bo->left, bindings), cloneAndSubNode(bo->right, bindings));
+			}
+			case NodeKind::UnOp: {
+				auto* uo = static_cast<UnOp*>(node.ptr());
+				return new UnOp(r, uo->op, cloneAndSubNode(uo->expr, bindings));
+			}
+			case NodeKind::TypeCheck: {
+				auto* tc = static_cast<TypeCheck*>(node.ptr());
+				return new TypeCheck(r, cloneAndSubNode(tc->expr, bindings), cloneAndSubTypeLit(tc->typeLiteral, bindings));
+			}
+			case NodeKind::TypeCast: {
+				auto* tc = static_cast<TypeCast*>(node.ptr());
+				return new TypeCast(r, cloneAndSubNode(tc->expr, bindings), cloneAndSubTypeLit(tc->typeLiteral, bindings));
+			}
+			case NodeKind::MemberAccess: {
+				auto* ma = static_cast<MemberAccess*>(node.ptr());
+				return new MemberAccess(r, cloneAndSubNode(ma->target, bindings), ma->member);
+			}
+			case NodeKind::GenericArgs: {
+				auto* ga = static_cast<GenericArgs*>(node.ptr());
+				wx::List<wx::Ref<TypeLiteral>> args;
+				for (int i = 0; i < ga->args.count(); i++) {
+					args.append(cloneAndSubTypeLit(ga->args[i], bindings));
+				}
+				return new GenericArgs(r, cloneAndSubNode(ga->target, bindings), args);
+			}
+			case NodeKind::Call: {
+				auto* c = static_cast<Call*>(node.ptr());
+				wx::List<wx::Ref<Node>> args;
+				for (int i = 0; i < c->args.count(); i++) {
+					args.append(cloneAndSubNode(c->args[i], bindings));
+				}
+				return new Call(r, cloneAndSubNode(c->callee, bindings), args);
+			}
+			case NodeKind::Subscript: {
+				auto* s = static_cast<Subscript*>(node.ptr());
+				return new Subscript(r, cloneAndSubNode(s->target, bindings), cloneAndSubNode(s->index, bindings));
+			}
+			case NodeKind::ErrorPropagate:
+				return new ErrorPropagate(r, cloneAndSubNode(static_cast<ErrorPropagate*>(node.ptr())->expr, bindings));
+			case NodeKind::ErrorOr: {
+				auto* eo = static_cast<ErrorOr*>(node.ptr());
+				return new ErrorOr(r, cloneAndSubNode(eo->expr, bindings), cloneAndSubNode(eo->handler, bindings));
+			}
+			case NodeKind::Decl: {
+				auto* dl = static_cast<Decl*>(node.ptr());
+				return new Decl(r, dl->symbol, cloneAndSubTypeLit(dl->typeLiteral, bindings), cloneAndSubNode(dl->value, bindings));
+			}
+			case NodeKind::Assign: {
+				auto* as = static_cast<Assign*>(node.ptr());
+				return new Assign(r, cloneAndSubNode(as->target, bindings), cloneAndSubNode(as->value, bindings));
+			}
+			case NodeKind::AssignSelf: {
+				auto* as = static_cast<AssignSelf*>(node.ptr());
+				return new AssignSelf(r, as->op, cloneAndSubNode(as->target, bindings), cloneAndSubNode(as->value, bindings));
+			}
+			case NodeKind::Return:
+				return new Return(r, cloneAndSubNode(static_cast<Return*>(node.ptr())->value, bindings));
+			case NodeKind::Break:
+				return new Break(r, cloneAndSubNode(static_cast<Break*>(node.ptr())->depth, bindings));
+			case NodeKind::Continue:
+				return new Continue(r, cloneAndSubNode(static_cast<Continue*>(node.ptr())->depth, bindings));
+			case NodeKind::If: {
+				auto* ifn = static_cast<If*>(node.ptr());
+				return new If(
+					r,
+					cloneAndSubNode(ifn->condition, bindings),
+					cloneAndSubNode(ifn->thenBranch, bindings),
+					cloneAndSubNode(ifn->elseBranch, bindings)
+				);
+			}
+			case NodeKind::Switch: {
+				auto* sw = static_cast<Switch*>(node.ptr());
+				wx::List<SwitchCase> cases;
+				for (int i = 0; i < sw->cases.count(); i++) {
+					wx::List<wx::Ref<Node>> pats;
+					for (int j = 0; j < sw->cases[i].patterns.count(); j++) {
+						pats.append(cloneAndSubNode(sw->cases[i].patterns[j], bindings));
+					}
+					cases.append(SwitchCase{sw->cases[i].range, pats, cloneAndSubNode(sw->cases[i].body, bindings)});
+				}
+				return new Switch(r, cloneAndSubNode(sw->target, bindings), cases);
+			}
+			case NodeKind::While: {
+				auto* wh = static_cast<While*>(node.ptr());
+				return new While(r, cloneAndSubNode(wh->condition, bindings), cloneAndSubNode(wh->body, bindings));
+			}
+			case NodeKind::For: {
+				auto* fr = static_cast<For*>(node.ptr());
+				return new For(r, fr->varName, cloneAndSubNode(fr->iterable, bindings), cloneAndSubNode(fr->body, bindings));
+			}
+			case NodeKind::FuncDecl: {
+				auto* fn = static_cast<FuncDecl*>(node.ptr());
+				wx::HashTable<wx::String, wx::Ref<Type>> inner = filterBindings(bindings, fn->typeParams);
+				return new FuncDecl(
+					r,
+					fn->name,
+					fn->typeParams,
+					cloneAndSubParams(fn->params, inner),
+					cloneAndSubTypeLit(fn->returnType, inner),
+					fn->canThrow,
+					fn->isOpen,
+					fn->isOverride,
+					cloneAndSubNode(fn->body, inner)
+				);
+			}
+			case NodeKind::CreateDecl: {
+				auto* cr = static_cast<CreateDecl*>(node.ptr());
+				return new CreateDecl(r, cloneAndSubParams(cr->params, bindings), cr->canThrow, cloneAndSubNode(cr->body, bindings));
+			}
+			case NodeKind::DestroyDecl:
+				return new DestroyDecl(r, cloneAndSubNode(static_cast<DestroyDecl*>(node.ptr())->body, bindings));
+			case NodeKind::PropertyDecl: {
+				auto* p = static_cast<PropertyDecl*>(node.ptr());
+				return new PropertyDecl(
+					r,
+					p->symbol,
+					cloneAndSubTypeLit(p->typeLiteral, bindings),
+					p->hasGetter,
+					p->getterCanThrow,
+					cloneAndSubNode(p->getterBody, bindings),
+					p->hasSetter,
+					p->setterCanThrow,
+					cloneAndSubNode(p->setterBody, bindings)
+				);
+			}
+			case NodeKind::StructDecl: {
+				auto* st = static_cast<StructDecl*>(node.ptr());
+				wx::HashTable<wx::String, wx::Ref<Type>> inner = filterBindings(bindings, st->typeParams);
+				wx::List<wx::Ref<Node>> members;
+				for (int i = 0; i < st->members.count(); i++) {
+					members.append(cloneAndSubNode(st->members[i], inner));
+				}
+				return new StructDecl(r, st->name, st->typeParams, members);
+			}
+			case NodeKind::UnionDecl: {
+				auto* un = static_cast<UnionDecl*>(node.ptr());
+				wx::List<wx::Ref<Node>> members;
+				for (int i = 0; i < un->members.count(); i++) {
+					members.append(cloneAndSubNode(un->members[i], bindings));
+				}
+				return new UnionDecl(r, un->name, members);
+			}
+			case NodeKind::ClassDecl: {
+				auto* cl = static_cast<ClassDecl*>(node.ptr());
+				wx::HashTable<wx::String, wx::Ref<Type>> inner = filterBindings(bindings, cl->typeParams);
+				wx::List<wx::Ref<Node>> members;
+				for (int i = 0; i < cl->members.count(); i++) {
+					members.append(cloneAndSubNode(cl->members[i], inner));
+				}
+				return new ClassDecl(r, cl->name, cl->typeParams, cl->isOpen, cloneAndSubTypeLit(cl->baseType, inner), members);
+			}
+			case NodeKind::EnumDecl: {
+				auto* en = static_cast<EnumDecl*>(node.ptr());
+				wx::List<EnumMember> members;
+				for (int i = 0; i < en->members.count(); i++) {
+					members.append(EnumMember{en->members[i].range, en->members[i].name, cloneAndSubNode(en->members[i].value, bindings)});
+				}
+				return new EnumDecl(r, en->name, members);
+			}
+			case NodeKind::TypeAliasDecl: {
+				auto* ta = static_cast<TypeAliasDecl*>(node.ptr());
+				wx::HashTable<wx::String, wx::Ref<Type>> inner = filterBindings(bindings, ta->typeParams);
+				return new TypeAliasDecl(r, ta->name, ta->typeParams, cloneAndSubTypeLit(ta->typeLiteral, inner));
+			}
+			default:
+				return node;
+		}
+	}
 };
 
+PassTypeCheck::PassTypeCheck(AnalyzerContext& ctx): ctx{ctx}, impl{new TypeCheckImpl(ctx)} {
+}
+
+PassTypeCheck::~PassTypeCheck() {
+	delete impl;
+}
+
+void PassTypeCheck::populateModuleSignatures(Scope* scope, wx::List<wx::Ref<Node>> const& roots) {
+	impl->populateSignaturesForFiles(scope, roots);
+}
+
+void PassTypeCheck::checkModuleFiles(
+	Scope* scope,
+	wx::List<wx::Ref<Node>> const& roots,
+	wx::List<wx::String> const& filePaths
+) {
+	impl->checkFiles(scope, roots, filePaths);
+}
+
 void PassTypeCheck::registerModuleTypes(wx::Ref<Scope> const& modScope, wx::Ref<Node> const& root) {
-	TypeCheckImpl impl(ctx);
-	impl.populateSignatures(modScope.ptr(), root);
+	impl->populateSignatures(modScope.ptr(), root);
 }
 
 wx::Ref<Node> PassTypeCheck::run(wx::Ref<Node> const& root) {
-	TypeCheckImpl impl(ctx);
-	return impl.run(root);
+	return impl->run(root);
 }

@@ -18,7 +18,7 @@ AnalyzerContext::AnalyzerContext() {
 }
 
 void AnalyzerContext::error(Range range, wx::String const& message) {
-	errors.append(SemanticError{range, message});
+	errors.append(SemanticError{range, message, currentFilePath});
 }
 
 void AnalyzerContext::initBuiltins() {
@@ -142,6 +142,17 @@ wx::String AnalyzerContext::joinModulePath(wx::List<wx::String> const& path) con
 	return result;
 }
 
+wx::Ref<Type> AnalyzerContext::makeModuleMemberType(wx::List<wx::String> const& modPath, wx::String const& memberName) const {
+	if (modPath.isEmpty()) {
+		return new UnitType(memberName);
+	}
+	wx::Ref<Type> base = new UnitType(modPath[0]);
+	for (int i = 1; i < modPath.count(); i++) {
+		base = new MemberType(base, modPath[i]);
+	}
+	return new MemberType(base, memberName);
+}
+
 wx::Ref<Scope> AnalyzerContext::getOrCreateModuleScope(wx::List<wx::String> const& path) {
 	wx::String key = joinModulePath(path);
 	wx::Ref<Scope>* existing = moduleScopes.getOrNull(key);
@@ -215,7 +226,8 @@ wx::Ref<SymbolInfo> AnalyzerContext::lookupMemberInType(wx::Ref<SymbolInfo> cons
 		if (cur->declNode != nullptr && cur->declNode->kind == NodeKind::ClassDecl) {
 			auto* cl = static_cast<ClassDecl*>(cur->declNode.ptr());
 			if (cl->baseType != nullptr && cl->baseType->type != nullptr) {
-				cur = resolveTypeSymbol(cl->baseType->type, nullptr);
+				Scope* baseLookupScope = cur->declScope ? cur->declScope : rootScope.ptr();
+				cur = resolveTypeSymbol(cl->baseType->type, baseLookupScope);
 				continue;
 			}
 		}
@@ -224,19 +236,147 @@ wx::Ref<SymbolInfo> AnalyzerContext::lookupMemberInType(wx::Ref<SymbolInfo> cons
 	return nullptr;
 }
 
+wx::Ref<Type> AnalyzerContext::substituteType(wx::Ref<Type> const& type, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings) {
+	if (type == nullptr || bindings.isEmpty()) return type;
+
+	switch (type->kind) {
+		case TypeKind::Unit: {
+			wx::String const& sym = static_cast<UnitType*>(type.ptr())->symbol;
+			wx::Ref<Type>* found = bindings.getOrNull(sym);
+			if (found != nullptr && *found != nullptr) {
+				return *found;
+			}
+			return type;
+		}
+		case TypeKind::Member: {
+			auto* mt = static_cast<MemberType*>(type.ptr());
+			return new MemberType(substituteType(mt->base, bindings), mt->member);
+		}
+		case TypeKind::Generic: {
+			auto* gt = static_cast<GenericType*>(type.ptr());
+			wx::List<wx::Ref<Type>> args;
+			for (int i = 0; i < gt->args.count(); i++) {
+				args.append(substituteType(gt->args[i], bindings));
+			}
+			return new GenericType(substituteType(gt->base, bindings), args);
+		}
+		case TypeKind::Optional:
+			return new OptionalType(substituteType(static_cast<OptionalType*>(type.ptr())->inner, bindings));
+		case TypeKind::Error: {
+			auto* et = static_cast<ErrorType*>(type.ptr());
+			return new ErrorType(et->inner ? substituteType(et->inner, bindings) : nullptr);
+		}
+		case TypeKind::Array:
+			return new ArrayType(substituteType(static_cast<ArrayType*>(type.ptr())->element, bindings));
+		case TypeKind::HashTable: {
+			auto* ht = static_cast<HashTableType*>(type.ptr());
+			return new HashTableType(substituteType(ht->key, bindings), substituteType(ht->value, bindings));
+		}
+		case TypeKind::Paren:
+			return new ParenType(substituteType(static_cast<ParenType*>(type.ptr())->inner, bindings));
+		case TypeKind::Tuple: {
+			auto* tt = static_cast<TupleType*>(type.ptr());
+			wx::List<TupleTypeElement> els;
+			for (int i = 0; i < tt->elements.count(); i++) {
+				TupleTypeElement el = tt->elements[i];
+				el.type = substituteType(el.type, bindings);
+				els.append(el);
+			}
+			return new TupleType(els);
+		}
+		case TypeKind::Closure: {
+			auto* ct = static_cast<ClosureType*>(type.ptr());
+			wx::List<wx::Ref<Type>> ps;
+			for (int i = 0; i < ct->params.count(); i++) {
+				ps.append(substituteType(ct->params[i], bindings));
+			}
+			return new ClosureType(ps, substituteType(ct->returnType, bindings));
+		}
+		default:
+			return type;
+	}
+}
+
+bool AnalyzerContext::containsGenericParam(Scope* scope, wx::Ref<Type> const& type) const {
+	if (type == nullptr) return false;
+	switch (type->kind) {
+		case TypeKind::Unit: {
+			wx::String const& sym = static_cast<UnitType*>(type.ptr())->symbol;
+			Scope* lookupScope = scope ? scope : rootScope.ptr();
+			wx::Ref<SymbolInfo> info = lookupSymbol(lookupScope, sym);
+			if (info != nullptr && info->kind == SymbolKind::GenericParam) {
+				if (info->type == nullptr || (info->type->kind == TypeKind::Unit && static_cast<UnitType*>(info->type.ptr())->symbol == sym)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		case TypeKind::Member:
+			return containsGenericParam(scope, static_cast<MemberType*>(type.ptr())->base);
+		case TypeKind::Generic: {
+			auto* gt = static_cast<GenericType*>(type.ptr());
+			if (containsGenericParam(scope, gt->base)) return true;
+			for (int i = 0; i < gt->args.count(); i++) {
+				if (containsGenericParam(scope, gt->args[i])) return true;
+			}
+			return false;
+		}
+		case TypeKind::Optional:
+			return containsGenericParam(scope, static_cast<OptionalType*>(type.ptr())->inner);
+		case TypeKind::Error:
+			return containsGenericParam(scope, static_cast<ErrorType*>(type.ptr())->inner);
+		case TypeKind::Array:
+			return containsGenericParam(scope, static_cast<ArrayType*>(type.ptr())->element);
+		case TypeKind::HashTable: {
+			auto* ht = static_cast<HashTableType*>(type.ptr());
+			return containsGenericParam(scope, ht->key) || containsGenericParam(scope, ht->value);
+		}
+		case TypeKind::Paren:
+			return containsGenericParam(scope, static_cast<ParenType*>(type.ptr())->inner);
+		case TypeKind::Tuple: {
+			auto* tt = static_cast<TupleType*>(type.ptr());
+			for (int i = 0; i < tt->elements.count(); i++) {
+				if (containsGenericParam(scope, tt->elements[i].type)) return true;
+			}
+			return false;
+		}
+		case TypeKind::Closure: {
+			auto* ct = static_cast<ClosureType*>(type.ptr());
+			for (int i = 0; i < ct->params.count(); i++) {
+				if (containsGenericParam(scope, ct->params[i])) return true;
+			}
+			return containsGenericParam(scope, ct->returnType);
+		}
+		default:
+			return false;
+	}
+}
+
+static bool isGenericTypeAliasSym(wx::Ref<SymbolInfo> const& sym) {
+	return sym != nullptr && sym->kind == SymbolKind::TypeAlias &&
+		sym->declNode != nullptr && sym->declNode->kind == NodeKind::TypeAliasDecl &&
+		!static_cast<TypeAliasDecl*>(sym->declNode.ptr())->typeParams.isEmpty();
+}
+
 wx::Ref<SymbolInfo> AnalyzerContext::resolveTypeSymbol(wx::Ref<Type> const& type, Scope* scope) const {
 	if (type == nullptr) return nullptr;
+	Scope* effectiveScope = scope ? scope : rootScope.ptr();
 	switch (type->kind) {
 		case TypeKind::Paren:
 			return resolveTypeSymbol(static_cast<ParenType*>(type.ptr())->inner, scope);
 		case TypeKind::Unit: {
 			wx::String const& name = static_cast<UnitType*>(type.ptr())->symbol;
-			wx::Ref<SymbolInfo> sym = scope ? lookupTypeSymbol(scope, name) : nullptr;
+			wx::Ref<SymbolInfo> sym = effectiveScope ? lookupTypeSymbol(effectiveScope, name) : nullptr;
 			if (sym == nullptr) {
 				wx::Ref<SymbolInfo>* g = globalTypes.getOrNull(name);
 				if (g != nullptr) sym = *g;
 			}
-			if (sym != nullptr && sym->kind == SymbolKind::TypeAlias && sym->type != nullptr && sym->type != type) {
+			if (sym != nullptr && sym->kind == SymbolKind::TypeAlias && !isGenericTypeAliasSym(sym) &&
+				sym->type != nullptr && sym->type != type) {
+				return resolveTypeSymbol(sym->type, sym->declScope ? sym->declScope : scope);
+			}
+			if (sym != nullptr && sym->kind == SymbolKind::GenericParam && sym->type != nullptr &&
+				!(sym->type->kind == TypeKind::Unit && static_cast<UnitType*>(sym->type.ptr())->symbol == name)) {
 				return resolveTypeSymbol(sym->type, scope);
 			}
 			return sym;
@@ -245,13 +385,25 @@ wx::Ref<SymbolInfo> AnalyzerContext::resolveTypeSymbol(wx::Ref<Type> const& type
 			auto* mt = static_cast<MemberType*>(type.ptr());
 			wx::Ref<SymbolInfo> baseSym = resolveTypeSymbol(mt->base, scope);
 			if (baseSym != nullptr && baseSym->memberScope != nullptr) {
-				return baseSym->memberScope->lookupLocal(mt->member);
+				wx::Ref<SymbolInfo> memSym = baseSym->memberScope->lookupLocal(mt->member);
+				if (memSym != nullptr && memSym->kind == SymbolKind::TypeAlias && !isGenericTypeAliasSym(memSym) &&
+					memSym->type != nullptr && memSym->type != type) {
+					return resolveTypeSymbol(memSym->type, memSym->declScope ? memSym->declScope : baseSym->memberScope.ptr());
+				}
+				return memSym;
 			}
 			return nullptr;
 		}
 		case TypeKind::Generic: {
 			auto* gt = static_cast<GenericType*>(type.ptr());
-			return resolveTypeSymbol(gt->base, scope);
+			wx::Ref<SymbolInfo> baseSym = resolveTypeSymbol(gt->base, scope);
+			if (isGenericTypeAliasSym(baseSym)) {
+				auto* ta = static_cast<TypeAliasDecl*>(baseSym->declNode.ptr());
+				if (ta->typeLiteral != nullptr && ta->typeLiteral->type != nullptr) {
+					return resolveTypeSymbol(ta->typeLiteral->type, baseSym->declScope ? baseSym->declScope : scope);
+				}
+			}
+			return baseSym;
 		}
 		default:
 			return nullptr;
@@ -267,15 +419,30 @@ wx::Ref<Type> AnalyzerContext::canonicalizeType(wx::Ref<Type> const& type, Scope
 
 		case TypeKind::Unit: {
 			wx::String const& name = static_cast<UnitType*>(type.ptr())->symbol;
-			wx::Ref<SymbolInfo>* aliasPtr = typeAliases.getOrNull(name);
-			if (aliasPtr != nullptr && (*aliasPtr)->type != nullptr && (*aliasPtr)->type.ptr() != type.ptr()) {
-				return canonicalizeType((*aliasPtr)->type, scope);
-			}
 			if (scope != nullptr) {
 				wx::Ref<SymbolInfo> sym = lookupTypeSymbol(scope, name);
-				if (sym != nullptr && sym->kind == SymbolKind::TypeAlias && sym->type != nullptr && sym->type.ptr() != type.ptr()) {
-					return canonicalizeType(sym->type, scope);
+				if (sym != nullptr) {
+					if (sym->kind == SymbolKind::GenericParam) {
+						if (sym->type != nullptr && !(sym->type->kind == TypeKind::Unit && static_cast<UnitType*>(sym->type.ptr())->symbol == name)) {
+							return canonicalizeType(sym->type, scope);
+						}
+						return type;
+					}
+					if (sym->kind == SymbolKind::TypeAlias && !isGenericTypeAliasSym(sym) &&
+						sym->type != nullptr && sym->type.ptr() != type.ptr()) {
+						return canonicalizeType(sym->type, sym->declScope ? sym->declScope : scope);
+					}
+					if ((sym->kind == SymbolKind::Class || sym->kind == SymbolKind::Struct ||
+						sym->kind == SymbolKind::Union || sym->kind == SymbolKind::Enum) &&
+						!sym->modulePath.isEmpty() && sym->type != nullptr) {
+						return sym->type;
+					}
+					return type;
 				}
+			}
+			wx::Ref<SymbolInfo>* aliasPtr = typeAliases.getOrNull(name);
+			if (aliasPtr != nullptr && (*aliasPtr)->type != nullptr && (*aliasPtr)->type.ptr() != type.ptr()) {
+				return canonicalizeType((*aliasPtr)->type, (*aliasPtr)->declScope ? (*aliasPtr)->declScope : scope);
 			}
 			return type;
 		}
@@ -283,16 +450,37 @@ wx::Ref<Type> AnalyzerContext::canonicalizeType(wx::Ref<Type> const& type, Scope
 		case TypeKind::Member: {
 			auto* mt = static_cast<MemberType*>(type.ptr());
 			wx::Ref<Type> base = canonicalizeType(mt->base, scope);
-			return new MemberType(base, mt->member);
+			wx::Ref<Type> memberType = new MemberType(base, mt->member);
+			wx::Ref<SymbolInfo> baseSym = resolveTypeSymbol(base, scope);
+			if (baseSym != nullptr && baseSym->memberScope != nullptr) {
+				wx::Ref<SymbolInfo> memSym = baseSym->memberScope->lookupLocal(mt->member);
+				if (memSym != nullptr && memSym->kind == SymbolKind::TypeAlias && !isGenericTypeAliasSym(memSym) &&
+					memSym->type != nullptr && memSym->type.ptr() != type.ptr()) {
+					return canonicalizeType(memSym->type, memSym->declScope ? memSym->declScope : baseSym->memberScope.ptr());
+				}
+			}
+			return memberType;
 		}
 
 		case TypeKind::Generic: {
 			auto* gt = static_cast<GenericType*>(type.ptr());
-			wx::Ref<Type> base = canonicalizeType(gt->base, scope);
 			wx::List<wx::Ref<Type>> args;
 			for (int i = 0; i < gt->args.count(); i++) {
 				args.append(canonicalizeType(gt->args[i], scope));
 			}
+			wx::Ref<SymbolInfo> rawBaseSym = resolveTypeSymbol(gt->base, scope);
+			if (isGenericTypeAliasSym(rawBaseSym)) {
+				auto* ta = static_cast<TypeAliasDecl*>(rawBaseSym->declNode.ptr());
+				if (ta->typeParams.count() == args.count() && ta->typeLiteral != nullptr) {
+					wx::HashTable<wx::String, wx::Ref<Type>> bindings;
+					for (int i = 0; i < ta->typeParams.count(); i++) {
+						bindings.set(ta->typeParams[i], args[i]);
+					}
+					wx::Ref<Type> expanded = substituteType(ta->typeLiteral->type, bindings);
+					return canonicalizeType(expanded, rawBaseSym->declScope ? rawBaseSym->declScope : scope);
+				}
+			}
+			wx::Ref<Type> base = canonicalizeType(gt->base, scope);
 			return new GenericType(base, args);
 		}
 
@@ -303,7 +491,7 @@ wx::Ref<Type> AnalyzerContext::canonicalizeType(wx::Ref<Type> const& type, Scope
 
 		case TypeKind::Error: {
 			auto* et = static_cast<ErrorType*>(type.ptr());
-			return new ErrorType(canonicalizeType(et->inner, scope));
+			return new ErrorType(et->inner ? canonicalizeType(et->inner, scope) : nullptr);
 		}
 
 		case TypeKind::Array: {
@@ -489,17 +677,52 @@ bool AnalyzerContext::isSubclassOf(wx::Ref<SymbolInfo> const& child, wx::Ref<Sym
 	int guard = 0;
 	while (cur != nullptr && guard < 64) {
 		guard++;
-		if (cur == base || (cur->name == base->name && cur->kind == base->kind)) {
+		if (cur == base || (cur->name == base->name && cur->kind == base->kind &&
+			joinModulePath(cur->modulePath) == joinModulePath(base->modulePath))) {
 			return true;
 		}
 		if (cur->declNode != nullptr && cur->declNode->kind == NodeKind::ClassDecl) {
 			auto* cl = static_cast<ClassDecl*>(cur->declNode.ptr());
 			if (cl->baseType != nullptr && cl->baseType->type != nullptr) {
-				cur = resolveTypeSymbol(cl->baseType->type, nullptr);
+				Scope* lookupScope = cur->declScope ? cur->declScope : rootScope.ptr();
+				cur = resolveTypeSymbol(cl->baseType->type, lookupScope);
 				continue;
 			}
 		}
 		break;
+	}
+	return false;
+}
+
+bool AnalyzerContext::isAssignableTypeChain(wx::Ref<Type> const& targetType, wx::Ref<Type> const& valueType) {
+	wx::Ref<Type> curType = valueType;
+	int guard = 0;
+	while (curType != nullptr && guard < 64) {
+		guard++;
+		if (typeEquals(targetType, curType)) {
+			return true;
+		}
+		wx::Ref<SymbolInfo> curSym = resolveTypeSymbol(curType);
+		if (curSym == nullptr || curSym->kind != SymbolKind::Class ||
+			curSym->declNode == nullptr || curSym->declNode->kind != NodeKind::ClassDecl) {
+			break;
+		}
+		auto* cl = static_cast<ClassDecl*>(curSym->declNode.ptr());
+		if (cl->baseType == nullptr || cl->baseType->type == nullptr) {
+			break;
+		}
+		wx::Ref<Type> nextType = cl->baseType->type;
+		if (curType->kind == TypeKind::Generic && !cl->typeParams.isEmpty()) {
+			auto* gt = static_cast<GenericType*>(curType.ptr());
+			if (gt->args.count() == cl->typeParams.count()) {
+				wx::HashTable<wx::String, wx::Ref<Type>> bindings;
+				for (int i = 0; i < cl->typeParams.count(); i++) {
+					bindings.set(cl->typeParams[i], gt->args[i]);
+				}
+				nextType = substituteType(nextType, bindings);
+			}
+		}
+		curType = canonicalizeType(nextType, curSym->declScope ? curSym->declScope : rootScope.ptr());
 	}
 	return false;
 }
@@ -538,11 +761,11 @@ bool AnalyzerContext::isAssignable(wx::Ref<Type> const& target, wx::Ref<Type> co
 		return isVoidType(cv);
 	}
 
-	// Class inheritance upcasting
+	// Class inheritance upcasting (with generic type argument preservation)
 	wx::Ref<SymbolInfo> targetSym = resolveTypeSymbol(ct);
 	wx::Ref<SymbolInfo> valueSym = resolveTypeSymbol(cv);
 	if (targetSym != nullptr && valueSym != nullptr && targetSym->kind == SymbolKind::Class && valueSym->kind == SymbolKind::Class) {
-		if (isSubclassOf(valueSym, targetSym)) {
+		if (isAssignableTypeChain(ct, cv)) {
 			return true;
 		}
 	}
@@ -553,10 +776,6 @@ bool AnalyzerContext::isAssignable(wx::Ref<Type> const& target, wx::Ref<Type> co
 		if (mt->base != nullptr && mt->base->kind == TypeKind::Unit && static_cast<UnitType*>(mt->base.ptr())->symbol == "C") {
 			if (mt->member == "String" && typeEquals(cv, typeString)) {
 				return true;
-			}
-			// C.FuncPointer<...> accepts ClosureType matching params + return type
-			if (mt->member == "FuncPointer" && ct->kind == TypeKind::Member) {
-				// handled below if GenericType
 			}
 		}
 	}

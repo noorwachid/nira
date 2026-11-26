@@ -1,39 +1,15 @@
 #include "analyzer/Analyzer.hpp"
 #include "analyzer/AnalyzerContext.hpp"
-#include "analyzer/PassResolveDesugar.hpp"
+#include "analyzer/PassResolve.hpp"
 #include "analyzer/PassTypeCheck.hpp"
 #include "parser/Parser.hpp"
 #include "File.hpp"
 #include <cstdio>
-#include <dirent.h>
-#include <sys/stat.h>
 
-static wx::String getParentDirectory(wx::String const& path) {
-	int lastSlash = -1;
-	for (int i = path.count() - 1; i >= 0; i--) {
-		if (path[i] == '/' || path[i] == '\\') {
-			lastSlash = i;
-			break;
-		}
-	}
-	if (lastSlash <= 0) {
-		return lastSlash == 0 ? "/" : ".";
-	}
-	return wx::String(lastSlash, path.ptr());
-}
+static void loadImportedModulesFromAst(AnalyzerContext& ctx, wx::Ref<Node> const& root, wx::String const& baseDir) {
+	if (baseDir.isEmpty() || root == nullptr || root->kind != NodeKind::Source) return;
 
-static bool directoryExists(wx::String const& path) {
-	struct stat st;
-	if (stat(path.cptr(), &st) != 0) return false;
-	return S_ISDIR(st.st_mode);
-}
-
-static void loadImportedModules(AnalyzerContext& ctx, wx::Ref<Node> const& root, wx::String const& sourcePath) {
-	if (sourcePath.isEmpty() || root == nullptr || root->kind != NodeKind::Source) return;
-
-	wx::String baseDir = getParentDirectory(sourcePath);
 	auto* src = static_cast<Source*>(root.ptr());
-
 	for (int i = 0; i < src->body.count(); i++) {
 		wx::Ref<Node> stmt = src->body[i];
 		if (stmt == nullptr || stmt->kind != NodeKind::Import) continue;
@@ -44,70 +20,94 @@ static void loadImportedModules(AnalyzerContext& ctx, wx::Ref<Node> const& root,
 
 		wx::String modDir = baseDir;
 		for (int p = 0; p < imp->path.count(); p++) {
-			modDir.append("/");
+			if (!modDir.endsWith("/") && !modDir.endsWith("\\")) {
+				modDir.append("/");
+			}
 			modDir.append(imp->path[p]);
 		}
 
-		if (!directoryExists(modDir)) continue;
+		if (!isDirectory(modDir)) continue;
 
-		DIR* dir = opendir(modDir.cptr());
-		if (dir == nullptr) continue;
-
+		wx::List<wx::String> niraFiles = listNiraFilesInDir(modDir);
 		wx::Ref<Scope> modScope = ctx.getOrCreateModuleScope(imp->path);
+
 		ModuleEntry entry;
 		entry.fullName = modKey;
 		entry.path = imp->path;
 		entry.scope = modScope;
 
-		struct dirent* ent;
-		while ((ent = readdir(dir)) != nullptr) {
-			wx::String fileName(ent->d_name);
-			if (!fileName.endsWith(".nira")) continue;
-
-			wx::String fullFile = modDir;
-			fullFile.append("/");
-			fullFile.append(fileName);
-
-			wx::List<wx::Byte> content = readFile(fullFile);
+		for (int f = 0; f < niraFiles.count(); f++) {
+			wx::List<wx::Byte> content = readFile(niraFiles[f]);
 			if (content.isEmpty()) continue;
 
 			wx::Ref<Node> modAst = parse(content.toSpan(), false);
 			if (modAst != nullptr) {
 				entry.astRoots.append(modAst);
+				entry.filePaths.append(niraFiles[f]);
 			}
 		}
-		closedir(dir);
 
-		PassResolveDesugar resolvePass(ctx);
-		PassTypeCheck typePass(ctx);
+		// Recursively discover imports inside this module before appending so dependencies come first
 		for (int a = 0; a < entry.astRoots.count(); a++) {
-			resolvePass.registerModuleRoot(modScope, imp->path, entry.astRoots[a]);
-		}
-		for (int a = 0; a < entry.astRoots.count(); a++) {
-			typePass.registerModuleTypes(modScope, entry.astRoots[a]);
-		}
-		// Infer module-level `var x = 10` types inside each module AST
-		for (int a = 0; a < entry.astRoots.count(); a++) {
-			if (entry.astRoots[a]->kind == NodeKind::Source) {
-				auto* modSrc = static_cast<Source*>(entry.astRoots[a].ptr());
-				for (int s = 0; s < modSrc->body.count(); s++) {
-					wx::Ref<Node> mStmt = modSrc->body[s];
-					if (mStmt != nullptr && mStmt->kind == NodeKind::Decl) {
-						auto* dl = static_cast<Decl*>(mStmt.ptr());
-						wx::Ref<SymbolInfo> sym = modScope->lookupLocal(dl->symbol);
-						if (sym != nullptr && sym->type == nullptr && dl->value != nullptr) {
-							if (dl->value->kind == NodeKind::IntLiteral) sym->type = ctx.typeInt;
-							else if (dl->value->kind == NodeKind::FloatLiteral) sym->type = ctx.typeFloat;
-							else if (dl->value->kind == NodeKind::BoolLiteral) sym->type = ctx.typeBool;
-							else if (dl->value->kind == NodeKind::StringLiteral) sym->type = ctx.typeString;
-						}
-					}
-				}
-			}
+			loadImportedModulesFromAst(ctx, entry.astRoots[a], baseDir);
 		}
 
 		ctx.loadedModules.append(entry);
 	}
+}
+
+ModuleAnalysisResult analyzeModuleWithDiagnostics(wx::List<ModuleSourceInput> const& files, wx::String const& baseDir) {
+	ModuleAnalysisResult result;
+	result.files = files;
+
+	wx::List<wx::Ref<Node>> rootAsts;
+	wx::List<wx::String> rootPaths;
+	for (int i = 0; i < files.count(); i++) {
+		if (files[i].root != nullptr) {
+			rootAsts.append(files[i].root);
+			rootPaths.append(files[i].filePath);
+		}
+	}
+	if (rootAsts.isEmpty()) return result;
+
+	AnalyzerContext ctx;
+
+	// Discover and parse all imported modules recursively
+	for (int i = 0; i < rootAsts.count(); i++) {
+		loadImportedModulesFromAst(ctx, rootAsts[i], baseDir);
+	}
+
+	// Pass 1: Predeclare symbols across all modules, then resolve & desugar per file
+	PassResolve resolvePass(ctx);
+	for (int i = 0; i < ctx.loadedModules.count(); i++) {
+		ModuleEntry const& m = ctx.loadedModules[i];
+		resolvePass.predeclareModuleFiles(m.scope, m.path, m.astRoots, m.filePaths);
+	}
+	wx::List<wx::String> emptyMod;
+	resolvePass.predeclareModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths);
+
+	for (int i = 0; i < ctx.loadedModules.count(); i++) {
+		ModuleEntry const& m = ctx.loadedModules[i];
+		resolvePass.resolveModuleFiles(m.scope, m.astRoots, m.filePaths);
+	}
+	resolvePass.resolveModuleFiles(ctx.rootScope, rootAsts, rootPaths);
+
+	// Pass 2: Populate signatures across all modules, then typecheck dependencies first, then root module
+	PassTypeCheck typePass(ctx);
+	for (int i = 0; i < ctx.loadedModules.count(); i++) {
+		ModuleEntry const& m = ctx.loadedModules[i];
+		typePass.populateModuleSignatures(m.scope.ptr(), m.astRoots);
+	}
+	typePass.populateModuleSignatures(ctx.rootScope.ptr(), rootAsts);
+
+	for (int i = 0; i < ctx.loadedModules.count(); i++) {
+		ModuleEntry const& m = ctx.loadedModules[i];
+		typePass.checkModuleFiles(m.scope.ptr(), m.astRoots, m.filePaths);
+	}
+	typePass.checkModuleFiles(ctx.rootScope.ptr(), rootAsts, rootPaths);
+
+	result.errors = ctx.errors;
+	return result;
 }
 
 AnalysisResult analyzeWithDiagnostics(wx::Ref<Node> const& node, wx::String const& sourcePath) {
@@ -115,20 +115,19 @@ AnalysisResult analyzeWithDiagnostics(wx::Ref<Node> const& node, wx::String cons
 	result.root = node;
 	if (node == nullptr) return result;
 
-	AnalyzerContext ctx;
+	wx::String baseDir;
+	if (!sourcePath.isEmpty()) {
+		baseDir = isDirectory(sourcePath) ? stripTrailingSlashes(sourcePath) : getParentDirectory(sourcePath);
+	}
 
-	// Discover and register imported modules if sourcePath is provided
-	loadImportedModules(ctx, node, sourcePath);
+	wx::List<ModuleSourceInput> inputs;
+	inputs.append(ModuleSourceInput{sourcePath, node});
 
-	// Pass 1: Symbol collection, name resolution & desugaring
-	PassResolveDesugar resolvePass(ctx);
-	result.root = resolvePass.run(result.root);
-
-	// Pass 2: Type checking & inference
-	PassTypeCheck typePass(ctx);
-	result.root = typePass.run(result.root);
-
-	result.errors = ctx.errors;
+	ModuleAnalysisResult modRes = analyzeModuleWithDiagnostics(inputs, baseDir);
+	if (!modRes.files.isEmpty()) {
+		result.root = modRes.files[0].root;
+	}
+	result.errors = modRes.errors;
 	return result;
 }
 

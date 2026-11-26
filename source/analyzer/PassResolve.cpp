@@ -1,68 +1,94 @@
-#include "analyzer/PassResolveDesugar.hpp"
+#include "analyzer/PassResolve.hpp"
 
-struct ResolveDesugarImpl {
+struct ResolveImpl {
 	AnalyzerContext& ctx;
 	wx::List<wx::Ref<Scope>> importedScopes;
 	wx::List<wx::List<wx::String>> importedPaths;
 	int loopDepth = 0;
 
-	ResolveDesugarImpl(AnalyzerContext& ctx): ctx{ctx} {
+	ResolveImpl(AnalyzerContext& ctx): ctx{ctx} {
 	}
 
-	void registerModuleDecls(wx::Ref<Scope> const& modScope, wx::List<wx::String> const& modPath, wx::Ref<Node> const& root) {
-		if (root == nullptr || root->kind != NodeKind::Source) return;
-		auto* src = static_cast<Source*>(root.ptr());
-		for (int i = 0; i < src->body.count(); i++) {
-			wx::Ref<Node> stmt = src->body[i];
-			if (stmt == nullptr) continue;
-			predeclareDecl(modScope.ptr(), stmt, modPath, false);
-		}
-		// Resolve type member scopes inside the module too so A.MyClass.member works
-		for (int i = 0; i < src->body.count(); i++) {
-			wx::Ref<Node> stmt = src->body[i];
-			if (stmt == nullptr) continue;
-			if (stmt->kind == NodeKind::ClassDecl || stmt->kind == NodeKind::StructDecl ||
-				stmt->kind == NodeKind::UnionDecl || stmt->kind == NodeKind::EnumDecl) {
-				wx::String name;
-				if (stmt->kind == NodeKind::ClassDecl) name = static_cast<ClassDecl*>(stmt.ptr())->name;
-				else if (stmt->kind == NodeKind::StructDecl) name = static_cast<StructDecl*>(stmt.ptr())->name;
-				else if (stmt->kind == NodeKind::UnionDecl) name = static_cast<UnionDecl*>(stmt.ptr())->name;
-				else if (stmt->kind == NodeKind::EnumDecl) name = static_cast<EnumDecl*>(stmt.ptr())->name;
-				wx::Ref<SymbolInfo> sym = modScope->lookupLocal(name);
-				if (sym != nullptr) {
-					populateTypeMembers(modScope.ptr(), sym, stmt);
-				}
+	void predeclareFiles(
+		wx::Ref<Scope> const& targetScope,
+		wx::List<wx::String> const& modPath,
+		wx::List<wx::Ref<Node>> const& roots,
+		wx::List<wx::String> const& filePaths
+	) {
+		wx::String savedPath = ctx.currentFilePath;
+
+		// 1. Predeclare all top-level symbols across all files in the module
+		for (int f = 0; f < roots.count(); f++) {
+			wx::Ref<Node> root = roots[f];
+			if (root == nullptr || root->kind != NodeKind::Source) continue;
+			ctx.currentFilePath = (f < filePaths.count()) ? filePaths[f] : wx::String("");
+
+			auto* src = static_cast<Source*>(root.ptr());
+			for (int i = 0; i < src->body.count(); i++) {
+				wx::Ref<Node> stmt = src->body[i];
+				if (stmt == nullptr || stmt->kind == NodeKind::Import) continue;
+				predeclareTopLevel(targetScope.ptr(), stmt, modPath, true);
 			}
 		}
+
+		// 2. Populate members of classes/structs/unions/enums across all files in the module
+		for (int f = 0; f < roots.count(); f++) {
+			wx::Ref<Node> root = roots[f];
+			if (root == nullptr || root->kind != NodeKind::Source) continue;
+			ctx.currentFilePath = (f < filePaths.count()) ? filePaths[f] : wx::String("");
+
+			auto* src = static_cast<Source*>(root.ptr());
+			for (int i = 0; i < src->body.count(); i++) {
+				wx::Ref<Node> stmt = src->body[i];
+				if (stmt == nullptr) continue;
+				prepopulateTypeFromStmt(targetScope.ptr(), stmt);
+			}
+		}
+
+		ctx.currentFilePath = savedPath;
+	}
+
+	void resolveFiles(
+		wx::Ref<Scope> const& targetScope,
+		wx::List<wx::Ref<Node>> const& roots,
+		wx::List<wx::String> const& filePaths
+	) {
+		wx::String savedPath = ctx.currentFilePath;
+
+		for (int f = 0; f < roots.count(); f++) {
+			wx::Ref<Node> root = roots[f];
+			if (root == nullptr || root->kind != NodeKind::Source) continue;
+			ctx.currentFilePath = (f < filePaths.count()) ? filePaths[f] : wx::String("");
+
+			importedScopes.clear();
+			importedPaths.clear();
+
+			auto* src = static_cast<Source*>(root.ptr());
+			for (int i = 0; i < src->body.count(); i++) {
+				wx::Ref<Node> stmt = src->body[i];
+				if (stmt != nullptr && stmt->kind == NodeKind::Import) {
+					handleImport(static_cast<Import*>(stmt.ptr()));
+				}
+			}
+
+			for (int i = 0; i < src->body.count(); i++) {
+				src->body[i] = visitStmt(targetScope.ptr(), src->body[i]);
+			}
+		}
+
+		ctx.currentFilePath = savedPath;
 	}
 
 	wx::Ref<Node> run(wx::Ref<Node> const& root) {
 		if (root == nullptr || root->kind != NodeKind::Source) return root;
-		auto* src = static_cast<Source*>(root.ptr());
+		wx::List<wx::Ref<Node>> roots;
+		roots.append(root);
+		wx::List<wx::String> paths;
+		paths.append(ctx.currentFilePath);
+		wx::List<wx::String> emptyMod;
 
-		// 1. Collect imports and predeclare hoistable symbols (types, funcs, foreign decls)
-		for (int i = 0; i < src->body.count(); i++) {
-			wx::Ref<Node> stmt = src->body[i];
-			if (stmt == nullptr) continue;
-			if (stmt->kind == NodeKind::Import) {
-				handleImport(static_cast<Import*>(stmt.ptr()));
-			} else {
-				predeclareTopLevel(ctx.rootScope.ptr(), stmt);
-			}
-		}
-
-		// 2. Populate members of classes/structs/unions/enums (so methods/fields see each other in any order)
-		for (int i = 0; i < src->body.count(); i++) {
-			wx::Ref<Node> stmt = src->body[i];
-			if (stmt == nullptr) continue;
-			prepopulateTypeFromStmt(ctx.rootScope.ptr(), stmt);
-		}
-
-		// 3. Visit and desugar all statements in source order
-		for (int i = 0; i < src->body.count(); i++) {
-			src->body[i] = visitStmt(ctx.rootScope.ptr(), src->body[i]);
-		}
-
+		predeclareFiles(ctx.rootScope, emptyMod, roots, paths);
+		resolveFiles(ctx.rootScope, roots, paths);
 		return root;
 	}
 
@@ -79,18 +105,17 @@ struct ResolveDesugarImpl {
 		importedPaths.append(imp->path);
 	}
 
-	void predeclareTopLevel(Scope* scope, wx::Ref<Node> const& stmt) {
-		wx::List<wx::String> emptyMod;
+	void predeclareTopLevel(Scope* scope, wx::Ref<Node> const& stmt, wx::List<wx::String> const& modPath, bool includeVarDecl) {
 		if (stmt->kind == NodeKind::ForeignDecl) {
 			auto* fg = static_cast<ForeignDecl*>(stmt.ptr());
 			Scope* fScope = (scope == ctx.rootScope.ptr()) ? ctx.foreignScope.ptr() : scope;
 			for (int i = 0; i < fg->body.count(); i++) {
-				predeclareDecl(fScope, fg->body[i], emptyMod, true);
+				predeclareDecl(fScope, fg->body[i], modPath, true);
 			}
 			return;
 		}
-		if (stmt->kind != NodeKind::Decl) {
-			predeclareDecl(scope, stmt, emptyMod, false);
+		if (includeVarDecl || stmt->kind != NodeKind::Decl) {
+			predeclareDecl(scope, stmt, modPath, false);
 		}
 	}
 
@@ -101,6 +126,7 @@ struct ResolveDesugarImpl {
 				auto* fn = static_cast<FuncDecl*>(stmt.ptr());
 				sym = new SymbolInfo(fn->name, SymbolKind::Func, fn->range);
 				sym->declNode = stmt;
+				sym->declScope = scope;
 				sym->isOpen = fn->isOpen;
 				sym->isOverride = fn->isOverride;
 				sym->isForeign = isForeign;
@@ -111,7 +137,8 @@ struct ResolveDesugarImpl {
 				auto* cl = static_cast<ClassDecl*>(stmt.ptr());
 				sym = new SymbolInfo(cl->name, SymbolKind::Class, cl->range);
 				sym->declNode = stmt;
-				sym->type = new UnitType(cl->name);
+				sym->declScope = scope;
+				sym->type = modPath.isEmpty() ? wx::Ref<Type>(new UnitType(cl->name)) : ctx.makeModuleMemberType(modPath, cl->name);
 				sym->isOpen = cl->isOpen;
 				sym->memberScope = new Scope(ScopeKind::TypeBody, scope);
 				sym->memberScope->ownerType = sym;
@@ -122,7 +149,8 @@ struct ResolveDesugarImpl {
 				auto* st = static_cast<StructDecl*>(stmt.ptr());
 				sym = new SymbolInfo(st->name, SymbolKind::Struct, st->range);
 				sym->declNode = stmt;
-				sym->type = new UnitType(st->name);
+				sym->declScope = scope;
+				sym->type = modPath.isEmpty() ? wx::Ref<Type>(new UnitType(st->name)) : ctx.makeModuleMemberType(modPath, st->name);
 				sym->memberScope = new Scope(ScopeKind::TypeBody, scope);
 				sym->memberScope->ownerType = sym;
 				sym->isForeign = isForeign;
@@ -133,7 +161,8 @@ struct ResolveDesugarImpl {
 				auto* un = static_cast<UnionDecl*>(stmt.ptr());
 				sym = new SymbolInfo(un->name, SymbolKind::Union, un->range);
 				sym->declNode = stmt;
-				sym->type = new UnitType(un->name);
+				sym->declScope = scope;
+				sym->type = modPath.isEmpty() ? wx::Ref<Type>(new UnitType(un->name)) : ctx.makeModuleMemberType(modPath, un->name);
 				sym->memberScope = new Scope(ScopeKind::TypeBody, scope);
 				sym->memberScope->ownerType = sym;
 				sym->isForeign = isForeign;
@@ -144,7 +173,8 @@ struct ResolveDesugarImpl {
 				auto* en = static_cast<EnumDecl*>(stmt.ptr());
 				sym = new SymbolInfo(en->name, SymbolKind::Enum, en->range);
 				sym->declNode = stmt;
-				sym->type = new UnitType(en->name);
+				sym->declScope = scope;
+				sym->type = modPath.isEmpty() ? wx::Ref<Type>(new UnitType(en->name)) : ctx.makeModuleMemberType(modPath, en->name);
 				sym->memberScope = new Scope(ScopeKind::TypeBody, scope);
 				sym->memberScope->ownerType = sym;
 				sym->isForeign = isForeign;
@@ -155,6 +185,7 @@ struct ResolveDesugarImpl {
 				auto* ta = static_cast<TypeAliasDecl*>(stmt.ptr());
 				sym = new SymbolInfo(ta->name, SymbolKind::TypeAlias, ta->range);
 				sym->declNode = stmt;
+				sym->declScope = scope;
 				if (ta->typeLiteral != nullptr) {
 					sym->type = ta->typeLiteral->type;
 				}
@@ -168,6 +199,7 @@ struct ResolveDesugarImpl {
 				auto* dl = static_cast<Decl*>(stmt.ptr());
 				sym = new SymbolInfo(dl->symbol, SymbolKind::Var, dl->range);
 				sym->declNode = stmt;
+				sym->declScope = scope;
 				if (dl->typeLiteral != nullptr) {
 					sym->type = dl->typeLiteral->type;
 				}
@@ -220,6 +252,8 @@ struct ResolveDesugarImpl {
 				wx::Ref<SymbolInfo> ms = new SymbolInfo(en->members[i].name, SymbolKind::EnumMember, en->members[i].range);
 				ms->type = ownerSym->type;
 				ms->ownerTypeName = ownerSym->name;
+				ms->modulePath = ownerSym->modulePath;
+				ms->declScope = ownerSym->memberScope.ptr();
 				if (!ownerSym->memberScope->define(ms)) {
 					wx::String msg("duplicate enum member '");
 					msg.append(ms->name);
@@ -244,19 +278,25 @@ struct ResolveDesugarImpl {
 				auto* dl = static_cast<Decl*>(m.ptr());
 				ms = new SymbolInfo(dl->symbol, SymbolKind::Var, dl->range);
 				ms->declNode = m;
+				ms->declScope = ownerSym->memberScope.ptr();
 				ms->ownerTypeName = ownerSym->name;
+				ms->modulePath = ownerSym->modulePath;
 				if (dl->typeLiteral != nullptr) ms->type = dl->typeLiteral->type;
 			} else if (m->kind == NodeKind::PropertyDecl) {
 				auto* prop = static_cast<PropertyDecl*>(m.ptr());
 				ms = new SymbolInfo(prop->symbol, SymbolKind::Property, prop->range);
 				ms->declNode = m;
+				ms->declScope = ownerSym->memberScope.ptr();
 				ms->ownerTypeName = ownerSym->name;
+				ms->modulePath = ownerSym->modulePath;
 				if (prop->typeLiteral != nullptr) ms->type = prop->typeLiteral->type;
 			} else if (m->kind == NodeKind::FuncDecl) {
 				auto* fn = static_cast<FuncDecl*>(m.ptr());
 				ms = new SymbolInfo(fn->name, SymbolKind::Func, fn->range);
 				ms->declNode = m;
+				ms->declScope = ownerSym->memberScope.ptr();
 				ms->ownerTypeName = ownerSym->name;
+				ms->modulePath = ownerSym->modulePath;
 				ms->isOpen = fn->isOpen;
 				ms->isOverride = fn->isOverride;
 			} else {
@@ -289,13 +329,31 @@ struct ResolveDesugarImpl {
 				if (dl->typeLiteral != nullptr) {
 					validateTypeLiteral(scope, dl->typeLiteral);
 				}
+
+				if (scope->kind == ScopeKind::Global || scope->kind == ScopeKind::Module) {
+					wx::Ref<SymbolInfo> existing = scope->lookupLocal(dl->symbol);
+					bool isSelfPredeclared = (existing != nullptr && existing->declNode.ptr() == stmt.ptr());
+					if (isSelfPredeclared) existing->isInitializing = true;
+					if (dl->value != nullptr) {
+						dl->value = visitExpr(scope, dl->value);
+					}
+					if (isSelfPredeclared) {
+						existing->isInitializing = false;
+						if (dl->typeLiteral != nullptr) {
+							existing->type = dl->typeLiteral->type;
+						}
+					}
+					return stmt;
+				}
+
 				if (dl->value != nullptr) {
 					dl->value = visitExpr(scope, dl->value);
 				}
-				// Top-level/local vars are declared after evaluating their initializer (so `var x = x` errors cleanly)
+				// Local/type-body vars are declared after evaluating their initializer (so `var x = x` errors cleanly)
 				if (scope->kind != ScopeKind::TypeBody) {
 					wx::Ref<SymbolInfo> sym = new SymbolInfo(dl->symbol, SymbolKind::Var, dl->range);
 					sym->declNode = stmt;
+					sym->declScope = scope;
 					if (dl->typeLiteral != nullptr) {
 						sym->type = dl->typeLiteral->type;
 					}
@@ -413,6 +471,10 @@ struct ResolveDesugarImpl {
 				}
 				if (ta->typeLiteral != nullptr) {
 					validateTypeLiteral(aliasScope.ptr(), ta->typeLiteral);
+					wx::Ref<SymbolInfo> sym = scope->lookupLocal(ta->name);
+					if (sym != nullptr) {
+						sym->type = ta->typeLiteral->type;
+					}
 				}
 				return stmt;
 			}
@@ -448,11 +510,16 @@ struct ResolveDesugarImpl {
 	wx::Ref<Node> visitBlockBodyWithExistingScope(Scope* blockScope, wx::Ref<Node> const& blockNode) {
 		if (blockNode == nullptr || blockNode->kind != NodeKind::Block) return blockNode;
 		auto* blk = static_cast<Block*>(blockNode.ptr());
+		wx::List<wx::String> emptyMod;
 		for (int i = 0; i < blk->body.count(); i++) {
-			predeclareTopLevel(blockScope, blk->body[i]);
+			if (blk->body[i] != nullptr) {
+				predeclareTopLevel(blockScope, blk->body[i], emptyMod, false);
+			}
 		}
 		for (int i = 0; i < blk->body.count(); i++) {
-			prepopulateTypeFromStmt(blockScope, blk->body[i]);
+			if (blk->body[i] != nullptr) {
+				prepopulateTypeFromStmt(blockScope, blk->body[i]);
+			}
 		}
 		for (int i = 0; i < blk->body.count(); i++) {
 			blk->body[i] = visitStmt(blockScope, blk->body[i]);
@@ -595,8 +662,8 @@ struct ResolveDesugarImpl {
 		}
 
 		if (cl->baseType != nullptr) {
-			validateTypeLiteral(scope, cl->baseType);
-			wx::Ref<SymbolInfo> baseSym = ctx.resolveTypeSymbol(cl->baseType->type, scope);
+			validateTypeLiteral(typeScope.ptr(), cl->baseType);
+			wx::Ref<SymbolInfo> baseSym = ctx.resolveTypeSymbol(cl->baseType->type, typeScope.ptr());
 			if (baseSym != nullptr) {
 				if (baseSym->kind != SymbolKind::Class) {
 					wx::String msg("cannot inherit from non-class '");
@@ -854,9 +921,6 @@ struct ResolveDesugarImpl {
 		if (branch->kind == NodeKind::Block) {
 			return visitBlock(scope, branch, ScopeKind::Block);
 		}
-		if (branch->kind == NodeKind::If) {
-			return visitExpr(scope, branch);
-		}
 		return visitExpr(scope, branch);
 	}
 
@@ -893,6 +957,13 @@ struct ResolveDesugarImpl {
 		while (cur != nullptr) {
 			wx::Ref<SymbolInfo> direct = cur->lookupLocal(name);
 			if (direct != nullptr) {
+				if (direct->isInitializing) {
+					wx::String msg("undeclared identifier '");
+					msg.append(name);
+					msg.append("'");
+					ctx.error(r, msg);
+					return origNode;
+				}
 				if (cur->kind == ScopeKind::TypeBody && cur->ownerType != nullptr) {
 					// Desugar implicit member -> `self.<name>` preserving exact Range
 					return new MemberAccess(r, new ID(r, "self"), name);
@@ -944,91 +1015,99 @@ struct ResolveDesugarImpl {
 
 	void validateTypeLiteral(Scope* scope, wx::Ref<TypeLiteral> const& typeLit) {
 		if (typeLit == nullptr || typeLit->type == nullptr) return;
-		validateType(scope, typeLit->type, typeLit->range);
+		typeLit->type = validateType(scope, typeLit->type, typeLit->range);
 	}
 
-	void validateType(Scope* scope, wx::Ref<Type> const& type, Range range) {
-		if (type == nullptr) return;
+	wx::Ref<Type> validateType(Scope* scope, wx::Ref<Type> const& type, Range range) {
+		if (type == nullptr) return nullptr;
 		switch (type->kind) {
 			case TypeKind::Unit: {
 				wx::String const& name = static_cast<UnitType*>(type.ptr())->symbol;
-				if (ctx.lookupTypeSymbol(scope, name) != nullptr) return;
-				// Check imported modules for implicit type prefix
-				int matches = 0;
-				for (int i = 0; i < importedScopes.count(); i++) {
-					if (importedScopes[i]->lookupLocal(name) != nullptr) matches++;
+				if (ctx.lookupTypeSymbol(scope, name) != nullptr) {
+					return type;
 				}
-				if (matches == 1) return;
-				if (matches > 1) {
+				// Check imported modules for implicit type prefix and rewrite to full module prefix
+				wx::List<wx::List<wx::String>> matchedPaths;
+				for (int i = 0; i < importedScopes.count(); i++) {
+					if (importedScopes[i]->lookupLocal(name) != nullptr) {
+						matchedPaths.append(importedPaths[i]);
+					}
+				}
+				if (matchedPaths.count() == 1) {
+					return ctx.makeModuleMemberType(matchedPaths[0], name);
+				}
+				if (matchedPaths.count() > 1) {
 					wx::String msg("ambiguous type '");
 					msg.append(name);
 					msg.append("'");
 					ctx.error(range, msg);
-					return;
+					return type;
 				}
 				wx::String msg("undeclared type '");
 				msg.append(name);
 				msg.append("'");
 				ctx.error(range, msg);
-				break;
+				return type;
 			}
 			case TypeKind::Member: {
 				auto* mt = static_cast<MemberType*>(type.ptr());
-				wx::Ref<SymbolInfo> baseSym = ctx.resolveTypeSymbol(mt->base, scope);
+				wx::Ref<Type> base = validateType(scope, mt->base, range);
+				wx::Ref<Type> updated = (base.ptr() == mt->base.ptr()) ? type : wx::Ref<Type>(new MemberType(base, mt->member));
+				wx::Ref<SymbolInfo> baseSym = ctx.resolveTypeSymbol(base, scope);
 				if (baseSym == nullptr || baseSym->memberScope == nullptr || baseSym->memberScope->lookupLocal(mt->member) == nullptr) {
 					wx::String msg("undeclared member type '");
 					msg.append(mt->member);
 					msg.append("'");
 					ctx.error(range, msg);
 				}
-				break;
+				return updated;
 			}
 			case TypeKind::Generic: {
 				auto* gt = static_cast<GenericType*>(type.ptr());
-				validateType(scope, gt->base, range);
+				wx::Ref<Type> base = validateType(scope, gt->base, range);
+				wx::List<wx::Ref<Type>> args;
 				for (int i = 0; i < gt->args.count(); i++) {
-					validateType(scope, gt->args[i], range);
+					args.append(validateType(scope, gt->args[i], range));
 				}
-				break;
+				return new GenericType(base, args);
 			}
 			case TypeKind::Optional:
-				validateType(scope, static_cast<OptionalType*>(type.ptr())->inner, range);
-				break;
-			case TypeKind::Error:
-				validateType(scope, static_cast<ErrorType*>(type.ptr())->inner, range);
-				break;
+				return new OptionalType(validateType(scope, static_cast<OptionalType*>(type.ptr())->inner, range));
+			case TypeKind::Error: {
+				auto* et = static_cast<ErrorType*>(type.ptr());
+				return new ErrorType(et->inner ? validateType(scope, et->inner, range) : nullptr);
+			}
 			case TypeKind::Array:
-				validateType(scope, static_cast<ArrayType*>(type.ptr())->element, range);
-				break;
+				return new ArrayType(validateType(scope, static_cast<ArrayType*>(type.ptr())->element, range));
 			case TypeKind::HashTable: {
 				auto* ht = static_cast<HashTableType*>(type.ptr());
-				validateType(scope, ht->key, range);
-				validateType(scope, ht->value, range);
-				break;
+				return new HashTableType(validateType(scope, ht->key, range), validateType(scope, ht->value, range));
 			}
 			case TypeKind::Paren:
-				validateType(scope, static_cast<ParenType*>(type.ptr())->inner, range);
-				break;
+				return new ParenType(validateType(scope, static_cast<ParenType*>(type.ptr())->inner, range));
 			case TypeKind::Tuple: {
 				auto* tt = static_cast<TupleType*>(type.ptr());
+				wx::List<TupleTypeElement> els;
 				for (int i = 0; i < tt->elements.count(); i++) {
-					validateType(scope, tt->elements[i].type, range);
-					if (tt->elements[i].defaultValue != nullptr) {
-						tt->elements[i].defaultValue = visitExpr(scope, tt->elements[i].defaultValue);
+					TupleTypeElement el = tt->elements[i];
+					el.type = validateType(scope, el.type, range);
+					if (el.defaultValue != nullptr) {
+						el.defaultValue = visitExpr(scope, el.defaultValue);
 					}
+					els.append(el);
 				}
-				break;
+				return new TupleType(els);
 			}
 			case TypeKind::Closure: {
 				auto* ct = static_cast<ClosureType*>(type.ptr());
+				wx::List<wx::Ref<Type>> ps;
 				for (int i = 0; i < ct->params.count(); i++) {
-					validateType(scope, ct->params[i], range);
+					ps.append(validateType(scope, ct->params[i], range));
 				}
-				validateType(scope, ct->returnType, range);
-				break;
+				return new ClosureType(ps, validateType(scope, ct->returnType, range));
 			}
 			default:
-				break;
+				return type;
 		}
 	}
 
@@ -1057,12 +1136,34 @@ struct ResolveDesugarImpl {
 	}
 };
 
-void PassResolveDesugar::registerModuleRoot(wx::Ref<Scope> const& modScope, wx::List<wx::String> const& modPath, wx::Ref<Node> const& root) {
-	ResolveDesugarImpl impl(ctx);
-	impl.registerModuleDecls(modScope, modPath, root);
+void PassResolve::predeclareModuleFiles(
+	wx::Ref<Scope> const& targetScope,
+	wx::List<wx::String> const& modPath,
+	wx::List<wx::Ref<Node>> const& roots,
+	wx::List<wx::String> const& filePaths
+) {
+	ResolveImpl impl(ctx);
+	impl.predeclareFiles(targetScope, modPath, roots, filePaths);
 }
 
-wx::Ref<Node> PassResolveDesugar::run(wx::Ref<Node> const& root) {
-	ResolveDesugarImpl impl(ctx);
+void PassResolve::resolveModuleFiles(
+	wx::Ref<Scope> const& targetScope,
+	wx::List<wx::Ref<Node>> const& roots,
+	wx::List<wx::String> const& filePaths
+) {
+	ResolveImpl impl(ctx);
+	impl.resolveFiles(targetScope, roots, filePaths);
+}
+
+void PassResolve::registerModuleRoot(wx::Ref<Scope> const& modScope, wx::List<wx::String> const& modPath, wx::Ref<Node> const& root) {
+	ResolveImpl impl(ctx);
+	wx::List<wx::Ref<Node>> roots;
+	roots.append(root);
+	wx::List<wx::String> paths;
+	impl.predeclareFiles(modScope, modPath, roots, paths);
+}
+
+wx::Ref<Node> PassResolve::run(wx::Ref<Node> const& root) {
+	ResolveImpl impl(ctx);
 	return impl.run(root);
 }
