@@ -11,3 +11,23 @@ packed.b
 # x, y = (2, "world")
 
 var point (x Int, y Int) = (x: 1, y: 2)
+
+# you can use default value 
+typealias Options = (
+	disableSSL Bool = 10,
+	width Float = 0,
+	height Float = 0,
+)
+
+func doSomething(options Options) {
+}
+
+
+# the disableSSL will use the default value
+# the order can be random,
+# but keep in mind that the destruction order is reversed by the declaration
+doSomething((height: 100, width: 100))
+
+# or use all the default
+doSomething((:))
+

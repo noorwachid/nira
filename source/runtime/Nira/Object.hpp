@@ -1,6 +1,6 @@
 #pragma once
 
-namespace Nira {
+namespace nira {
 	struct Object {
 		int r_counter;
 

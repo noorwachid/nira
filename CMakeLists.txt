@@ -11,6 +11,9 @@ add_executable(nira
 	"source/parser/Type.cpp"
 	"source/parser/TypeWriter.cpp"
 	"source/parser/Parser.cpp"
+	"source/analyzer/AnalyzerContext.cpp"
+	"source/analyzer/PassResolveDesugar.cpp"
+	"source/analyzer/PassTypeCheck.cpp"
 	"source/analyzer/Analyzer.cpp"
 	"source/File.cpp"
 )

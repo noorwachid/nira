@@ -4,15 +4,58 @@ char const* enumCptr(NodeKind kind) {
 	static char const* cstr[] = {
 		"Unknown",
 		"Source",
+		"Block",
+		"Import",
+
+		"NullLiteral",
+		"BoolLiteral",
+		"ByteLiteral",
 		"IntLiteral",
 		"FloatLiteral",
+		"StringLiteral",
+		"StringInterp",
 		"ListLiteral",
+		"HashTableLiteral",
+		"TupleLiteral",
+		"ParenExpr",
+		"ClosureLiteral",
+		"TypeLiteral",
+
+		"ID",
+		"ImplicitMember",
+
 		"BinOp",
 		"UnOp",
-		"ID",
+		"TypeCheck",
+		"TypeCast",
+		"MemberAccess",
+		"GenericArgs",
+		"Call",
+		"Subscript",
+		"ErrorPropagate",
+		"ErrorOr",
+
 		"Decl",
 		"Assign",
-		"TypeLiteral",
+		"AssignSelf",
+		"Return",
+		"Break",
+		"Continue",
+		"If",
+		"Switch",
+		"While",
+		"For",
+
+		"FuncDecl",
+		"CreateDecl",
+		"DestroyDecl",
+		"PropertyDecl",
+		"StructDecl",
+		"UnionDecl",
+		"ClassDecl",
+		"EnumDecl",
+		"TypeAliasDecl",
+		"ForeignDecl",
 	};
 	return cstr[(int)kind];
 }
@@ -38,6 +81,9 @@ char const* enumCptr(Op op) {
 		"Xor",
 
 		"Or",
+
+		"RangeExclusive",
+		"RangeInclusive",
 
 		"Less",
 		"LessEqual",

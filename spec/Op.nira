@@ -7,14 +7,14 @@ x = 1 * 2
 x = 1 / 2
 x = 1 % 2
 
-# x += 2 # shorthand for x = x + 2
-# x -= 2
-# x *= 2
-# x /= 2
-# x %= 2
-#
-# x++ # short hand for x = x + 1
-# x--
+x += 2 # shorthand for x = x + 2
+x -= 2
+x *= 2
+x /= 2
+x %= 2
+
+x++ # short hand for x = x + 1
+x--
 
 x = ~x
 x = 1 & 2

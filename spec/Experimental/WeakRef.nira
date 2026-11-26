@@ -1,0 +1,17 @@
+class A {
+	var b WeakRef<B>
+
+	create () {
+	}
+}
+
+class B {
+	var a A
+	create (a A) {
+		self.a = a
+	}
+}
+
+var a = A()
+var b = B(a)
+a.b = WeakRef(b)

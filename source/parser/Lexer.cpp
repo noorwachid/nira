@@ -70,10 +70,6 @@ struct Lexer {
 				mark();
 				advance();
 				if (inBound()) {
-					if (isDigit(getByte())) {
-						parseInt();
-						break;
-					}
 					if (getByte() == '-') {
 						advanceAndAdd(TokenKind::MinusMinus);
 						break;
@@ -102,7 +98,7 @@ struct Lexer {
 				mark();
 				advance();
 				if (inBound() && getByte() == '=') {
-					advanceAndAdd(TokenKind::MultiplySelf);
+					advanceAndAdd(TokenKind::DivideSelf);
 					break;
 				}
 				add(TokenKind::Slash);
@@ -290,22 +286,59 @@ struct Lexer {
 
 	void parseGeneric() {
 		mark();
+		int openIdx = tokens.count();
 		advanceAndAdd(TokenKind::AngleOpen);
 		while (inBound()) {
 			mark();
-			if (getByte() == '>') {
+			wx::Byte b = getByte();
+			if (b == '>') {
 				advanceAndAdd(TokenKind::AngleClose);
-				break;
+				return;
+			}
+			if (b == '{' || b == '}' || b == ';') {
+				tokens[openIdx].kind = TokenKind::Less;
+				return;
 			}
 			parse();
 		}
+		tokens[openIdx].kind = TokenKind::Less;
 	}
 
 	void parseInt() {
+		if (getByte() == '0' && isNextInBound(1)) {
+			wx::Byte prefix = getNextByte(1);
+			if (prefix == 'b' || prefix == 'B') {
+				advance();
+				advance();
+				while (inBound() && (getByte() == '0' || getByte() == '1' || getByte() == '\'')) {
+					advance();
+				}
+				add(TokenKind::Int);
+				return;
+			}
+			if (prefix == 'o' || prefix == 'O') {
+				advance();
+				advance();
+				while (inBound() && ((getByte() >= '0' && getByte() <= '7') || getByte() == '\'')) {
+					advance();
+				}
+				add(TokenKind::Int);
+				return;
+			}
+			if (prefix == 'x' || prefix == 'X') {
+				advance();
+				advance();
+				while (inBound() && (isHexDigit(getByte()) || getByte() == '\'')) {
+					advance();
+				}
+				add(TokenKind::Int);
+				return;
+			}
+		}
 		while (inBound() && (isDigit(getByte()) || getByte() == '\'')) {
 			advance();
 		}
-		if (inBound() && getByte() == '.') {
+		if (inBound() && getByte() == '.' && isNextInBound(1) && isDigit(getNextByte(1))) {
 			advance();
 			while (inBound() && (isDigit(getByte()) || getByte() == '\'')) {
 				advance();
@@ -320,33 +353,39 @@ struct Lexer {
 		mark();
 		advance();
 		if (!inBound()) {
+			add(TokenKind::Invalid);
 			return;
 		}
 		wx::Byte b = getByte();
-		if (b > 31 && b < 127 && b != '\\') {
+		if (b > 31 && b < 127 && b != '\\' && b != '\'') {
 			advance();
-			if (inBound()) {
-				if (getByte() == '\'') {
-					advanceAndAdd(TokenKind::Byte);
-					return;
-				}
+			if (inBound() && getByte() == '\'') {
+				advanceAndAdd(TokenKind::Byte);
+				return;
 			}
 			add(TokenKind::Invalid);
 		} else if (b == '\\') {
 			advance();
 			if (inBound()) {
-				if (getByte() == '\'' || 
-					getByte() == '\\' ||
-					getByte() == 'n' ||
-					getByte() == 'r' ||
-					getByte() == 't') {
+				wx::Byte esc = getByte();
+				if (esc == '\'' || esc == '\\' || esc == 'n' || esc == 'r' || esc == 't' || esc == '0') {
 					advance();
-					if (inBound()) {
-						if (getByte() == '\'') {
-							advanceAndAdd(TokenKind::ByteEscape);
-							return;
-						}
+					if (inBound() && getByte() == '\'') {
+						advanceAndAdd(TokenKind::ByteEscape);
+						return;
 					}
+					add(TokenKind::Invalid);
+					return;
+				}
+				if (esc == 'x') {
+					advance();
+					if (inBound() && isHexDigit(getByte())) advance();
+					if (inBound() && isHexDigit(getByte())) advance();
+					if (inBound() && getByte() == '\'') {
+						advanceAndAdd(TokenKind::ByteEscape);
+						return;
+					}
+					add(TokenKind::Invalid);
 					return;
 				}
 			}
@@ -360,7 +399,7 @@ struct Lexer {
 		mark();
 		int numberOfQuote = 0;
 		while (inBound() && getByte() == '"') {
-			advance();
+			advanceRaw();
 			numberOfQuote++;
 		}
 		if (numberOfQuote == 2) {
@@ -375,46 +414,73 @@ struct Lexer {
 			if (getByte() == '"') {
 				while (inBound() && getByte() == '"') {
 					numberOfClosingQuote++;
-					advance();
+					advanceRaw();
 					if (numberOfQuote == numberOfClosingQuote) {
 						break;
 					}
 				}
 				if (numberOfQuote == numberOfClosingQuote) {
 					add(TokenKind::StringQuote);
+					break;
 				} else {
 					add(TokenKind::StringText);
+					continue;
 				}
-				break;
 			}
 			if (getByte() == '\\') {
-				advance();
+				advanceRaw();
 				if (inBound()) {
 					if (getByte() == '{') {
-						advanceAndAdd(TokenKind::StringInterpOpen);
+						advanceAndAddRaw(TokenKind::StringInterpOpen);
+						int braceDepth = 1;
 						while (inBound()) {
 							mark();
 							if (getByte() == '}') {
-								advanceAndAdd(TokenKind::StringInterpClose);
-								break;
+								braceDepth--;
+								if (braceDepth == 0) {
+									advanceAndAdd(TokenKind::StringInterpClose);
+									break;
+								}
+								advanceAndAdd(TokenKind::CurlyClose);
+								continue;
+							}
+							if (getByte() == '{') {
+								braceDepth++;
+								advanceAndAdd(TokenKind::CurlyOpen);
+								continue;
 							}
 							parse();
 						}
 						continue;
 					}
-
-					advanceAndAdd(TokenKind::StringEscape);
+					if (getByte() == 'x') {
+						advanceRaw();
+						if (inBound() && isHexDigit(getByte())) advanceRaw();
+						if (inBound() && isHexDigit(getByte())) advanceRaw();
+						add(TokenKind::StringEscape);
+						continue;
+					}
+					advanceAndAddRaw(TokenKind::StringEscape);
 					continue;
 				}
-				advanceAndAdd(TokenKind::Invalid);
-				continue;
+				add(TokenKind::Invalid);
+				break;
 			}
 			if (getByte() == '\n') {
-				advance();
+				if (numberOfQuote >= 3) {
+					advanceRaw();
+					add(TokenKind::StringText);
+					continue;
+				}
+				add(TokenKind::Invalid);
+				break;
+			}
+			if (getByte() == '\r') {
+				advanceRaw();
 				continue;
 			}
-			while (inBound() && !(getByte() == '"' || getByte() == '\\' || getByte() == '\n')) {
-				advance();
+			while (inBound() && !(getByte() == '"' || getByte() == '\\' || getByte() == '\n' || getByte() == '\r')) {
+				advanceRaw();
 			}
 			add(TokenKind::StringText);
 		}
@@ -450,6 +516,21 @@ struct Lexer {
 		index++;
 	}
 
+	void advanceRaw() {
+		if (getByte() == '\n') {
+			line++;
+			column = 0;
+		} else {
+			column++;
+		}
+		index++;
+	}
+
+	void advanceAndAddRaw(TokenKind kind) {
+		advanceRaw();
+		add(kind);
+	}
+
 	void mark() {
 		indexMarked = index;
 		lineMarked = line;
@@ -471,6 +552,14 @@ struct Lexer {
 
 	bool isDigit(wx::Byte c) {
 		return (c >= '0' && c <= '9');
+	}
+
+	bool isHexDigit(wx::Byte c) {
+		return (
+			(c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'f') ||
+			(c >= 'A' && c <= 'F')
+		);
 	}
 
 	void advanceAndAdd(TokenKind kind) {

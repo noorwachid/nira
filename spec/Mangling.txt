@@ -1,0 +1,95 @@
+every type and symbol is prefixed with Nr
+
+symbol without special character can use prefix _
+
+self              | Nr_self
+Int               | Nr_Int
+Float             | Nr_Float
+Void              | Nr_Void
+Null              | Nr_Null
+Bool              | Nr_Bool
+String            | Nr_String
+enum State        | Nr_State
+struct Product    | Nr_Product
+class Merchant    | Nr_Merchant
+
+user defined type encoded with number of symbol then the symbol if its used within composed type
+
+module prefixed with M followed by depth count then x
+then run length the symbol
+
+array prefixed with A
+
+[Int]             | NrA3Int
+
+hash-table prefixed with H
+
+[String: Int]     | NrH6String3Int
+
+optional prefixed with O
+
+Int?              | NrO3Int
+
+error prefixed with E
+
+Int!              | NrE3Int
+
+tuple prefixed with T followed by the number of items 
+then followed with x and then the items type
+
+(Int, Int)        | NrT2x3Int3Int
+
+tagged union prefixed with U followed by the number of items 
+then followed with x and then the items type
+
+Int|Int           | NrU2x3Int3Int
+
+closure prefixed with K followed by the number of parameters
+then followed with x and then the parameters type
+then followed with return type
+
+(Int, Int) -> Int | NrK2x3Int3Int3Int
+
+concreate generic implementation prefixed with Q
+followed by the number of type symbol then the symbol
+followed by the number of parameter type then followed with x
+follewed by the parameters type
+
+struct Vec3<Int>           | Nr4Vec3Q1x3Int
+func dot<Vec3>(Vec3) Float | Nr3dotQ1x4Vec3
+
+temporary prefixed with t line index x the column index
+
+temporary variable for line 1 column 2 | Nrt0x1 
+
+property setter prefixed with ps
+proprety getter prefixed with pg
+subscript setter prefixed with ss
+subscript getter prefixed with sg
+member (method and field) prefixed with m_
+operator prefixed with o
+
+func Vec3.dot     | Nrm4Vec3_dot
+
+creator prefixed with c
+
+create Vec3       | Nrc4Vec3
+
+destroyer prefixed with d
+
+destroy Vec3      | Nrd4Vec3
+
+internal details
+
+new prefixed with n
+
+var point = Vec2(1, 2) | Nr4Vec3 point = Nrn4Vec3(1L, 2L)
+
+reference addition prefixed with ra
+reference removal prefixed with rr
+
+boxed type prefixed with B
+
+internal function prefixed with x
+auto-generated function prefixed with y
+

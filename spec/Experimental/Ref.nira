@@ -1,6 +1,6 @@
 # ref is non null pointer in C with implicit dereference
 
-func change(Ref<Int> value) {
+func change(value Ref<Int>) {
 	value = 10
 }
 
@@ -25,7 +25,7 @@ class Cat {
 	}
 }
 
-func replaceInstance(Ref<Cat> cat) {
+func replaceInstance(cat Ref<Cat>) {
 	cat = Cat("Jaher")
 }
 

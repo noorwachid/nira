@@ -1,0 +1,27 @@
+
+class Queue<T> {
+	var _items [T]
+
+	func enqueue(item T) {
+		_items.append(item)
+	}
+
+	func dequeue() T {
+		var first = _items.first
+		_items.remove(_items.count - 1)
+		return first
+	}
+
+	func add<U>(a U, b U) U {
+		return a + b
+	}
+}
+
+func instanceOf<A, B>(a A, b B) Bool {
+	return a is b
+}
+
+var queue = Queue<Int>()
+queue.add<Int>(1, 2)
+
+instanceOf<Int, Float>(1, 2)

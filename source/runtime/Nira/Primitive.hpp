@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace Nira {
+namespace nira {
 	using Int = int64_t;
 	using Float = double;
 	using Byte = uint8_t;

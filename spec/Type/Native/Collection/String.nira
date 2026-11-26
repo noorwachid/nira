@@ -20,7 +20,7 @@ x = "\\ backslash"
 x = "\r cariage return"
 x = "\n line feed"
 x = "\t tab"
-# x = "\xFF ascii hex value"
+x = "\xFF ascii hex value"
 
 var byte Byte
 byte = '\''
