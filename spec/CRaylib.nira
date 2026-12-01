@@ -1,4 +1,4 @@
-# nira --c-library raylib -o window && ./window
+# nira -l raylib -o window CRaylib.nira && ./window
 
 foreign C {
 	struct Color {
@@ -17,24 +17,19 @@ foreign C {
 	func EndDrawing()
 	func ClearBackground(color Color)
 	func DrawText(text C.String, posX C.Int, posY C.Int, fontSize C.Int, color Color)
-	func ColorToInt(color Color) C.Int
-	func Fade(color Color, alpha C.Float) Color
 }
 
 var raywhite = Color(245, 245, 245, 255)
-var lightgray = Fade(Color(200, 200, 200, 255), 0.8)
+var gray = Color(128, 128, 128, 255)
 
-print("raywhite int: \{ColorToInt(raywhite)}")
-print("faded a: \{lightgray.a}")
-
-InitWindow(800, 450, "raylib [core] example - basic window (Nira)") 
+InitWindow(800, 450, "raylib window") 
 
 if IsWindowReady() {
 	SetTargetFPS(60)
 	while !WindowShouldClose() {
 		BeginDrawing() 
 		ClearBackground(raywhite) 
-		DrawText("Congrats! You created your first window!", 190, 200, 20, lightgray)
+		DrawText("Congrats! You created your first window!", 190, 200, 20, gray)
 		EndDrawing()
 	}
 	CloseWindow()
