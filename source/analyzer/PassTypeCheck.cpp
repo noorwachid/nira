@@ -1647,7 +1647,7 @@ struct TypeCheckImpl {
 					if (typeSym->declNode->kind == NodeKind::ClassDecl) {
 						ctorThrows = checkConstructorArgs(scope, static_cast<ClassDecl*>(typeSym->declNode.ptr()), call, ctorBindings);
 					} else if (typeSym->declNode->kind == NodeKind::StructDecl) {
-						ctorThrows = checkStructConstructorArgs(scope, static_cast<StructDecl*>(typeSym->declNode.ptr()), call, ctorBindings);
+						ctorThrows = checkStructConstructorArgs(scope, static_cast<StructDecl*>(typeSym->declNode.ptr()), call, ctorBindings, typeSym->isForeign);
 					}
 				} else {
 					for (int i = 0; i < call->args.count(); i++) {
@@ -1766,13 +1766,35 @@ struct TypeCheckImpl {
 		return checkCreateArgs(scope, findCreateInClass(cl, scope), call, bindings);
 	}
 
-	bool checkStructConstructorArgs(Scope* scope, StructDecl* st, Call* call, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings) {
+	bool checkStructConstructorArgs(Scope* scope, StructDecl* st, Call* call, wx::HashTable<wx::String, wx::Ref<Type>> const& bindings, bool isForeign = false) {
 		CreateDecl* cr = nullptr;
+		wx::List<Decl*> fields;
 		for (int i = 0; i < st->members.count(); i++) {
-			if (st->members[i] != nullptr && st->members[i]->kind == NodeKind::CreateDecl) {
+			if (st->members[i] == nullptr) continue;
+			if (st->members[i]->kind == NodeKind::CreateDecl) {
 				cr = static_cast<CreateDecl*>(st->members[i].ptr());
 				break;
 			}
+			if (st->members[i]->kind == NodeKind::Decl) {
+				fields.append(static_cast<Decl*>(st->members[i].ptr()));
+			}
+		}
+		if (cr == nullptr && isForeign && !call->args.isEmpty()) {
+			if (call->args.count() > fields.count()) {
+				ctx.error(call->range, "too many arguments in foreign struct initializer");
+			}
+			for (int i = 0; i < call->args.count(); i++) {
+				wx::Ref<Type> exp;
+				if (i < fields.count()) {
+					exp = fields[i]->type ? fields[i]->type
+						: (fields[i]->typeLiteral ? ctx.canonicalizeType(fields[i]->typeLiteral->type, scope) : nullptr);
+				}
+				call->args[i] = checkExpr(scope, call->args[i], exp);
+				if (exp != nullptr && !ctx.isAssignable(exp, call->args[i]->type, call->args[i])) {
+					reportTypeMismatch(call->args[i]->range, exp, call->args[i]->type);
+				}
+			}
+			return false;
 		}
 		return checkCreateArgs(scope, cr, call, bindings);
 	}

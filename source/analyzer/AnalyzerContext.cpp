@@ -282,13 +282,14 @@ void AnalyzerContext::initBuiltins() {
 	};
 
 	char const* cTypes[] = {
+		"Bool",
 		"Char", "Short", "Int", "Long", "LongLong",
 		"UChar", "UShort", "UInt", "ULong", "ULongLong",
 		"Float", "Double", "LongDouble",
 		"AnyPointer", "String", "Size", "PointerDiff",
 		"Pointer", "Array", "FuncPointer"
 	};
-	for (int i = 0; i < 20; i++) {
+	for (int i = 0; i < 21; i++) {
 		addCType(cTypes[i]);
 	}
 
@@ -1102,7 +1103,16 @@ bool AnalyzerContext::isAssignable(wx::Ref<Type> const& target, wx::Ref<Type> co
 		}
 	}
 
-	// C.String accepts String (and string literals)
+	// C.String accepts String (and string literals); Bool <-> C.Bool
+	auto isCBool = [](wx::Ref<Type> const& t) -> bool {
+		if (t == nullptr || t->kind != TypeKind::Member) return false;
+		auto* mt = static_cast<MemberType*>(t.ptr());
+		return mt->base != nullptr && mt->base->kind == TypeKind::Unit &&
+			static_cast<UnitType*>(mt->base.ptr())->symbol == "C" && mt->member == "Bool";
+	};
+	if ((typeEquals(ct, typeBool) && isCBool(cv)) || (isCBool(ct) && typeEquals(cv, typeBool))) {
+		return true;
+	}
 	if (ct->kind == TypeKind::Member) {
 		auto* mt = static_cast<MemberType*>(ct.ptr());
 		if (mt->base != nullptr && mt->base->kind == TypeKind::Unit && static_cast<UnitType*>(mt->base.ptr())->symbol == "C") {

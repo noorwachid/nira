@@ -1,6 +1,7 @@
 # nira run --c-library raylib C.nira
 
 # # platform dependent c types
+# var cBool C.Bool
 # var cChar C.Char
 # var cShort C.Short
 # var cInt C.Int

@@ -33,6 +33,7 @@ struct BuildOptions {
 	bool emitAst = false;
 	AstStage astStage = AstStage::RefCount;
 	bool emitC = false;
+	wx::List<wx::String> linkLibs;
 };
 
 static bool parseAstStage(wx::String const& name, AstStage& outStage) {
@@ -117,7 +118,11 @@ static wx::String findCCompiler() {
 	return "";
 }
 
-static bool compileCWithExecv(wx::String const& cCode, wx::String const& outBinPath) {
+static bool compileCWithExecv(
+	wx::String const& cCode,
+	wx::String const& outBinPath,
+	wx::List<wx::String> const& linkLibs
+) {
 	wx::String compiler = findCCompiler();
 	if (compiler.isEmpty()) {
 		fprintf(stderr, "error: no C compiler found (tried tcc, gcc, clang)\n");
@@ -145,6 +150,13 @@ static bool compileCWithExecv(wx::String const& cCode, wx::String const& outBinP
 	}
 	close(fd);
 
+	wx::List<wx::String> linkFlags;
+	for (int i = 0; i < linkLibs.count(); i++) {
+		wx::String flag("-l");
+		flag.append(linkLibs[i]);
+		linkFlags.append(flag);
+	}
+
 	pid_t pid = fork();
 	if (pid < 0) {
 		unlink(tmpTemplate);
@@ -152,15 +164,17 @@ static bool compileCWithExecv(wx::String const& cCode, wx::String const& outBinP
 		return false;
 	}
 	if (pid == 0) {
-		char* argv[] = {
-			const_cast<char*>(compiler.cptr()),
-			tmpTemplate,
-			const_cast<char*>("-o"),
-			const_cast<char*>(outBinPath.cptr()),
-			const_cast<char*>("-lm"),
-			nullptr
-		};
-		execv(compiler.cptr(), argv);
+		wx::List<char*> argv;
+		argv.append(const_cast<char*>(compiler.cptr()));
+		argv.append(tmpTemplate);
+		argv.append(const_cast<char*>("-o"));
+		argv.append(const_cast<char*>(outBinPath.cptr()));
+		argv.append(const_cast<char*>("-lm"));
+		for (int i = 0; i < linkFlags.count(); i++) {
+			argv.append(const_cast<char*>(linkFlags[i].cptr()));
+		}
+		argv.append(nullptr);
+		execv(compiler.cptr(), argv.ptr());
 		perror("execv");
 		_exit(127);
 	}
@@ -217,7 +231,7 @@ static int emitOutput(
 			? generateCCode(files[0].root, importedFiles)
 			: generateCCode(files, importedFiles);
 		wx::String binOut = opts.outPath.isEmpty() ? wx::String("a.out") : opts.outPath;
-		return compileCWithExecv(cCode, binOut) ? 0 : 1;
+		return compileCWithExecv(cCode, binOut, opts.linkLibs) ? 0 : 1;
 	}
 	return 0;
 }
@@ -286,6 +300,7 @@ static void printUsage() {
 	printf("Usage: nira [options] <file_or_dir>\n");
 	printf("Options:\n");
 	printf("  -o <path>                 Output binary (default: a.out) or C file with --c\n");
+	printf("  -l <lib>, --c-library <lib>  Link system C library (e.g. raylib)\n");
 	printf("  --c, --emit-c             Emit C source code instead of compiling binary\n");
 	printf("  --ast, --emit-ast[=STAGE] Dump AST at stage: parse, resolve, typecheck, closure, refcount, all\n");
 }
@@ -318,6 +333,12 @@ int main(int argc, char** argv) {
 					stageName.cptr());
 				return 1;
 			}
+		} else if ((arg == "-l" || arg == "--c-library") && i + 1 < argc) {
+			opts.linkLibs.append(argv[++i]);
+		} else if (arg.startsWith("-l") && arg.count() > 2) {
+			opts.linkLibs.append(wx::String(arg.count() - 2, arg.ptr() + 2));
+		} else if (arg.startsWith("--c-library=")) {
+			opts.linkLibs.append(wx::String(arg.count() - 12, arg.ptr() + 12));
 		} else if (arg == "-o" && i + 1 < argc) {
 			opts.outPath = argv[++i];
 		} else {

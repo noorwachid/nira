@@ -543,6 +543,7 @@ struct CGen {
 			case TypeKind::Member: {
 				wx::String cMem;
 				if (isCTypeModule(type, cMem)) {
+					if (cMem == "Bool") return "bool";
 					if (cMem == "Char") return "char";
 					if (cMem == "Short") return "short";
 					if (cMem == "Int") return "int";
@@ -4384,6 +4385,15 @@ struct CGen {
 				}
 			}
 			if (structTable.has(candM)) {
+				if (foreignTypeSyms.has(candM)) {
+					if (c->args.isEmpty()) return wx::String("((") + candM + "){0})";
+					wx::String fArgs;
+					for (int i = 0; i < c->args.count(); i++) {
+						if (i > 0) fArgs.append(", ");
+						fArgs.append(emitArgForC(c->args[i], true));
+					}
+					return wx::String("((") + candM + "){ " + fArgs + " })";
+				}
 				CreateDecl* cd = createDeclMap.has(candM) ? createDeclMap[candM] : nullptr;
 				return wx::String("Nrc") + innerDeclName(candM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
 			}
