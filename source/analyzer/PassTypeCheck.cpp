@@ -19,6 +19,7 @@ struct TypeCheckImpl {
 
 	wx::HashTable<wx::String, wx::Ref<SymbolInfo>> materializedTypes;
 	wx::HashTable<wx::String, wx::Ref<Type>> materializedFuncs;
+	wx::List<wx::Ref<Node>> materializedTopDecls;
 	wx::HashTable<wx::String, bool> checkedTopDecls;
 	wx::HashTable<wx::String, bool> checkingTopDecls;
 
@@ -424,7 +425,9 @@ struct TypeCheckImpl {
 			asgn->target = checkExpr(scope, asgn->target);
 			wx::Ref<Type> propType = asgn->target->type ? asgn->target->type : (targetProp->type ? targetProp->type : ctx.typeUnknown);
 
-			if (prop->setterCanThrow) {
+			if (!prop->hasSetter) {
+				ctx.error(asgn->range, "cannot assign to read-only property");
+			} else if (prop->setterCanThrow) {
 				if (asgn->value != nullptr && asgn->value->kind == NodeKind::ErrorPropagate) {
 					auto* ep = static_cast<ErrorPropagate*>(asgn->value.ptr());
 					ep->expr = checkExpr(scope, ep->expr, propType);
@@ -664,6 +667,9 @@ struct TypeCheckImpl {
 
 	wx::Ref<Node> checkClassDeclWithSym(Scope* scope, wx::Ref<Node> const& node, wx::Ref<SymbolInfo> const& sym) {
 		auto* cl = static_cast<ClassDecl*>(node.ptr());
+		if (sym != nullptr && sym->type != nullptr) {
+			cl->type = sym->type;
+		}
 		wx::Ref<Scope> typeScope = sym && sym->memberScope ? sym->memberScope : new Scope(ScopeKind::TypeBody, scope);
 
 		if (cl->baseType != nullptr && cl->baseType->type != nullptr) {
@@ -693,6 +699,9 @@ struct TypeCheckImpl {
 
 	wx::Ref<Node> checkStructDeclWithSym(Scope* scope, wx::Ref<Node> const& node, wx::Ref<SymbolInfo> const& sym) {
 		auto* st = static_cast<StructDecl*>(node.ptr());
+		if (sym != nullptr && sym->type != nullptr) {
+			st->type = sym->type;
+		}
 		wx::Ref<Scope> typeScope = sym && sym->memberScope ? sym->memberScope : new Scope(ScopeKind::TypeBody, scope);
 
 		wx::Ref<SymbolInfo> savedOwner = currentOwnerType;
@@ -883,7 +892,7 @@ struct TypeCheckImpl {
 				return checkGenericArgs(scope, static_cast<GenericArgs*>(expr.ptr()), expr);
 
 			case NodeKind::Call:
-				return checkCall(scope, static_cast<Call*>(expr.ptr()), expr);
+				return checkCall(scope, static_cast<Call*>(expr.ptr()), expr, expectedType);
 
 			case NodeKind::Subscript:
 				return checkSubscript(scope, static_cast<Subscript*>(expr.ptr()), expr);
@@ -941,11 +950,13 @@ struct TypeCheckImpl {
 
 	wx::Ref<Node> checkListLiteral(Scope* scope, ListLiteral* list, wx::Ref<Node> const& orig, wx::Ref<Type> const& expectedType) {
 		wx::Ref<Type> exp = expectedType ? ctx.canonicalizeType(expectedType, scope) : nullptr;
-		wx::Ref<Type> expElem = (exp && exp->kind == TypeKind::Array) ? static_cast<ArrayType*>(exp.ptr())->element : nullptr;
+		wx::Ref<Type> expElem;
+		ctx.isArrayType(exp, &expElem);
 
 		if (list->items.isEmpty()) {
 			if (expElem != nullptr) {
-				orig->type = new ArrayType(expElem);
+				orig->type = new GenericType(new UnitType("Array"), {expElem});
+				ensureMaterializedType(scope, orig->type, list->range);
 			} else {
 				ctx.error(list->range, "cannot infer element type of empty array literal");
 				orig->type = ctx.typeUnknown;
@@ -962,7 +973,8 @@ struct TypeCheckImpl {
 				reportTypeMismatch(list->items[i]->range, elemType, list->items[i]->type);
 			}
 		}
-		orig->type = new ArrayType(elemType ? elemType : ctx.typeUnknown);
+		orig->type = new GenericType(new UnitType("Array"), {elemType ? elemType : ctx.typeUnknown});
+		ensureMaterializedType(scope, orig->type, list->range);
 		return orig;
 	}
 
@@ -970,14 +982,12 @@ struct TypeCheckImpl {
 		wx::Ref<Type> exp = expectedType ? ctx.canonicalizeType(expectedType, scope) : nullptr;
 		wx::Ref<Type> expKey;
 		wx::Ref<Type> expVal;
-		if (exp && exp->kind == TypeKind::HashTable) {
-			expKey = static_cast<HashTableType*>(exp.ptr())->key;
-			expVal = static_cast<HashTableType*>(exp.ptr())->value;
-		}
+		ctx.isHashTableType(exp, &expKey, &expVal);
 
 		if (ht->entries.isEmpty()) {
 			if (expKey != nullptr && expVal != nullptr) {
-				orig->type = new HashTableType(expKey, expVal);
+				orig->type = new GenericType(new UnitType("HashTable"), {expKey, expVal});
+				ensureMaterializedType(scope, orig->type, ht->range);
 			} else {
 				ctx.error(ht->range, "cannot infer key/value types of empty hashtable literal");
 				orig->type = ctx.typeUnknown;
@@ -999,7 +1009,8 @@ struct TypeCheckImpl {
 				reportTypeMismatch(ht->entries[i].value->range, vType, ht->entries[i].value->type);
 			}
 		}
-		orig->type = new HashTableType(kType ? kType : ctx.typeUnknown, vType ? vType : ctx.typeUnknown);
+		orig->type = new GenericType(new UnitType("HashTable"), {kType ? kType : ctx.typeUnknown, vType ? vType : ctx.typeUnknown});
+		ensureMaterializedType(scope, orig->type, ht->range);
 		return orig;
 	}
 
@@ -1320,26 +1331,6 @@ struct TypeCheckImpl {
 			return orig;
 		}
 
-		// Native Array members
-		if (tt->kind == TypeKind::Array) {
-			wx::Ref<Type> elem = static_cast<ArrayType*>(tt.ptr())->element;
-			if (ma->member == "count") { orig->type = ctx.typeInt; return orig; }
-			if (ma->member == "first") { orig->type = elem; return orig; }
-			if (ma->member == "last") { orig->type = elem; return orig; }
-			if (ma->member == "slice") { orig->type = new ClosureType({ctx.typeInt, ctx.typeInt}, tt); return orig; }
-			if (ma->member == "append") { orig->type = new ClosureType({elem}, ctx.typeVoid); return orig; }
-			if (ma->member == "insert") { orig->type = new ClosureType({ctx.typeInt, elem}, ctx.typeVoid); return orig; }
-			if (ma->member == "remove") { orig->type = new ClosureType({ctx.typeInt}, ctx.typeVoid); return orig; }
-		}
-
-		// Native HashTable members
-		if (tt->kind == TypeKind::HashTable) {
-			wx::Ref<Type> key = static_cast<HashTableType*>(tt.ptr())->key;
-			if (ma->member == "count") { orig->type = ctx.typeInt; return orig; }
-			if (ma->member == "has") { orig->type = new ClosureType({key}, ctx.typeBool); return orig; }
-			if (ma->member == "remove") { orig->type = new ClosureType({key}, ctx.typeVoid); return orig; }
-		}
-
 		// Tuple members (named or positional .a, .b, ...)
 		if (tt->kind == TypeKind::Tuple) {
 			auto* tp = static_cast<TupleType*>(tt.ptr());
@@ -1498,7 +1489,7 @@ struct TypeCheckImpl {
 		return orig;
 	}
 
-	wx::Ref<Node> checkCall(Scope* scope, Call* call, wx::Ref<Node> const& orig) {
+	wx::Ref<Node> checkCall(Scope* scope, Call* call, wx::Ref<Node> const& orig, wx::Ref<Type> const& expectedType = nullptr) {
 		// 1. Check `base(...)` constructor call inside subclass create
 		if (call->callee != nullptr && call->callee->kind == NodeKind::ID &&
 			static_cast<ID*>(call->callee.ptr())->symbol == "base") {
@@ -1612,6 +1603,41 @@ struct TypeCheckImpl {
 					constructedType = new GenericType(baseType, argTypes);
 					ga->type = constructedType;
 					(void)matSym;
+				} else if ((typeSym->name == "Box" || typeSym->name == "WeakRef") && typeSym->modulePath.isEmpty()) {
+					// Infer T from expectedType or argument when Box(x) / WeakRef(x) is called without <T>
+					wx::Ref<Type> inferredT;
+					if (expectedType != nullptr) {
+						wx::Ref<Type> expCan = ctx.canonicalizeType(expectedType, scope);
+						if (expCan != nullptr && expCan->kind == TypeKind::Generic) {
+							auto* expGt = static_cast<GenericType*>(expCan.ptr());
+							if (expGt->args.count() == 1) {
+								inferredT = expGt->args[0];
+							}
+						}
+					}
+					if (call->args.count() >= 1) {
+						call->args[0] = checkExpr(scope, call->args[0], inferredT);
+						if (inferredT == nullptr && call->args[0]->type != nullptr && call->args[0]->type->kind != TypeKind::Unknown) {
+							inferredT = ctx.canonicalizeType(call->args[0]->type, scope);
+							if (typeSym->name == "WeakRef" && inferredT->kind == TypeKind::Optional) {
+								inferredT = static_cast<OptionalType*>(inferredT.ptr())->inner;
+							}
+						}
+					}
+					if (inferredT != nullptr && inferredT->kind != TypeKind::Unknown) {
+						wx::List<wx::Ref<Type>> argTypes;
+						argTypes.append(inferredT);
+						materializeType(scope, typeSym, argTypes, call->range);
+						ctorBindings.set("T", inferredT);
+						wx::Ref<Type> baseType = typeSym->type ? typeSym->type : wx::Ref<Type>(new UnitType(typeSym->name));
+						constructedType = new GenericType(baseType, argTypes);
+						wx::List<wx::Ref<TypeLiteral>> gaArgs;
+						gaArgs.append(new TypeLiteral(call->callee->range, inferredT));
+						call->callee = new GenericArgs(call->callee->range, calleeNode, gaArgs);
+						call->callee->type = constructedType;
+					} else {
+						ctx.error(call->callee->range, "cannot infer generic type argument");
+					}
 				} else if (typeParams != nullptr && !typeParams->isEmpty()) {
 					ctx.error(call->callee->range, "generic type requires type arguments");
 				}
@@ -1793,21 +1819,23 @@ struct TypeCheckImpl {
 			orig->type = ctx.typeUnknown;
 			return orig;
 		}
-		if (tt->kind == TypeKind::Array) {
+		wx::Ref<Type> arrElem;
+		if (ctx.isArrayType(tt, &arrElem)) {
 			sub->index = checkExpr(scope, sub->index, ctx.typeInt);
 			if (!ctx.isAssignable(ctx.typeInt, sub->index->type, sub->index)) {
 				reportTypeMismatch(sub->index->range, ctx.typeInt, sub->index->type);
 			}
-			orig->type = static_cast<ArrayType*>(tt.ptr())->element;
+			orig->type = arrElem;
 			return orig;
 		}
-		if (tt->kind == TypeKind::HashTable) {
-			auto* ht = static_cast<HashTableType*>(tt.ptr());
-			sub->index = checkExpr(scope, sub->index, ht->key);
-			if (!ctx.isAssignable(ht->key, sub->index->type, sub->index)) {
-				reportTypeMismatch(sub->index->range, ht->key, sub->index->type);
+		wx::Ref<Type> htKey;
+		wx::Ref<Type> htVal;
+		if (ctx.isHashTableType(tt, &htKey, &htVal)) {
+			sub->index = checkExpr(scope, sub->index, htKey);
+			if (!ctx.isAssignable(htKey, sub->index->type, sub->index)) {
+				reportTypeMismatch(sub->index->range, htKey, sub->index->type);
 			}
-			orig->type = ht->value;
+			orig->type = htVal;
 			return orig;
 		}
 		if (ctx.typeEquals(tt, ctx.typeString)) {
@@ -2184,6 +2212,11 @@ struct TypeCheckImpl {
 			ctx.error(range, "incorrect number of generic type arguments");
 			return nullptr;
 		}
+		if (baseSym->name == "WeakRef" && baseSym->modulePath.isEmpty() && args.count() == 1) {
+			if (args[0] != nullptr && args[0]->kind != TypeKind::Unknown && !ctx.isReferenceType(args[0], useScope)) {
+				ctx.error(range, "WeakRef type argument must be a reference type");
+			}
+		}
 		for (int i = 0; i < args.count(); i++) {
 			if (args[i] == nullptr || args[i]->kind == TypeKind::Unknown || ctx.containsGenericParam(useScope, args[i])) {
 				return nullptr;
@@ -2218,10 +2251,16 @@ struct TypeCheckImpl {
 		if (clonedDecl->kind == NodeKind::ClassDecl) {
 			auto* c = static_cast<ClassDecl*>(clonedDecl.ptr());
 			c->typeParams.clear();
+			c->materializedTypeArgs = args;
+			c->modulePath = baseSym->modulePath;
+			c->type = matSym->type;
 			members = &c->members;
 		} else if (clonedDecl->kind == NodeKind::StructDecl) {
 			auto* s = static_cast<StructDecl*>(clonedDecl.ptr());
 			s->typeParams.clear();
+			s->materializedTypeArgs = args;
+			s->modulePath = baseSym->modulePath;
+			s->type = matSym->type;
 			members = &s->members;
 		}
 
@@ -2303,6 +2342,7 @@ struct TypeCheckImpl {
 		narrowStack = savedNarrow;
 		collectedReturnTypes = savedCollected;
 
+		materializedTopDecls.append(clonedDecl);
 		return matSym;
 	}
 
@@ -2366,6 +2406,8 @@ struct TypeCheckImpl {
 		wx::Ref<Node> clonedNode = cloneAndSubRootDecl(fnSym->declNode, bindings);
 		auto* clonedFn = static_cast<FuncDecl*>(clonedNode.ptr());
 		clonedFn->typeParams.clear();
+		clonedFn->materializedTypeArgs = methodArgs;
+		clonedFn->modulePath = fnSym->modulePath;
 
 		wx::Ref<Type> concreteType = buildFuncType(defScope, clonedFn);
 		materializedFuncs.set(key, concreteType);
@@ -2391,6 +2433,22 @@ struct TypeCheckImpl {
 		inFunction = savedInFn;
 		narrowStack = savedNarrow;
 		collectedReturnTypes = savedCollected;
+
+		if (ownerMatSym != nullptr && ownerMatSym->declNode != nullptr) {
+			if (ownerMatSym->declNode->kind == NodeKind::ClassDecl) {
+				static_cast<ClassDecl*>(ownerMatSym->declNode.ptr())->members.append(clonedNode);
+			} else if (ownerMatSym->declNode->kind == NodeKind::StructDecl) {
+				static_cast<StructDecl*>(ownerMatSym->declNode.ptr())->members.append(clonedNode);
+			}
+		} else if (origOwnerSym != nullptr && origOwnerSym->declNode != nullptr) {
+			if (origOwnerSym->declNode->kind == NodeKind::ClassDecl) {
+				static_cast<ClassDecl*>(origOwnerSym->declNode.ptr())->members.append(clonedNode);
+			} else if (origOwnerSym->declNode->kind == NodeKind::StructDecl) {
+				static_cast<StructDecl*>(origOwnerSym->declNode.ptr())->members.append(clonedNode);
+			}
+		} else {
+			materializedTopDecls.append(clonedNode);
+		}
 
 		return clonedFn->type ? clonedFn->type : concreteType;
 	}
@@ -2753,6 +2811,10 @@ void PassTypeCheck::checkModuleFiles(
 
 void PassTypeCheck::registerModuleTypes(wx::Ref<Scope> const& modScope, wx::Ref<Node> const& root) {
 	impl->populateSignatures(modScope.ptr(), root);
+}
+
+wx::List<wx::Ref<Node>> const& PassTypeCheck::getMaterializedTopDecls() const {
+	return impl->materializedTopDecls;
 }
 
 wx::Ref<Node> PassTypeCheck::run(wx::Ref<Node> const& root) {

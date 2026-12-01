@@ -56,6 +56,9 @@ char const* enumCptr(NodeKind kind) {
 		"EnumDecl",
 		"TypeAliasDecl",
 		"ForeignDecl",
+
+		"RefAdd",
+		"RefRemove",
 	};
 	return cstr[(int)kind];
 }

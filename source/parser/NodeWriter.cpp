@@ -537,6 +537,22 @@ struct NodeWriter {
 				break;
 			}
 
+			case NodeKind::RefAdd: {
+				auto ra = cast<RefAdd>(node);
+				begin(node);
+					field("expr", ra->expr);
+				end();
+				break;
+			}
+
+			case NodeKind::RefRemove: {
+				auto rr = cast<RefRemove>(node);
+				begin(node);
+					field("expr", rr->expr);
+				end();
+				break;
+			}
+
 			default: {
 				header(node);
 				printf("\n");

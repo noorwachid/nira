@@ -21,5 +21,7 @@ struct PassTypeCheck {
 
 	void registerModuleTypes(wx::Ref<Scope> const& modScope, wx::Ref<Node> const& root);
 
+	wx::List<wx::Ref<Node>> const& getMaterializedTopDecls() const;
+
 	wx::Ref<Node> run(wx::Ref<Node> const& root);
 };

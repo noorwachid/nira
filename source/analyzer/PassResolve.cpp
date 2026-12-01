@@ -124,6 +124,7 @@ struct ResolveImpl {
 		switch (stmt->kind) {
 			case NodeKind::FuncDecl: {
 				auto* fn = static_cast<FuncDecl*>(stmt.ptr());
+				fn->modulePath = modPath;
 				sym = new SymbolInfo(fn->name, SymbolKind::Func, fn->range);
 				sym->declNode = stmt;
 				sym->declScope = scope;
@@ -135,6 +136,7 @@ struct ResolveImpl {
 			}
 			case NodeKind::ClassDecl: {
 				auto* cl = static_cast<ClassDecl*>(stmt.ptr());
+				cl->modulePath = modPath;
 				sym = new SymbolInfo(cl->name, SymbolKind::Class, cl->range);
 				sym->declNode = stmt;
 				sym->declScope = scope;
@@ -147,6 +149,7 @@ struct ResolveImpl {
 			}
 			case NodeKind::StructDecl: {
 				auto* st = static_cast<StructDecl*>(stmt.ptr());
+				st->modulePath = modPath;
 				sym = new SymbolInfo(st->name, SymbolKind::Struct, st->range);
 				sym->declNode = stmt;
 				sym->declScope = scope;
@@ -159,6 +162,7 @@ struct ResolveImpl {
 			}
 			case NodeKind::UnionDecl: {
 				auto* un = static_cast<UnionDecl*>(stmt.ptr());
+				un->modulePath = modPath;
 				sym = new SymbolInfo(un->name, SymbolKind::Union, un->range);
 				sym->declNode = stmt;
 				sym->declScope = scope;

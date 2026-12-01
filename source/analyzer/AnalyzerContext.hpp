@@ -149,5 +149,10 @@ struct AnalyzerContext {
 	wx::Ref<Type> unwrapError(wx::Ref<Type> const& type);
 	bool isErrorType(wx::Ref<Type> const& type);
 	bool isOptionalType(wx::Ref<Type> const& type);
+	bool isReferenceType(wx::Ref<Type> const& type, Scope* scope = nullptr);
+	bool isStrongRefType(wx::Ref<Type> const& type, Scope* scope = nullptr);
+	bool isManagedType(wx::Ref<Type> const& type, Scope* scope = nullptr);
+	bool isArrayType(wx::Ref<Type> const& type, wx::Ref<Type>* outElement = nullptr);
+	bool isHashTableType(wx::Ref<Type> const& type, wx::Ref<Type>* outKey = nullptr, wx::Ref<Type>* outValue = nullptr);
 	wx::String typeToKey(wx::Ref<Type> const& type) const;
 };

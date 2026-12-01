@@ -14,7 +14,10 @@ add_executable(nira
 	"source/analyzer/AnalyzerContext.cpp"
 	"source/analyzer/PassResolve.cpp"
 	"source/analyzer/PassTypeCheck.cpp"
+	"source/analyzer/PassLowerClosure.cpp"
+	"source/analyzer/PassRefCount.cpp"
 	"source/analyzer/Analyzer.cpp"
+	"source/generator/c/CGenerator.cpp"
 	"source/File.cpp"
 )
 

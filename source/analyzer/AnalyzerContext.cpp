@@ -86,6 +86,182 @@ void AnalyzerContext::initBuiltins() {
 	errSym->isOpen = true;
 	addTypeField(errSym, "message", typeString);
 
+	// Box<T> builtin generic class: converts value type into reference type with mutable `value`
+	{
+		wx::Ref<Type> tParamType = new UnitType("T");
+		wx::Ref<TypeLiteral> tLit = new TypeLiteral(builtinRange, tParamType);
+		wx::Ref<Node> valueDecl = new Decl(builtinRange, "value", tLit, nullptr);
+		wx::Ref<Node> assignSelf = new Assign(
+			builtinRange,
+			new MemberAccess(builtinRange, new ID(builtinRange, "self"), "value"),
+			new ID(builtinRange, "value")
+		);
+		wx::List<FuncParam> ctorParams;
+		ctorParams.append(FuncParam{builtinRange, "value", tLit, nullptr});
+		wx::List<wx::Ref<Node>> ctorBody;
+		ctorBody.append(assignSelf);
+		wx::Ref<Node> createDecl = new CreateDecl(builtinRange, ctorParams, false, new Block(builtinRange, ctorBody));
+
+		wx::List<wx::String> boxParams;
+		boxParams.append("T");
+		wx::List<wx::Ref<Node>> boxMembers;
+		boxMembers.append(valueDecl);
+		boxMembers.append(createDecl);
+		wx::Ref<Node> boxClass = new ClassDecl(builtinRange, "Box", boxParams, false, nullptr, boxMembers);
+
+		wx::Ref<SymbolInfo> boxSym = new SymbolInfo("Box", SymbolKind::Class, builtinRange);
+		boxSym->type = new UnitType("Box");
+		boxSym->declNode = boxClass;
+		boxSym->declScope = builtinScope.ptr();
+		boxSym->memberScope = new Scope(ScopeKind::TypeBody, builtinScope.ptr());
+		boxSym->memberScope->ownerType = boxSym;
+		addTypeField(boxSym, "value", tParamType);
+		builtinScope->define(boxSym);
+		globalTypes.set("Box", boxSym);
+	}
+
+	// WeakRef<T> builtin generic struct: converts strong reference into weak reference
+	{
+		wx::Ref<Type> tParamType = new UnitType("T");
+		wx::Ref<Type> optTType = new OptionalType(tParamType);
+		wx::Ref<TypeLiteral> optTLit = new TypeLiteral(builtinRange, optTType);
+
+		wx::List<wx::Ref<Node>> getterStmts;
+		getterStmts.append(new Return(builtinRange, new NullLiteral(builtinRange)));
+		wx::Ref<Node> valueProp = new PropertyDecl(
+			builtinRange,
+			"value",
+			optTLit,
+			true,
+			false,
+			new Block(builtinRange, getterStmts),
+			false,
+			false,
+			nullptr
+		);
+
+		wx::List<FuncParam> ctorParams;
+		ctorParams.append(FuncParam{builtinRange, "target", optTLit, new NullLiteral(builtinRange)});
+		wx::List<wx::Ref<Node>> ctorBody;
+		wx::Ref<Node> createDecl = new CreateDecl(builtinRange, ctorParams, false, new Block(builtinRange, ctorBody));
+
+		wx::List<wx::String> weakParams;
+		weakParams.append("T");
+		wx::List<wx::Ref<Node>> weakMembers;
+		weakMembers.append(valueProp);
+		weakMembers.append(createDecl);
+		wx::Ref<Node> weakStruct = new StructDecl(builtinRange, "WeakRef", weakParams, weakMembers);
+
+		wx::Ref<SymbolInfo> weakSym = new SymbolInfo("WeakRef", SymbolKind::Struct, builtinRange);
+		weakSym->type = new UnitType("WeakRef");
+		weakSym->declNode = weakStruct;
+		weakSym->declScope = builtinScope.ptr();
+		weakSym->memberScope = new Scope(ScopeKind::TypeBody, builtinScope.ptr());
+		weakSym->memberScope->ownerType = weakSym;
+		addTypeField(weakSym, "value", optTType);
+		builtinScope->define(weakSym);
+		globalTypes.set("WeakRef", weakSym);
+	}
+
+	// Array<T> builtin generic struct: CoW dynamic array value type
+	{
+		wx::Ref<Type> tParamType = new UnitType("T");
+		wx::Ref<TypeLiteral> tLit = new TypeLiteral(builtinRange, tParamType);
+		wx::Ref<TypeLiteral> intLit = new TypeLiteral(builtinRange, typeInt);
+		wx::Ref<TypeLiteral> boolLit = new TypeLiteral(builtinRange, typeBool);
+		wx::Ref<TypeLiteral> voidLit = new TypeLiteral(builtinRange, typeVoid);
+		wx::Ref<Type> selfArrType = new GenericType(new UnitType("Array"), {tParamType});
+		wx::Ref<TypeLiteral> selfArrLit = new TypeLiteral(builtinRange, selfArrType);
+
+		auto makeProp = [&](char const* name, wx::Ref<TypeLiteral> const& propTypeLit) -> wx::Ref<Node> {
+			return new PropertyDecl(builtinRange, name, propTypeLit, true, false, new Block(builtinRange, {}), false, false, nullptr);
+		};
+		auto makeMethod = [&](char const* name, wx::List<FuncParam> const& params, wx::Ref<TypeLiteral> const& retLit) -> wx::Ref<Node> {
+			return new FuncDecl(builtinRange, name, {}, params, retLit, false, false, false, new Block(builtinRange, {}));
+		};
+
+		wx::List<wx::String> arrParams;
+		arrParams.append("T");
+		wx::List<wx::Ref<Node>> arrMembers;
+		arrMembers.append(makeProp("count", intLit));
+		arrMembers.append(makeProp("first", tLit));
+		arrMembers.append(makeProp("last", tLit));
+		arrMembers.append(makeMethod("append", {FuncParam{builtinRange, "item", tLit, nullptr}}, voidLit));
+		arrMembers.append(makeMethod("insert", {FuncParam{builtinRange, "index", intLit, nullptr}, FuncParam{builtinRange, "item", tLit, nullptr}}, voidLit));
+		arrMembers.append(makeMethod("remove", {FuncParam{builtinRange, "index", intLit, nullptr}}, voidLit));
+		arrMembers.append(makeMethod("slice", {FuncParam{builtinRange, "start", intLit, nullptr}, FuncParam{builtinRange, "end", intLit, nullptr}}, selfArrLit));
+		arrMembers.append(new CreateDecl(builtinRange, {}, false, new Block(builtinRange, {})));
+		wx::Ref<Node> arrStruct = new StructDecl(builtinRange, "Array", arrParams, arrMembers);
+
+		wx::Ref<SymbolInfo> arrSym = new SymbolInfo("Array", SymbolKind::Struct, builtinRange);
+		arrSym->type = new UnitType("Array");
+		arrSym->declNode = arrStruct;
+		arrSym->declScope = builtinScope.ptr();
+		arrSym->memberScope = new Scope(ScopeKind::TypeBody, builtinScope.ptr());
+		arrSym->memberScope->ownerType = arrSym;
+		addTypeField(arrSym, "count", typeInt);
+		addTypeField(arrSym, "first", tParamType);
+		addTypeField(arrSym, "last", tParamType);
+		auto addArrMethodSym = [&](wx::Ref<Node> const& fnNode, wx::List<wx::Ref<Type>> const& ps, wx::Ref<Type> const& retT) {
+			auto* fn = static_cast<FuncDecl*>(fnNode.ptr());
+			wx::Ref<SymbolInfo> m = new SymbolInfo(fn->name, SymbolKind::Func, builtinRange);
+			m->type = new ClosureType(ps, retT);
+			m->declNode = fnNode;
+			m->declScope = arrSym->memberScope.ptr();
+			m->ownerTypeName = arrSym->name;
+			arrSym->memberScope->define(m);
+		};
+		addArrMethodSym(arrMembers[3], {tParamType}, typeVoid);
+		addArrMethodSym(arrMembers[4], {typeInt, tParamType}, typeVoid);
+		addArrMethodSym(arrMembers[5], {typeInt}, typeVoid);
+		addArrMethodSym(arrMembers[6], {typeInt, typeInt}, selfArrType);
+		builtinScope->define(arrSym);
+		globalTypes.set("Array", arrSym);
+		(void)boolLit;
+	}
+
+	// HashTable<K, V> builtin generic struct: CoW hash table value type
+	{
+		wx::Ref<Type> kParamType = new UnitType("K");
+		wx::Ref<Type> vParamType = new UnitType("V");
+		wx::Ref<TypeLiteral> kLit = new TypeLiteral(builtinRange, kParamType);
+		wx::Ref<TypeLiteral> intLit = new TypeLiteral(builtinRange, typeInt);
+		wx::Ref<TypeLiteral> boolLit = new TypeLiteral(builtinRange, typeBool);
+		wx::Ref<TypeLiteral> voidLit = new TypeLiteral(builtinRange, typeVoid);
+
+		wx::List<wx::String> htParams;
+		htParams.append("K");
+		htParams.append("V");
+		wx::List<wx::Ref<Node>> htMembers;
+		htMembers.append(new PropertyDecl(builtinRange, "count", intLit, true, false, new Block(builtinRange, {}), false, false, nullptr));
+		htMembers.append(new FuncDecl(builtinRange, "has", {}, {FuncParam{builtinRange, "key", kLit, nullptr}}, boolLit, false, false, false, new Block(builtinRange, {})));
+		htMembers.append(new FuncDecl(builtinRange, "remove", {}, {FuncParam{builtinRange, "key", kLit, nullptr}}, voidLit, false, false, false, new Block(builtinRange, {})));
+		htMembers.append(new CreateDecl(builtinRange, {}, false, new Block(builtinRange, {})));
+		wx::Ref<Node> htStruct = new StructDecl(builtinRange, "HashTable", htParams, htMembers);
+
+		wx::Ref<SymbolInfo> htSym = new SymbolInfo("HashTable", SymbolKind::Struct, builtinRange);
+		htSym->type = new UnitType("HashTable");
+		htSym->declNode = htStruct;
+		htSym->declScope = builtinScope.ptr();
+		htSym->memberScope = new Scope(ScopeKind::TypeBody, builtinScope.ptr());
+		htSym->memberScope->ownerType = htSym;
+		addTypeField(htSym, "count", typeInt);
+		auto addHtMethodSym = [&](wx::Ref<Node> const& fnNode, wx::List<wx::Ref<Type>> const& ps, wx::Ref<Type> const& retT) {
+			auto* fn = static_cast<FuncDecl*>(fnNode.ptr());
+			wx::Ref<SymbolInfo> m = new SymbolInfo(fn->name, SymbolKind::Func, builtinRange);
+			m->type = new ClosureType(ps, retT);
+			m->declNode = fnNode;
+			m->declScope = htSym->memberScope.ptr();
+			m->ownerTypeName = htSym->name;
+			htSym->memberScope->define(m);
+		};
+		addHtMethodSym(htMembers[1], {kParamType}, typeBool);
+		addHtMethodSym(htMembers[2], {kParamType}, typeVoid);
+		builtinScope->define(htSym);
+		globalTypes.set("HashTable", htSym);
+		(void)vParamType;
+	}
+
 	// Builtin print(...)
 	wx::Ref<SymbolInfo> printSym = new SymbolInfo("print", SymbolKind::BuiltinFunc, builtinRange);
 	printSym->type = new ClosureType({typeString}, typeVoid);
@@ -496,12 +672,12 @@ wx::Ref<Type> AnalyzerContext::canonicalizeType(wx::Ref<Type> const& type, Scope
 
 		case TypeKind::Array: {
 			auto* at = static_cast<ArrayType*>(type.ptr());
-			return new ArrayType(canonicalizeType(at->element, scope));
+			return new GenericType(new UnitType("Array"), {canonicalizeType(at->element, scope)});
 		}
 
 		case TypeKind::HashTable: {
 			auto* ht = static_cast<HashTableType*>(type.ptr());
-			return new HashTableType(canonicalizeType(ht->key, scope), canonicalizeType(ht->value, scope));
+			return new GenericType(new UnitType("HashTable"), {canonicalizeType(ht->key, scope), canonicalizeType(ht->value, scope)});
 		}
 
 		case TypeKind::Tuple: {
@@ -648,6 +824,162 @@ bool AnalyzerContext::isVoidType(wx::Ref<Type> const& type) {
 bool AnalyzerContext::isOptionalType(wx::Ref<Type> const& type) {
 	wx::Ref<Type> c = canonicalizeType(type);
 	return c != nullptr && c->kind == TypeKind::Optional;
+}
+
+bool AnalyzerContext::isReferenceType(wx::Ref<Type> const& type, Scope* scope) {
+	if (type == nullptr) return false;
+	wx::Ref<Type> c = canonicalizeType(type, scope);
+	if (c == nullptr) return false;
+	switch (c->kind) {
+		case TypeKind::Closure:
+			return true;
+		case TypeKind::Optional:
+			return isReferenceType(static_cast<OptionalType*>(c.ptr())->inner, scope);
+		case TypeKind::Unit: {
+			wx::String const& name = static_cast<UnitType*>(c.ptr())->symbol;
+			if (name == "Error") return true;
+			if (name == "String") return false;
+			wx::Ref<SymbolInfo> sym = resolveTypeSymbol(c, scope);
+			return sym != nullptr && sym->kind == SymbolKind::Class;
+		}
+		case TypeKind::Member:
+		case TypeKind::Generic: {
+			wx::Ref<SymbolInfo> sym = resolveTypeSymbol(c, scope);
+			return sym != nullptr && sym->kind == SymbolKind::Class;
+		}
+		default:
+			return false;
+	}
+}
+
+bool AnalyzerContext::isStrongRefType(wx::Ref<Type> const& type, Scope* scope) {
+	return isReferenceType(type, scope);
+}
+
+bool AnalyzerContext::isArrayType(wx::Ref<Type> const& type, wx::Ref<Type>* outElement) {
+	wx::Ref<Type> c = canonicalizeType(type);
+	if (c == nullptr) return false;
+	if (c->kind == TypeKind::Array) {
+		if (outElement != nullptr) *outElement = static_cast<ArrayType*>(c.ptr())->element;
+		return true;
+	}
+	if (c->kind == TypeKind::Generic) {
+		auto* gt = static_cast<GenericType*>(c.ptr());
+		if (gt->base != nullptr && gt->base->kind == TypeKind::Unit &&
+			static_cast<UnitType*>(gt->base.ptr())->symbol == "Array" &&
+			gt->args.count() == 1) {
+			if (outElement != nullptr) *outElement = gt->args[0];
+			return true;
+		}
+	}
+	return false;
+}
+
+bool AnalyzerContext::isHashTableType(wx::Ref<Type> const& type, wx::Ref<Type>* outKey, wx::Ref<Type>* outValue) {
+	wx::Ref<Type> c = canonicalizeType(type);
+	if (c == nullptr) return false;
+	if (c->kind == TypeKind::HashTable) {
+		auto* ht = static_cast<HashTableType*>(c.ptr());
+		if (outKey != nullptr) *outKey = ht->key;
+		if (outValue != nullptr) *outValue = ht->value;
+		return true;
+	}
+	if (c->kind == TypeKind::Generic) {
+		auto* gt = static_cast<GenericType*>(c.ptr());
+		if (gt->base != nullptr && gt->base->kind == TypeKind::Unit &&
+			static_cast<UnitType*>(gt->base.ptr())->symbol == "HashTable" &&
+			gt->args.count() == 2) {
+			if (outKey != nullptr) *outKey = gt->args[0];
+			if (outValue != nullptr) *outValue = gt->args[1];
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool isManagedTypeImpl(
+	AnalyzerContext& ctx,
+	wx::Ref<Type> const& type,
+	Scope* scope,
+	wx::HashTable<wx::String, bool>& visited
+) {
+	if (type == nullptr) return false;
+	wx::Ref<Type> c = ctx.canonicalizeType(type, scope);
+	if (c == nullptr) return false;
+	switch (c->kind) {
+		case TypeKind::Closure:
+		case TypeKind::Array:
+		case TypeKind::HashTable:
+		case TypeKind::Error:
+			return true;
+		case TypeKind::Optional:
+			return isManagedTypeImpl(ctx, static_cast<OptionalType*>(c.ptr())->inner, scope, visited);
+		case TypeKind::Tuple: {
+			auto* tt = static_cast<TupleType*>(c.ptr());
+			for (int i = 0; i < tt->elements.count(); i++) {
+				if (isManagedTypeImpl(ctx, tt->elements[i].type, scope, visited)) return true;
+			}
+			return false;
+		}
+		case TypeKind::Unit:
+		case TypeKind::Member:
+		case TypeKind::Generic: {
+			if (c->kind == TypeKind::Unit) {
+				wx::String const& name = static_cast<UnitType*>(c.ptr())->symbol;
+				if (name == "String" || name == "Error") return true;
+			}
+			if (c->kind == TypeKind::Generic) {
+				auto* gt = static_cast<GenericType*>(c.ptr());
+				if (gt->base != nullptr && gt->base->kind == TypeKind::Unit) {
+					wx::String const& bname = static_cast<UnitType*>(gt->base.ptr())->symbol;
+					if (bname == "Array" || bname == "HashTable" || bname == "WeakRef" || bname == "Box") {
+						return true;
+					}
+					if (bname == "Range") return false;
+				}
+			}
+			wx::Ref<SymbolInfo> sym = ctx.resolveTypeSymbol(c, scope);
+			if (sym == nullptr) return false;
+			if (sym->kind == SymbolKind::Class) return true;
+			if (sym->kind == SymbolKind::Struct && sym->declNode != nullptr && sym->declNode->kind == NodeKind::StructDecl) {
+				auto* st = static_cast<StructDecl*>(sym->declNode.ptr());
+				if (st->name == "Array" || st->name == "HashTable" || st->name == "WeakRef") return true;
+				wx::String key = ctx.typeToKey(c);
+				if (visited.has(key)) return false;
+				visited.set(key, true);
+
+				wx::HashTable<wx::String, wx::Ref<Type>> bindings;
+				if (c->kind == TypeKind::Generic) {
+					auto* gt = static_cast<GenericType*>(c.ptr());
+					if (st->typeParams.count() == gt->args.count()) {
+						for (int i = 0; i < st->typeParams.count(); i++) {
+							bindings.set(st->typeParams[i], gt->args[i]);
+						}
+					}
+				}
+				Scope* memScope = sym->memberScope ? sym->memberScope.ptr() : scope;
+				for (int i = 0; i < st->members.count(); i++) {
+					wx::Ref<Node> m = st->members[i];
+					if (m == nullptr) continue;
+					if (m->kind == NodeKind::DestroyDecl) return true;
+					if (m->kind == NodeKind::Decl) {
+						auto* fd = static_cast<Decl*>(m.ptr());
+						wx::Ref<Type> ft = fd->type ? fd->type : (fd->typeLiteral ? fd->typeLiteral->type : nullptr);
+						if (!bindings.isEmpty()) ft = ctx.substituteType(ft, bindings);
+						if (isManagedTypeImpl(ctx, ft, memScope, visited)) return true;
+					}
+				}
+			}
+			return false;
+		}
+		default:
+			return false;
+	}
+}
+
+bool AnalyzerContext::isManagedType(wx::Ref<Type> const& type, Scope* scope) {
+	wx::HashTable<wx::String, bool> visited;
+	return isManagedTypeImpl(*this, type, scope, visited);
 }
 
 bool AnalyzerContext::isErrorType(wx::Ref<Type> const& type) {

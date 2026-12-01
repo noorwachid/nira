@@ -2,6 +2,8 @@
 #include "analyzer/AnalyzerContext.hpp"
 #include "analyzer/PassResolve.hpp"
 #include "analyzer/PassTypeCheck.hpp"
+#include "analyzer/PassLowerClosure.hpp"
+#include "analyzer/PassRefCount.hpp"
 #include "parser/Parser.hpp"
 #include "File.hpp"
 #include <cstdio>
@@ -56,7 +58,36 @@ static void loadImportedModulesFromAst(AnalyzerContext& ctx, wx::Ref<Node> const
 	}
 }
 
-ModuleAnalysisResult analyzeModuleWithDiagnostics(wx::List<ModuleSourceInput> const& files, wx::String const& baseDir) {
+static wx::List<ModuleSourceInput> collectImportedFiles(AnalyzerContext const& ctx) {
+	wx::List<ModuleSourceInput> imported;
+	for (int i = 0; i < ctx.loadedModules.count(); i++) {
+		ModuleEntry const& m = ctx.loadedModules[i];
+		for (int f = 0; f < m.astRoots.count(); f++) {
+			wx::String fp = (f < m.filePaths.count()) ? m.filePaths[f] : wx::String("");
+			imported.append(ModuleSourceInput{fp, m.astRoots[f], m.path});
+		}
+	}
+	return imported;
+}
+
+static void notifyStage(
+	AstStageCallback stageCb,
+	void* stageUserData,
+	char const* stageName,
+	wx::List<ModuleSourceInput> const& files,
+	AnalyzerContext const& ctx
+) {
+	if (stageCb == nullptr) return;
+	stageCb(stageName, files, collectImportedFiles(ctx), stageUserData);
+}
+
+ModuleAnalysisResult analyzeModuleWithDiagnostics(
+	wx::List<ModuleSourceInput> const& files,
+	wx::String const& baseDir,
+	AstStage stopStage,
+	AstStageCallback stageCb,
+	void* stageUserData
+) {
 	ModuleAnalysisResult result;
 	result.files = files;
 
@@ -76,6 +107,13 @@ ModuleAnalysisResult analyzeModuleWithDiagnostics(wx::List<ModuleSourceInput> co
 	for (int i = 0; i < rootAsts.count(); i++) {
 		loadImportedModulesFromAst(ctx, rootAsts[i], baseDir);
 	}
+	if (stopStage == AstStage::Parse || stopStage == AstStage::All) {
+		notifyStage(stageCb, stageUserData, "parse", files, ctx);
+		if (stopStage == AstStage::Parse) {
+			result.importedFiles = collectImportedFiles(ctx);
+			return result;
+		}
+	}
 
 	// Pass 1: Predeclare symbols across all modules, then resolve & desugar per file
 	PassResolve resolvePass(ctx);
@@ -91,6 +129,14 @@ ModuleAnalysisResult analyzeModuleWithDiagnostics(wx::List<ModuleSourceInput> co
 		resolvePass.resolveModuleFiles(m.scope, m.astRoots, m.filePaths);
 	}
 	resolvePass.resolveModuleFiles(ctx.rootScope, rootAsts, rootPaths);
+	if (stopStage == AstStage::Resolve || stopStage == AstStage::All) {
+		notifyStage(stageCb, stageUserData, "resolve", files, ctx);
+		if (stopStage == AstStage::Resolve) {
+			result.importedFiles = collectImportedFiles(ctx);
+			result.errors = ctx.errors;
+			return result;
+		}
+	}
 
 	// Pass 2: Populate signatures across all modules, then typecheck dependencies first, then root module
 	PassTypeCheck typePass(ctx);
@@ -106,11 +152,62 @@ ModuleAnalysisResult analyzeModuleWithDiagnostics(wx::List<ModuleSourceInput> co
 	}
 	typePass.checkModuleFiles(ctx.rootScope.ptr(), rootAsts, rootPaths);
 
+	// Append materialized generic declarations into the primary root Source AST
+	wx::List<wx::Ref<Node>> const& matDecls = typePass.getMaterializedTopDecls();
+	if (!matDecls.isEmpty() && !rootAsts.isEmpty() && rootAsts[0] != nullptr && rootAsts[0]->kind == NodeKind::Source) {
+		auto* mainSrc = static_cast<Source*>(rootAsts[0].ptr());
+		for (int i = 0; i < matDecls.count(); i++) {
+			mainSrc->body.append(matDecls[i]);
+		}
+	}
+	if (stopStage == AstStage::TypeCheck || stopStage == AstStage::All) {
+		notifyStage(stageCb, stageUserData, "typecheck", files, ctx);
+		if (stopStage == AstStage::TypeCheck) {
+			result.importedFiles = collectImportedFiles(ctx);
+			result.errors = ctx.errors;
+			return result;
+		}
+	}
+
+	// Pass 3: Lower closures into Classes and box captured value types
+	if (ctx.errors.isEmpty()) {
+		PassLowerClosure closurePass(ctx);
+		for (int i = 0; i < ctx.loadedModules.count(); i++) {
+			closurePass.runFiles(ctx.loadedModules[i].astRoots);
+		}
+		closurePass.runFiles(rootAsts);
+		if (stopStage == AstStage::Closure || stopStage == AstStage::All) {
+			notifyStage(stageCb, stageUserData, "closure", files, ctx);
+			if (stopStage == AstStage::Closure) {
+				result.importedFiles = collectImportedFiles(ctx);
+				result.errors = ctx.errors;
+				return result;
+			}
+		}
+
+		// Pass 4: Insert RefAdd and RefRemove AST nodes for reference counting GC
+		PassRefCount rcPass(ctx);
+		for (int i = 0; i < ctx.loadedModules.count(); i++) {
+			rcPass.runFiles(ctx.loadedModules[i].astRoots);
+		}
+		rcPass.runFiles(rootAsts);
+		if (stopStage == AstStage::RefCount || stopStage == AstStage::All) {
+			notifyStage(stageCb, stageUserData, "refcount", files, ctx);
+		}
+	}
+
+	result.importedFiles = collectImportedFiles(ctx);
 	result.errors = ctx.errors;
 	return result;
 }
 
-AnalysisResult analyzeWithDiagnostics(wx::Ref<Node> const& node, wx::String const& sourcePath) {
+AnalysisResult analyzeWithDiagnostics(
+	wx::Ref<Node> const& node,
+	wx::String const& sourcePath,
+	AstStage stopStage,
+	AstStageCallback stageCb,
+	void* stageUserData
+) {
 	AnalysisResult result;
 	result.root = node;
 	if (node == nullptr) return result;
@@ -121,12 +218,13 @@ AnalysisResult analyzeWithDiagnostics(wx::Ref<Node> const& node, wx::String cons
 	}
 
 	wx::List<ModuleSourceInput> inputs;
-	inputs.append(ModuleSourceInput{sourcePath, node});
+	inputs.append(ModuleSourceInput{sourcePath, node, {}});
 
-	ModuleAnalysisResult modRes = analyzeModuleWithDiagnostics(inputs, baseDir);
+	ModuleAnalysisResult modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, stageUserData);
 	if (!modRes.files.isEmpty()) {
 		result.root = modRes.files[0].root;
 	}
+	result.importedFiles = modRes.importedFiles;
 	result.errors = modRes.errors;
 	return result;
 }

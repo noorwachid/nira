@@ -61,6 +61,9 @@ enum struct NodeKind {
 	EnumDecl,
 	TypeAliasDecl,
 	ForeignDecl,
+
+	RefAdd,
+	RefRemove,
 };
 
 enum struct Op {
@@ -465,6 +468,8 @@ struct FuncParam {
 struct FuncDecl: Node {
 	wx::String name;
 	wx::List<wx::String> typeParams;
+	wx::List<wx::Ref<Type>> materializedTypeArgs;
+	wx::List<wx::String> modulePath;
 	wx::List<FuncParam> params;
 	wx::Ref<TypeLiteral> returnType;
 	bool canThrow;
@@ -549,6 +554,8 @@ struct PropertyDecl: Node {
 struct StructDecl: Node {
 	wx::String name;
 	wx::List<wx::String> typeParams;
+	wx::List<wx::Ref<Type>> materializedTypeArgs;
+	wx::List<wx::String> modulePath;
 	wx::List<wx::Ref<Node>> members;
 
 	StructDecl(Range range, wx::String const& name, wx::List<wx::String> const& typeParams, wx::List<wx::Ref<Node>> const& members):
@@ -558,6 +565,7 @@ struct StructDecl: Node {
 
 struct UnionDecl: Node {
 	wx::String name;
+	wx::List<wx::String> modulePath;
 	wx::List<wx::Ref<Node>> members;
 
 	UnionDecl(Range range, wx::String const& name, wx::List<wx::Ref<Node>> const& members):
@@ -568,6 +576,8 @@ struct UnionDecl: Node {
 struct ClassDecl: Node {
 	wx::String name;
 	wx::List<wx::String> typeParams;
+	wx::List<wx::Ref<Type>> materializedTypeArgs;
+	wx::List<wx::String> modulePath;
 	bool isOpen;
 	wx::Ref<TypeLiteral> baseType;
 	wx::List<wx::Ref<Node>> members;
@@ -620,6 +630,25 @@ struct ForeignDecl: Node {
 
 	ForeignDecl(Range range, wx::String const& abi, wx::List<wx::Ref<Node>> const& body):
 		Node(NodeKind::ForeignDecl, range), abi{abi}, body{body} {
+	}
+};
+
+struct RefAdd: Node {
+	wx::Ref<Node> expr;
+
+	RefAdd(Range range, wx::Ref<Node> const& expr):
+		Node(NodeKind::RefAdd, range), expr{expr} {
+		if (expr != nullptr) {
+			this->type = expr->type;
+		}
+	}
+};
+
+struct RefRemove: Node {
+	wx::Ref<Node> expr;
+
+	RefRemove(Range range, wx::Ref<Node> const& expr):
+		Node(NodeKind::RefRemove, range), expr{expr} {
 	}
 };
 
