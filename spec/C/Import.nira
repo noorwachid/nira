@@ -72,6 +72,7 @@ foreign C {
 	# function
 	func callMe(message C.String) C.Int
 
+	# pointer
 	var pointer C.Pointer<C.Int>
 
 	# function pointer, last template parameter of CFunc is the return type

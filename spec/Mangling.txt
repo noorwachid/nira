@@ -90,6 +90,8 @@ reference removal prefixed with rr
 
 boxed type prefixed with B
 
-internal function prefixed with x
-auto-generated function prefixed with y
+internal function prefixed with x, like NrxConstString, NrxInlineString, NrxString
+auto-generated function prefixed with y, like NryTypeID_Object
+
+
 
