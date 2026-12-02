@@ -1,0 +1,702 @@
+enum TokenKind {
+	Invalid,
+
+	Byte,
+	ByteEscape,
+	Int,
+	Float,
+	Symbol,
+
+	StringQuote,
+	StringText,
+	StringEscape,
+	StringInterpOpen,
+	StringInterpClose,
+	StringQuoteEmpty,
+
+	Plus,
+	Minus,
+	Asterisk,
+	Slash,
+	Percent,
+
+	PlusPlus,
+	MinusMinus,
+
+	AddSelf,
+	SubstractSelf,
+	MultiplySelf,
+	DivideSelf,
+	ModuloSelf,
+
+	Newline,
+	Dot,
+	DotDotDot,
+	DotDotLess,
+	Comma,
+	Colon,
+	Semicolon,
+	ExclMark,
+	QuestMark,
+
+	Assign,
+
+	Equal,
+	NotEqual,
+	Less,
+	LessEqual,
+	Greater,
+	GreaterEqual,
+
+	Tilde,
+	Pipe,
+	Caret,
+	Ampersand,
+	ShiftLeft,
+	ShiftRight,
+
+	LogicOr,
+	LogicAnd,
+
+	Arrow,
+
+	ParenOpen,
+	ParenClose,
+	SquareOpen,
+	SquareClose,
+	CurlyOpen,
+	CurlyClose,
+	AngleOpen,
+	AngleClose,
+
+	COUNT__,
+}
+
+func tokenKindName(kind TokenKind) String {
+	switch kind {
+		case .Invalid { return "Invalid" }
+		case .Byte { return "Byte" }
+		case .ByteEscape { return "ByteEscape" }
+		case .Int { return "Int" }
+		case .Float { return "Float" }
+		case .Symbol { return "Symbol" }
+		case .StringQuote { return "StringQuote" }
+		case .StringText { return "StringText" }
+		case .StringEscape { return "StringEscape" }
+		case .StringInterpOpen { return "StringInterpOpen" }
+		case .StringInterpClose { return "StringInterpClose" }
+		case .StringQuoteEmpty { return "StringQuoteEmpty" }
+		case .Plus { return "Plus" }
+		case .Minus { return "Minus" }
+		case .Asterisk { return "Asterisk" }
+		case .Slash { return "Slash" }
+		case .Percent { return "Percent" }
+		case .PlusPlus { return "PlusPlus" }
+		case .MinusMinus { return "MinusMinus" }
+		case .AddSelf { return "AddSelf" }
+		case .SubstractSelf { return "SubstractSelf" }
+		case .MultiplySelf { return "MultiplySelf" }
+		case .DivideSelf { return "DivideSelf" }
+		case .ModuloSelf { return "ModuloSelf" }
+		case .Newline { return "Newline" }
+		case .Dot { return "Dot" }
+		case .DotDotDot { return "DotDotDot" }
+		case .DotDotLess { return "DotDotLess" }
+		case .Comma { return "Comma" }
+		case .Colon { return "Colon" }
+		case .Semicolon { return "Semicolon" }
+		case .ExclMark { return "ExclMark" }
+		case .QuestMark { return "QuestMark" }
+		case .Assign { return "Assign" }
+		case .Equal { return "Equal" }
+		case .NotEqual { return "NotEqual" }
+		case .Less { return "Less" }
+		case .LessEqual { return "LessEqual" }
+		case .Greater { return "Greater" }
+		case .GreaterEqual { return "GreaterEqual" }
+		case .Tilde { return "Tilde" }
+		case .Pipe { return "Pipe" }
+		case .Caret { return "Caret" }
+		case .Ampersand { return "Ampersand" }
+		case .ShiftLeft { return "ShiftLeft" }
+		case .ShiftRight { return "ShiftRight" }
+		case .LogicOr { return "LogicOr" }
+		case .LogicAnd { return "LogicAnd" }
+		case .Arrow { return "Arrow" }
+		case .ParenOpen { return "ParenOpen" }
+		case .ParenClose { return "ParenClose" }
+		case .SquareOpen { return "SquareOpen" }
+		case .SquareClose { return "SquareClose" }
+		case .CurlyOpen { return "CurlyOpen" }
+		case .CurlyClose { return "CurlyClose" }
+		case .AngleOpen { return "AngleOpen" }
+		case .AngleClose { return "AngleClose" }
+		case .COUNT__ { return "COUNT__" }
+	}
+	return "Invalid"
+}
+
+struct Token {
+	var kind TokenKind
+	var range Range
+	var content String
+
+	create(kind TokenKind = TokenKind.Invalid, range Range = Range(), content String = "") {
+		self.kind = kind
+		self.range = range
+		self.content = content
+	}
+}
+
+class Lexer {
+	var tokens [Token] = []
+	var index Int = 0
+	var indexMarked Int = 0
+	var line Int = 0
+	var lineMarked Int = 0
+	var column Int = 0
+	var columnMarked Int = 0
+	var source String = ""
+
+	create() {
+	}
+
+	func setSource(s String) {
+		source = s
+		index = 0
+		line = 0
+		column = 0
+		mark()
+	}
+
+	func parseOne() {
+		var b = getByte()
+		switch b {
+			case 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j',
+				'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't',
+				'u', 'v', 'w', 'x', 'y', 'z',
+				'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J',
+				'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T',
+				'U', 'V', 'W', 'X', 'Y', 'Z', '_' {
+				parseSymbol()
+			}
+			case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' {
+				mark()
+				parseInt()
+			}
+			case '\'' {
+				parseByte()
+			}
+			case '"' {
+				parseString()
+			}
+			case '+' {
+				mark()
+				advance()
+				if inBound() {
+					if getByte() == '+' {
+						advanceAndAdd(TokenKind.PlusPlus)
+						return
+					}
+					if getByte() == '=' {
+						advanceAndAdd(TokenKind.AddSelf)
+						return
+					}
+				}
+				add(TokenKind.Plus)
+			}
+			case '-' {
+				mark()
+				advance()
+				if inBound() {
+					if getByte() == '-' {
+						advanceAndAdd(TokenKind.MinusMinus)
+						return
+					}
+					if getByte() == '>' {
+						advanceAndAdd(TokenKind.Arrow)
+						return
+					}
+					if getByte() == '=' {
+						advanceAndAdd(TokenKind.SubstractSelf)
+						return
+					}
+				}
+				add(TokenKind.Minus)
+			}
+			case '*' {
+				mark()
+				advance()
+				if inBound() && getByte() == '=' {
+					advanceAndAdd(TokenKind.MultiplySelf)
+					return
+				}
+				add(TokenKind.Asterisk)
+			}
+			case '/' {
+				mark()
+				advance()
+				if inBound() && getByte() == '=' {
+					advanceAndAdd(TokenKind.DivideSelf)
+					return
+				}
+				add(TokenKind.Slash)
+			}
+			case '%' {
+				mark()
+				advance()
+				if inBound() && getByte() == '=' {
+					advanceAndAdd(TokenKind.ModuloSelf)
+					return
+				}
+				add(TokenKind.Percent)
+			}
+			case '|' {
+				mark()
+				advance()
+				if inBound() && getByte() == '|' {
+					advanceAndAdd(TokenKind.LogicOr)
+					return
+				}
+				add(TokenKind.Pipe)
+			}
+			case '&' {
+				mark()
+				advance()
+				if inBound() && getByte() == '&' {
+					advanceAndAdd(TokenKind.LogicAnd)
+					return
+				}
+				add(TokenKind.Ampersand)
+			}
+			case '^' {
+				mark()
+				advanceAndAdd(TokenKind.Caret)
+			}
+			case '~' {
+				mark()
+				advanceAndAdd(TokenKind.Tilde)
+			}
+			case '<' {
+				mark()
+				advance()
+				if inBound() {
+					if getByte() == '<' {
+						advanceAndAdd(TokenKind.ShiftLeft)
+						return
+					}
+					if getByte() == '=' {
+						advanceAndAdd(TokenKind.LessEqual)
+						return
+					}
+				}
+				add(TokenKind.Less)
+			}
+			case '>' {
+				mark()
+				advance()
+				if inBound() {
+					if getByte() == '>' {
+						advanceAndAdd(TokenKind.ShiftRight)
+						return
+					}
+					if getByte() == '=' {
+						advanceAndAdd(TokenKind.GreaterEqual)
+						return
+					}
+				}
+				add(TokenKind.Greater)
+			}
+			case '=' {
+				mark()
+				advance()
+				if inBound() && getByte() == '=' {
+					advanceAndAdd(TokenKind.Equal)
+					return
+				}
+				add(TokenKind.Assign)
+			}
+			case '!' {
+				mark()
+				advance()
+				if inBound() && getByte() == '=' {
+					advanceAndAdd(TokenKind.NotEqual)
+					return
+				}
+				add(TokenKind.ExclMark)
+			}
+			case '?' {
+				mark()
+				advanceAndAdd(TokenKind.QuestMark)
+			}
+			case '.' {
+				mark()
+				advance()
+				if inBound() && getByte() == '.' {
+					advance()
+					if inBound() {
+						if getByte() == '.' {
+							advanceAndAdd(TokenKind.DotDotDot)
+							return
+						}
+						if getByte() == '<' {
+							advanceAndAdd(TokenKind.DotDotLess)
+							return
+						}
+					}
+				}
+				add(TokenKind.Dot)
+			}
+			case ',' {
+				mark()
+				advanceAndAdd(TokenKind.Comma)
+			}
+			case ':' {
+				mark()
+				advanceAndAdd(TokenKind.Colon)
+			}
+			case ';' {
+				mark()
+				advanceAndAdd(TokenKind.Semicolon)
+			}
+			case '(' {
+				mark()
+				advanceAndAdd(TokenKind.ParenOpen)
+			}
+			case ')' {
+				mark()
+				advanceAndAdd(TokenKind.ParenClose)
+			}
+			case '[' {
+				mark()
+				advanceAndAdd(TokenKind.SquareOpen)
+			}
+			case ']' {
+				mark()
+				advanceAndAdd(TokenKind.SquareClose)
+			}
+			case '{' {
+				mark()
+				advanceAndAdd(TokenKind.CurlyOpen)
+			}
+			case '}' {
+				mark()
+				advanceAndAdd(TokenKind.CurlyClose)
+			}
+			case '#' {
+				advance()
+				while inBound() && getByte() != '\n' {
+					advance()
+				}
+			}
+			case '\r', '\n' {
+				mark()
+				while inBound() && (getByte() == '\n' || getByte() == '\r') {
+					advance()
+				}
+			}
+			case {
+				advance()
+			}
+		}
+	}
+
+	func parseSymbol() {
+		mark()
+		while inBound() && isSymbol(getByte()) {
+			advance()
+		}
+		add(TokenKind.Symbol)
+		if inBound() && getByte() == '<' {
+			parseGeneric()
+		}
+	}
+
+	func parseGeneric() {
+		mark()
+		var openIdx = tokens.count
+		advanceAndAdd(TokenKind.AngleOpen)
+		while inBound() {
+			mark()
+			var b = getByte()
+			if b == '>' {
+				advanceAndAdd(TokenKind.AngleClose)
+				return
+			}
+			if b == '{' || b == '}' || b == ';' {
+				tokens[openIdx].kind = TokenKind.Less
+				return
+			}
+			parseOne()
+		}
+		tokens[openIdx].kind = TokenKind.Less
+	}
+
+	func parseInt() {
+		if getByte() == '0' && isNextInBound(1) {
+			var prefix = getNextByte(1)
+			if prefix == 'b' || prefix == 'B' {
+				advance()
+				advance()
+				while inBound() && (getByte() == '0' || getByte() == '1' || getByte() == '\'') {
+					advance()
+				}
+				add(TokenKind.Int)
+				return
+			}
+			if prefix == 'o' || prefix == 'O' {
+				advance()
+				advance()
+				while inBound() && ((getByte() >= '0' && getByte() <= '7') || getByte() == '\'') {
+					advance()
+				}
+				add(TokenKind.Int)
+				return
+			}
+			if prefix == 'x' || prefix == 'X' {
+				advance()
+				advance()
+				while inBound() && (isHexDigit(getByte()) || getByte() == '\'') {
+					advance()
+				}
+				add(TokenKind.Int)
+				return
+			}
+		}
+		while inBound() && (isDigit(getByte()) || getByte() == '\'') {
+			advance()
+		}
+		if inBound() && getByte() == '.' && isNextInBound(1) && isDigit(getNextByte(1)) {
+			advance()
+			while inBound() && (isDigit(getByte()) || getByte() == '\'') {
+				advance()
+			}
+			add(TokenKind.Float)
+			return
+		}
+		add(TokenKind.Int)
+	}
+
+	func parseByte() {
+		mark()
+		advance()
+		if !inBound() {
+			add(TokenKind.Invalid)
+			return
+		}
+		var b = getByte()
+		if b > 31 && b < 127 && b != '\\' && b != '\'' {
+			advance()
+			if inBound() && getByte() == '\'' {
+				advanceAndAdd(TokenKind.Byte)
+				return
+			}
+			add(TokenKind.Invalid)
+		} else if b == '\\' {
+			advance()
+			if inBound() {
+				var esc = getByte()
+				if esc == '\'' || esc == '\\' || esc == 'n' || esc == 'r' || esc == 't' || esc == '0' {
+					advance()
+					if inBound() && getByte() == '\'' {
+						advanceAndAdd(TokenKind.ByteEscape)
+						return
+					}
+					add(TokenKind.Invalid)
+					return
+				}
+				if esc == 'x' {
+					advance()
+					if inBound() && isHexDigit(getByte()) { advance() }
+					if inBound() && isHexDigit(getByte()) { advance() }
+					if inBound() && getByte() == '\'' {
+						advanceAndAdd(TokenKind.ByteEscape)
+						return
+					}
+					add(TokenKind.Invalid)
+					return
+				}
+			}
+			add(TokenKind.Invalid)
+		} else {
+			add(TokenKind.Invalid)
+		}
+	}
+
+	func parseString() {
+		mark()
+		var numberOfQuote = 0
+		while inBound() && getByte() == '"' {
+			advanceRaw()
+			numberOfQuote += 1
+		}
+		if numberOfQuote == 2 {
+			add(TokenKind.StringQuoteEmpty)
+			return
+		}
+		add(TokenKind.StringQuote)
+
+		while inBound() {
+			mark()
+			var numberOfClosingQuote = 0
+			if getByte() == '"' {
+				while inBound() && getByte() == '"' {
+					numberOfClosingQuote += 1
+					advanceRaw()
+					if numberOfQuote == numberOfClosingQuote {
+						break
+					}
+				}
+				if numberOfQuote == numberOfClosingQuote {
+					add(TokenKind.StringQuote)
+					break
+				} else {
+					add(TokenKind.StringText)
+					continue
+				}
+			}
+			if getByte() == '\\' {
+				advanceRaw()
+				if inBound() {
+					if getByte() == '{' {
+						advanceAndAddRaw(TokenKind.StringInterpOpen)
+						var braceDepth = 1
+						while inBound() {
+							mark()
+							if getByte() == '}' {
+								braceDepth -= 1
+								if braceDepth == 0 {
+									advanceAndAdd(TokenKind.StringInterpClose)
+									break
+								}
+								advanceAndAdd(TokenKind.CurlyClose)
+								continue
+							}
+							if getByte() == '{' {
+								braceDepth += 1
+								advanceAndAdd(TokenKind.CurlyOpen)
+								continue
+							}
+							parseOne()
+						}
+						continue
+					}
+					if getByte() == 'x' {
+						advanceRaw()
+						if inBound() && isHexDigit(getByte()) { advanceRaw() }
+						if inBound() && isHexDigit(getByte()) { advanceRaw() }
+						add(TokenKind.StringEscape)
+						continue
+					}
+					advanceAndAddRaw(TokenKind.StringEscape)
+					continue
+				}
+				add(TokenKind.Invalid)
+				break
+			}
+			if getByte() == '\n' {
+				if numberOfQuote >= 3 {
+					advanceRaw()
+					add(TokenKind.StringText)
+					continue
+				}
+				add(TokenKind.Invalid)
+				break
+			}
+			if getByte() == '\r' {
+				advanceRaw()
+				continue
+			}
+			while inBound() && !(getByte() == '"' || getByte() == '\\' || getByte() == '\n' || getByte() == '\r') {
+				advanceRaw()
+			}
+			add(TokenKind.StringText)
+		}
+	}
+
+	func getByte() Byte {
+		return source[index]
+	}
+
+	func getNextByte(count Int) Byte {
+		return source[index + count]
+	}
+
+	func inBound() Bool {
+		return index < source.count
+	}
+
+	func isNextInBound(count Int) Bool {
+		return index + count < source.count
+	}
+
+	func advance() {
+		if getByte() == '\n' {
+			column += 1
+			if tokens.count == 0 || tokens.last.kind != TokenKind.Newline {
+				add(TokenKind.Newline)
+			}
+			line += 1
+			column = 0
+		} else {
+			column += 1
+		}
+		index += 1
+	}
+
+	func advanceRaw() {
+		if getByte() == '\n' {
+			line += 1
+			column = 0
+		} else {
+			column += 1
+		}
+		index += 1
+	}
+
+	func advanceAndAddRaw(kind TokenKind) {
+		advanceRaw()
+		add(kind)
+	}
+
+	func mark() {
+		indexMarked = index
+		lineMarked = line
+		columnMarked = column
+	}
+
+	func isSymbol(c Byte) Bool {
+		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c == '_')
+	}
+
+	func isDigit(c Byte) Bool {
+		return c >= '0' && c <= '9'
+	}
+
+	func isHexDigit(c Byte) Bool {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+	}
+
+	func advanceAndAdd(kind TokenKind) {
+		advance()
+		add(kind)
+	}
+
+	func add(kind TokenKind) {
+		var token = Token(
+			kind,
+			Range(Pos(lineMarked, columnMarked), Pos(line, column - 1)),
+			source.slice(indexMarked, index)
+		)
+		tokens.append(token)
+	}
+}
+
+func lex(content [Byte]) [Token] {
+	var l = Lexer()
+	l.setSource(OS.bytesToString(content))
+	while l.inBound() {
+		l.parseOne()
+	}
+	return l.tokens
+}

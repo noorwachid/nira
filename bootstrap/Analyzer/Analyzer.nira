@@ -1,0 +1,212 @@
+import Platform
+import Parser
+
+func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String) {
+	if baseDir.count == 0 || root == null || !(root is Source) { return }
+
+	var src = root as Source
+	for stmt in src.body {
+		if !(stmt is Import) { continue }
+		var imp = stmt as Import
+		var modKey = ctx.joinModulePath(imp.path)
+		if ctx.moduleScopes.has(modKey) { continue }
+
+		var modDir = baseDir
+		for p in imp.path {
+			if !modDir.endsWith("/") && !modDir.endsWith("\\") {
+				modDir.append("/")
+			}
+			modDir.append(p)
+		}
+		if !isDirectory(modDir) { continue }
+
+		var niraFiles = listNiraFilesInDir(modDir)
+		var modScope = ctx.getOrCreateModuleScope(imp.path)
+		var entry = ModuleEntry(modKey, imp.path, modScope)
+
+		for f in niraFiles {
+			var content = readFile(f)
+			if content.count == 0 { continue }
+			var modAst = parse(content, false)
+			if modAst != null {
+				entry.astRoots.append(modAst)
+				entry.filePaths.append(f)
+			}
+		}
+
+		for a in entry.astRoots {
+			loadImportedModulesFromAst(ctx, a, baseDir)
+		}
+
+		ctx.loadedModules.append(entry)
+	}
+}
+
+func collectImportedFiles(ctx AnalyzerContext) [ModuleSourceInput] {
+	var imported [ModuleSourceInput] = []
+	for m in ctx.loadedModules {
+		var f = 0
+		while f < m.astRoots.count {
+			var fp = if f < m.filePaths.count: m.filePaths[f] else: ""
+			imported.append(ModuleSourceInput(fp, m.astRoots[f], m.path))
+			f += 1
+		}
+	}
+	return imported
+}
+
+func analyzeModuleWithDiagnostics(
+	files [ModuleSourceInput],
+	baseDir String = "",
+	stopStage AstStage = AstStage.RefCount,
+	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
+) ModuleAnalysisResult {
+	var result = ModuleAnalysisResult()
+	result.files = files
+
+	var rootAsts [Node] = []
+	var rootPaths [String] = []
+	for f in files {
+		if f.root != null {
+			rootAsts.append(f.root)
+			rootPaths.append(f.filePath)
+		}
+	}
+	if rootAsts.count == 0 { return result }
+
+	var ctx = AnalyzerContext()
+
+	# Discover and parse all imported modules recursively
+	for r in rootAsts {
+		loadImportedModulesFromAst(ctx, r, baseDir)
+	}
+	if stopStage == AstStage.Parse || stopStage == AstStage.All {
+		if stageCb != null {
+			stageCb("parse", files, collectImportedFiles(ctx))
+		}
+		if stopStage == AstStage.Parse {
+			result.importedFiles = collectImportedFiles(ctx)
+			return result
+		}
+	}
+
+	# Pass 1: Predeclare symbols across all modules, then resolve & desugar per file
+	var resolvePass = PassResolve(ctx)
+	for m in ctx.loadedModules {
+		resolvePass.predeclareModuleFiles(m.scope, m.path, m.astRoots, m.filePaths)
+	}
+	var emptyMod [String] = []
+	resolvePass.predeclareModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths)
+
+	for m in ctx.loadedModules {
+		resolvePass.resolveModuleFiles(m.scope, m.astRoots, m.filePaths)
+	}
+	resolvePass.resolveModuleFiles(ctx.rootScope, rootAsts, rootPaths)
+	if stopStage == AstStage.Resolve || stopStage == AstStage.All {
+		if stageCb != null {
+			stageCb("resolve", files, collectImportedFiles(ctx))
+		}
+		if stopStage == AstStage.Resolve {
+			result.importedFiles = collectImportedFiles(ctx)
+			result.errors = ctx.errors
+			return result
+		}
+	}
+
+	# Pass 2: Populate signatures across all modules, then typecheck dependencies first, then root module
+	var typePass = PassTypeCheck(ctx)
+	for m in ctx.loadedModules {
+		typePass.populateModuleSignatures(m.scope, m.astRoots)
+	}
+	typePass.populateModuleSignatures(ctx.rootScope, rootAsts)
+
+	for m in ctx.loadedModules {
+		typePass.checkModuleFiles(m.scope, m.astRoots, m.filePaths)
+	}
+	typePass.checkModuleFiles(ctx.rootScope, rootAsts, rootPaths)
+
+	var matDecls = typePass.getMaterializedTopDecls()
+	if matDecls.count > 0 && rootAsts.count > 0 && rootAsts[0] is Source {
+		var mainSrc = rootAsts[0] as Source
+		for md in matDecls {
+			mainSrc.body.append(md)
+		}
+	}
+	if stopStage == AstStage.TypeCheck || stopStage == AstStage.All {
+		if stageCb != null {
+			stageCb("typecheck", files, collectImportedFiles(ctx))
+		}
+		if stopStage == AstStage.TypeCheck {
+			result.importedFiles = collectImportedFiles(ctx)
+			result.errors = ctx.errors
+			return result
+		}
+	}
+
+	# Pass 3 & 4: Lower closures and insert RefAdd / RefRemove
+	if ctx.errors.count == 0 {
+		var closurePass = PassLowerClosure(ctx)
+		for m in ctx.loadedModules {
+			closurePass.runFiles(m.astRoots)
+		}
+		closurePass.runFiles(rootAsts)
+		if stopStage == AstStage.Closure || stopStage == AstStage.All {
+			if stageCb != null {
+				stageCb("closure", files, collectImportedFiles(ctx))
+			}
+			if stopStage == AstStage.Closure {
+				result.importedFiles = collectImportedFiles(ctx)
+				result.errors = ctx.errors
+				return result
+			}
+		}
+
+		var rcPass = PassRefCount(ctx)
+		for m in ctx.loadedModules {
+			rcPass.runFiles(m.astRoots)
+		}
+		rcPass.runFiles(rootAsts)
+		if stopStage == AstStage.RefCount || stopStage == AstStage.All {
+			if stageCb != null {
+				stageCb("refcount", files, collectImportedFiles(ctx))
+			}
+		}
+	}
+
+	result.importedFiles = collectImportedFiles(ctx)
+	result.errors = ctx.errors
+	return result
+}
+
+func analyzeWithDiagnostics(
+	node Node?,
+	sourcePath String = "",
+	stopStage AstStage = AstStage.RefCount,
+	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
+) AnalysisResult {
+	var result = AnalysisResult()
+	result.root = node
+	if node == null { return result }
+
+	var baseDir = ""
+	if sourcePath.count > 0 {
+		baseDir = if isDirectory(sourcePath): stripTrailingSlashes(sourcePath) else: getParentDirectory(sourcePath)
+	}
+
+	var inputs [ModuleSourceInput] = [ModuleSourceInput(sourcePath, node, [])]
+	var modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb)
+	if modRes.files.count > 0 {
+		result.root = modRes.files[0].root
+	}
+	result.importedFiles = modRes.importedFiles
+	result.errors = modRes.errors
+	return result
+}
+
+func analyze(node Node?) Node? {
+	var result = analyzeWithDiagnostics(node)
+	for e in result.errors {
+		print("[SemanticError] \{e.range.start.line + 1},\{e.range.start.column + 1}-\{e.range.end.line + 1},\{e.range.end.column + 1}: \{e.message}")
+	}
+	return result.root
+}

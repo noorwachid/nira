@@ -101,6 +101,7 @@ struct CGen {
 	wx::Ref<Type> curFuncRetType;
 	bool curCanThrow = false;
 	bool inTopLevelMain = false;
+	bool usedOSModule = false;
 	wx::List<LoopLabels> loopStack;
 	wx::HashTable<wx::String, wx::String> enumMemberToFull;
 	wx::HashTable<wx::String, bool> topLevelFuncNames;
@@ -749,6 +750,7 @@ struct CGen {
 			}
 		}
 		knownModules.set("C", true);
+		knownModules.set("OS", true);
 		for (int s = 0; s < allSources.count(); s++) {
 			wx::Ref<Node> root = allSources[s].root;
 			if (root == nullptr || root->kind != NodeKind::Source) continue;
@@ -987,6 +989,8 @@ struct CGen {
 			"#include <math.h>\n"
 			"#include <float.h>\n"
 			"#include <inttypes.h>\n\n"
+			"static int Nr_cli_argc = 0;\n"
+			"static char** Nr_cli_argv = NULL;\n\n"
 			"typedef int64_t Nr_Int;\n"
 			"typedef int8_t Nr_Int8;\n"
 			"typedef int16_t Nr_Int16;\n"
@@ -1222,6 +1226,80 @@ struct CGen {
 			"    if (end > len) end = len;\n"
 			"    if (end < start) end = start;\n"
 			"    return Nr_String_new_len(Nr_String_data_ptr(&s) + start, end - start);\n"
+			"}\n\n"
+			"static inline void Nr_String_append_byte(Nr_String* s, Nr_Byte b) {\n"
+			"    char ch = (char)b;\n"
+			"    Nr_Int old_len = Nr_String_count(*s);\n"
+			"    Nr_Int new_len = old_len + 1;\n"
+			"    if (new_len <= 15) {\n"
+			"        if ((s->meta >> 6) == 0) {\n"
+			"            s->inline_data[old_len] = ch;\n"
+			"            s->meta = (uint8_t)new_len;\n"
+			"            if (new_len < 15) s->inline_data[new_len] = '\\0';\n"
+			"        } else {\n"
+			"            Nr_String res = {0};\n"
+			"            res.meta = (uint8_t)new_len;\n"
+			"            if (old_len > 0) memcpy(res.inline_data, Nr_String_data_ptr(s), (size_t)old_len);\n"
+			"            res.inline_data[old_len] = ch;\n"
+			"            Nr_String_release(*s);\n"
+			"            *s = res;\n"
+			"        }\n"
+			"        return;\n"
+			"    }\n"
+			"    if ((s->meta >> 6) == 2 && s->heap && s->heap->ref_count == 1) {\n"
+			"        if ((uint64_t)(new_len + 1) <= s->heap->capacity) {\n"
+			"            s->heap->items[old_len] = ch;\n"
+			"            s->heap->count = (uint64_t)new_len;\n"
+			"            s->heap->items[new_len] = '\\0';\n"
+			"            return;\n"
+			"        }\n"
+			"        uint64_t cap = s->heap->capacity * 2;\n"
+			"        if (cap < (uint64_t)new_len + 1) cap = (uint64_t)new_len + 1;\n"
+			"        Nr_HeapString* nh = (Nr_HeapString*)realloc(s->heap, sizeof(Nr_HeapString) + (size_t)cap);\n"
+			"        nh->capacity = cap;\n"
+			"        nh->items = (char*)(nh + 1);\n"
+			"        nh->items[old_len] = ch;\n"
+			"        nh->count = (uint64_t)new_len;\n"
+			"        nh->items[new_len] = '\\0';\n"
+			"        s->heap = nh;\n"
+			"        return;\n"
+			"    }\n"
+			"    uint64_t cap = (uint64_t)new_len + 1;\n"
+			"    if (cap < 32) cap = 32;\n"
+			"    Nr_HeapString* nh = (Nr_HeapString*)malloc(sizeof(Nr_HeapString) + (size_t)cap);\n"
+			"    nh->ref_count = 1; nh->count = (uint64_t)new_len; nh->capacity = cap; nh->items = (char*)(nh + 1);\n"
+			"    if (old_len > 0) memcpy(nh->items, Nr_String_data_ptr(s), (size_t)old_len);\n"
+			"    nh->items[old_len] = ch;\n"
+			"    nh->items[new_len] = '\\0';\n"
+			"    Nr_String_release(*s);\n"
+			"    s->header = 0x80ULL;\n"
+			"    s->heap = nh;\n"
+			"}\n\n"
+			"static inline Nr_Bool Nr_String_startsWith(Nr_String s, Nr_String prefix) {\n"
+			"    Nr_Int ls = Nr_String_count(s);\n"
+			"    Nr_Int lp = Nr_String_count(prefix);\n"
+			"    if (lp == 0) return 1;\n"
+			"    if (ls < lp) return 0;\n"
+			"    return memcmp(Nr_String_data_ptr(&s), Nr_String_data_ptr(&prefix), (size_t)lp) == 0 ? 1 : 0;\n"
+			"}\n\n"
+			"static inline Nr_Bool Nr_String_endsWith(Nr_String s, Nr_String suffix) {\n"
+			"    Nr_Int ls = Nr_String_count(s);\n"
+			"    Nr_Int lsf = Nr_String_count(suffix);\n"
+			"    if (lsf == 0) return 1;\n"
+			"    if (ls < lsf) return 0;\n"
+			"    return memcmp(Nr_String_data_ptr(&s) + (ls - lsf), Nr_String_data_ptr(&suffix), (size_t)lsf) == 0 ? 1 : 0;\n"
+			"}\n\n"
+			"static inline Nr_Int Nr_String_compare(Nr_String a, Nr_String b) {\n"
+			"    Nr_Int la = Nr_String_count(a);\n"
+			"    Nr_Int lb = Nr_String_count(b);\n"
+			"    Nr_Int minLen = la < lb ? la : lb;\n"
+			"    if (minLen > 0) {\n"
+			"        int c = memcmp(Nr_String_data_ptr(&a), Nr_String_data_ptr(&b), (size_t)minLen);\n"
+			"        if (c != 0) return c < 0 ? -1 : 1;\n"
+			"    }\n"
+			"    if (la < lb) return -1;\n"
+			"    if (la > lb) return 1;\n"
+			"    return 0;\n"
 			"}\n\n"
 			"static inline Nr_Bool Nr_String_eq(Nr_String a, Nr_String b) {\n"
 			"    Nr_Int la = Nr_String_count(a);\n"
@@ -2164,6 +2242,10 @@ struct CGen {
 			typeProtos.append("static "); typeProtos.append(valC); typeProtos.append("* "); typeProtos.append(m); typeProtos.append("_mut("); typeProtos.append(m); typeProtos.append("* h, "); typeProtos.append(keyC); typeProtos.append(" k);\n");
 			typeProtos.append("static void "); typeProtos.append(m); typeProtos.append("_set_impl("); typeProtos.append(m); typeProtos.append("* h, "); typeProtos.append(keyC); typeProtos.append(" k, "); typeProtos.append(valC); typeProtos.append(" v, bool retainK);\n");
 			typeProtos.append("static void "); typeProtos.append(m); typeProtos.append("_remove("); typeProtos.append(m); typeProtos.append("* h, "); typeProtos.append(keyC); typeProtos.append(" k);\n");
+			wx::String keysArrM = wx::String("NrA") + encodeTypeInner(keyT);
+			if (arrayElemTypes.has(keysArrM)) {
+				typeProtos.append("static "); typeProtos.append(keysArrM); typeProtos.append(" "); typeProtos.append(m); typeProtos.append("_keys("); typeProtos.append(m); typeProtos.append(" h);\n");
+			}
 
 			// _alloc (single allocation for HeapHashTable + keys + vals + used)
 			typeHelpers.append("static "); typeHelpers.append(heapM); typeHelpers.append("* "); typeHelpers.append(heapM); typeHelpers.append("_alloc(uint64_t cap) {\n");
@@ -2279,6 +2361,202 @@ struct CGen {
 			if (keyManaged) { typeHelpers.append("    "); typeHelpers.append(emitReleaseStmt(keyT, "h->heap->keys[pos]")); typeHelpers.append("\n"); }
 			if (valManaged) { typeHelpers.append("    "); typeHelpers.append(emitReleaseStmt(valT, "h->heap->vals[pos]")); typeHelpers.append("\n"); }
 			typeHelpers.append("    h->heap->used[pos] = 2;\n    h->heap->count--;\n}\n\n");
+			if (arrayElemTypes.has(keysArrM)) {
+				wx::String keysHeapM = wx::String("Nr_Heap") + innerDeclName(keysArrM);
+				typeHelpers.append("static "); typeHelpers.append(keysArrM); typeHelpers.append(" "); typeHelpers.append(m); typeHelpers.append("_keys("); typeHelpers.append(m); typeHelpers.append(" h) {\n");
+				typeHelpers.append("    "); typeHelpers.append(keysArrM); typeHelpers.append(" res = { NULL };\n");
+				typeHelpers.append("    if (!h.heap || h.heap->count == 0) return res;\n");
+				typeHelpers.append("    res.heap = "); typeHelpers.append(keysHeapM); typeHelpers.append("_alloc(h.heap->count);\n");
+				typeHelpers.append("    for (uint64_t i = 0; i < h.heap->capacity; i++) {\n");
+				typeHelpers.append("        if (h.heap->used[i] == 1) {\n");
+				typeHelpers.append("            res.heap->items[res.heap->count++] = "); typeHelpers.append(emitRetainExpr(keyT, "h.heap->keys[i]")); typeHelpers.append(";\n");
+				typeHelpers.append("        }\n");
+				typeHelpers.append("    }\n");
+				typeHelpers.append("    return res;\n}\n\n");
+			}
+		}
+
+		if (usedOSModule) {
+			typeProtos.append(
+				"#include <unistd.h>\n"
+				"#include <fcntl.h>\n"
+				"#include <dirent.h>\n"
+				"#include <sys/stat.h>\n"
+				"#include <sys/wait.h>\n\n"
+				"static NrA6String NrM1x2OS4args(void);\n"
+				"static NrA4Byte NrM1x2OS8readFile(Nr_String path);\n"
+				"static Nr_Bool NrM1x2OS9writeFile(Nr_String path, Nr_String content);\n"
+				"static Nr_Bool NrM1x2OS11isDirectory(Nr_String path);\n"
+				"static NrA6String NrM1x2OS7listDir(Nr_String dirPath);\n"
+				"static Nr_String NrM1x2OS6getEnv(Nr_String name);\n"
+				"static Nr_Bool NrM1x2OS12isExecutable(Nr_String path);\n"
+				"static Nr_Bool NrM1x2OS8compileC(Nr_String compiler, Nr_String cCode, Nr_String outPath, NrA6String linkLibs);\n"
+				"static void NrM1x2OS8eprintln(Nr_String msg);\n"
+				"static void NrM1x2OS11writeStdout(Nr_String msg);\n"
+				"static void NrM1x2OS4exit(Nr_Int code);\n"
+				"static Nr_String NrM1x2OS13bytesToString(NrA4Byte bytes);\n"
+				"static Nr_String NrM1x2OS12byteToString(Nr_Byte b);\n"
+				"static Nr_Int NrM1x2OS8parseInt(Nr_String s);\n"
+				"static Nr_Float NrM1x2OS10parseFloat(Nr_String s);\n"
+			);
+			typeHelpers.append(
+				"static char* Nr_OS_dup_cstr(Nr_String s) {\n"
+				"    Nr_Int n = Nr_String_count(s);\n"
+				"    char* buf = (char*)malloc((size_t)n + 1);\n"
+				"    if (n > 0) memcpy(buf, Nr_String_data_ptr(&s), (size_t)n);\n"
+				"    buf[n] = '\\0';\n"
+				"    return buf;\n"
+				"}\n"
+				"static NrA6String NrM1x2OS4args(void) {\n"
+				"    NrA6String res = { NULL };\n"
+				"    if (Nr_cli_argc <= 0 || !Nr_cli_argv) return res;\n"
+				"    res.heap = Nr_HeapA6String_alloc((uint64_t)Nr_cli_argc);\n"
+				"    for (int i = 0; i < Nr_cli_argc; i++) {\n"
+				"        res.heap->items[res.heap->count++] = Nr_String_new(Nr_cli_argv[i]);\n"
+				"    }\n"
+				"    return res;\n"
+				"}\n"
+				"static NrA4Byte NrM1x2OS8readFile(Nr_String path) {\n"
+				"    NrA4Byte res = { NULL };\n"
+				"    char* p = Nr_OS_dup_cstr(path);\n"
+				"    FILE* f = fopen(p, \"rb\");\n"
+				"    free(p);\n"
+				"    if (!f) return res;\n"
+				"    fseek(f, 0, SEEK_END);\n"
+				"    long sz = ftell(f);\n"
+				"    fseek(f, 0, SEEK_SET);\n"
+				"    if (sz > 0) {\n"
+				"        res.heap = Nr_HeapA4Byte_alloc((uint64_t)sz);\n"
+				"        size_t rd = fread(res.heap->items, 1, (size_t)sz, f);\n"
+				"        res.heap->count = (uint64_t)rd;\n"
+				"    }\n"
+				"    fclose(f);\n"
+				"    return res;\n"
+				"}\n"
+				"static Nr_Bool NrM1x2OS9writeFile(Nr_String path, Nr_String content) {\n"
+				"    char* p = Nr_OS_dup_cstr(path);\n"
+				"    FILE* f = fopen(p, \"wb\");\n"
+				"    free(p);\n"
+				"    if (!f) return 0;\n"
+				"    Nr_Int n = Nr_String_count(content);\n"
+				"    if (n > 0) fwrite(Nr_String_data_ptr(&content), 1, (size_t)n, f);\n"
+				"    fclose(f);\n"
+				"    return 1;\n"
+				"}\n"
+				"static Nr_Bool NrM1x2OS11isDirectory(Nr_String path) {\n"
+				"    if (Nr_String_count(path) == 0) return 0;\n"
+				"    char* p = Nr_OS_dup_cstr(path);\n"
+				"    struct stat st;\n"
+				"    bool ok = (stat(p, &st) == 0 && S_ISDIR(st.st_mode));\n"
+				"    free(p);\n"
+				"    return ok ? 1 : 0;\n"
+				"}\n"
+				"static NrA6String NrM1x2OS7listDir(Nr_String dirPath) {\n"
+				"    NrA6String res = { NULL };\n"
+				"    char* p = Nr_OS_dup_cstr(dirPath);\n"
+				"    DIR* d = opendir(p);\n"
+				"    free(p);\n"
+				"    if (!d) return res;\n"
+				"    struct dirent* ent;\n"
+				"    while ((ent = readdir(d)) != NULL) {\n"
+				"        if (strcmp(ent->d_name, \".\") == 0 || strcmp(ent->d_name, \"..\") == 0) continue;\n"
+				"        NrA6String_append(&res, Nr_String_new(ent->d_name));\n"
+				"    }\n"
+				"    closedir(d);\n"
+				"    return res;\n"
+				"}\n"
+				"static Nr_String NrM1x2OS6getEnv(Nr_String name) {\n"
+				"    char* p = Nr_OS_dup_cstr(name);\n"
+				"    const char* v = getenv(p);\n"
+				"    free(p);\n"
+				"    return v ? Nr_String_new(v) : Nr_String_const(\"\", 0);\n"
+				"}\n"
+				"static Nr_Bool NrM1x2OS12isExecutable(Nr_String path) {\n"
+				"    if (Nr_String_count(path) == 0) return 0;\n"
+				"    char* p = Nr_OS_dup_cstr(path);\n"
+				"    struct stat st;\n"
+				"    bool ok = (stat(p, &st) == 0 && S_ISREG(st.st_mode) && access(p, X_OK) == 0);\n"
+				"    free(p);\n"
+				"    return ok ? 1 : 0;\n"
+				"}\n"
+				"static Nr_Bool NrM1x2OS8compileC(Nr_String compiler, Nr_String cCode, Nr_String outPath, NrA6String linkLibs) {\n"
+				"    static int seq = 0;\n"
+				"    char tmpPath[128];\n"
+				"    int fd = -1;\n"
+				"    for (int attempt = 0; attempt < 64; attempt++) {\n"
+				"        snprintf(tmpPath, sizeof(tmpPath), \"/tmp/nira_boot_%ld_%d.c\", (long)getpid(), seq++);\n"
+				"        fd = open(tmpPath, O_CREAT | O_EXCL | O_RDWR, 0600);\n"
+				"        if (fd >= 0) break;\n"
+				"    }\n"
+				"    if (fd < 0) return 0;\n"
+				"    Nr_Int n = Nr_String_count(cCode);\n"
+				"    const char* ptr = Nr_String_data_ptr(&cCode);\n"
+				"    Nr_Int written = 0;\n"
+				"    while (written < n) {\n"
+				"        ssize_t w = write(fd, ptr + written, (size_t)(n - written));\n"
+				"        if (w <= 0) { close(fd); unlink(tmpPath); return 0; }\n"
+				"        written += (Nr_Int)w;\n"
+				"    }\n"
+				"    close(fd);\n"
+				"    char* ccStr = Nr_OS_dup_cstr(compiler);\n"
+				"    char* outStr = Nr_OS_dup_cstr(outPath);\n"
+				"    Nr_Int libCount = linkLibs.heap ? (Nr_Int)linkLibs.heap->count : 0;\n"
+				"    char** argv = (char**)calloc((size_t)(6 + libCount), sizeof(char*));\n"
+				"    argv[0] = ccStr; argv[1] = tmpPath; argv[2] = (char*)\"-o\"; argv[3] = outStr; argv[4] = (char*)\"-lm\";\n"
+				"    for (Nr_Int i = 0; i < libCount; i++) {\n"
+				"        char* lName = Nr_OS_dup_cstr(linkLibs.heap->items[i]);\n"
+				"        char* flag = (char*)malloc(strlen(lName) + 3);\n"
+				"        sprintf(flag, \"-l%s\", lName);\n"
+				"        free(lName);\n"
+				"        argv[5 + i] = flag;\n"
+				"    }\n"
+				"    pid_t pid = fork();\n"
+				"    if (pid == 0) {\n"
+				"        execv(ccStr, argv);\n"
+				"        _exit(127);\n"
+				"    }\n"
+				"    int status = 0;\n"
+				"    bool ok = (pid > 0 && waitpid(pid, &status, 0) >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);\n"
+				"    unlink(tmpPath);\n"
+				"    free(ccStr); free(outStr);\n"
+				"    for (Nr_Int i = 0; i < libCount; i++) free(argv[5 + i]);\n"
+				"    free(argv);\n"
+				"    return ok ? 1 : 0;\n"
+				"}\n"
+				"static void NrM1x2OS8eprintln(Nr_String msg) {\n"
+				"    Nr_Int len = Nr_String_count(msg);\n"
+				"    const char* p = Nr_String_data_ptr(&msg);\n"
+				"    fprintf(stderr, \"%.*s\\n\", (int)len, p ? p : \"\");\n"
+				"}\n"
+				"static void NrM1x2OS11writeStdout(Nr_String msg) {\n"
+				"    Nr_Int len = Nr_String_count(msg);\n"
+				"    const char* p = Nr_String_data_ptr(&msg);\n"
+				"    if (len > 0 && p) fwrite(p, 1, (size_t)len, stdout);\n"
+				"}\n"
+				"static void NrM1x2OS4exit(Nr_Int code) {\n"
+				"    exit((int)code);\n"
+				"}\n"
+				"static Nr_String NrM1x2OS13bytesToString(NrA4Byte bytes) {\n"
+				"    if (!bytes.heap || bytes.heap->count == 0) return Nr_String_const(\"\", 0);\n"
+				"    return Nr_String_new_len((const char*)bytes.heap->items, (Nr_Int)bytes.heap->count);\n"
+				"}\n"
+				"static Nr_String NrM1x2OS12byteToString(Nr_Byte b) {\n"
+				"    char ch = (char)b;\n"
+				"    return Nr_String_new_len(&ch, 1);\n"
+				"}\n"
+				"static Nr_Int NrM1x2OS8parseInt(Nr_String s) {\n"
+				"    char* p = Nr_OS_dup_cstr(s);\n"
+				"    long long v = strtoll(p, NULL, 10);\n"
+				"    free(p);\n"
+				"    return (Nr_Int)v;\n"
+				"}\n"
+				"static Nr_Float NrM1x2OS10parseFloat(Nr_String s) {\n"
+				"    char* p = Nr_OS_dup_cstr(s);\n"
+				"    double v = strtod(p, NULL);\n"
+				"    free(p);\n"
+				"    return (Nr_Float)v;\n"
+				"}\n\n"
+			);
 		}
 	}
 
@@ -4079,27 +4357,34 @@ struct CGen {
 				if (tryExtractModuleChain(ma->target, modChain)) {
 					return mangleSymbol(modChain, ma->member);
 				}
-				// 2. Builtin type constants (Int.minValue, Float.infinity, etc.)
-				if (ma->target != nullptr && ma->target->kind == NodeKind::ID && ma->target->type != nullptr &&
-					ma->target->type->kind == TypeKind::Unit) {
-					wx::String const& tName = static_cast<UnitType*>(ma->target->type.ptr())->symbol;
-					if (tName == "Int") {
-						if (ma->member == "minValue") return "INT64_MIN";
-						if (ma->member == "maxValue") return "INT64_MAX";
+				// 2. Builtin type constants & Enum members (Int.minValue, Status.inProgress, Parser.TokenKind.Newline)
+				if (ma->target != nullptr && ma->target->type != nullptr) {
+					if (ma->target->type->kind == TypeKind::Member) {
+						wx::String emModKey = wx::String("Nr") + encodeTypeInner(ma->target->type) + "::" + ma->member;
+						if (enumMemberToFull.has(emModKey)) return enumMemberToFull[emModKey];
+						auto* mt = static_cast<MemberType*>(ma->target->type.ptr());
+						if (enumMemberToFull.has(mt->member + "::" + ma->member)) return enumMemberToFull[mt->member + "::" + ma->member];
 					}
-					if (tName == "Float") {
-						if (ma->member == "infinity") return "INFINITY";
-						if (ma->member == "nan") return "NAN";
-						if (ma->member == "epsilon") return "DBL_EPSILON";
-						if (ma->member == "minValue") return "DBL_MIN";
-						if (ma->member == "maxValue") return "DBL_MAX";
-						if (ma->member == "minSafeIntValue") return "(-9007199254740991.0)";
-						if (ma->member == "maxSafeIntValue") return "9007199254740991.0";
+					if (ma->target->kind == NodeKind::ID && ma->target->type->kind == TypeKind::Unit) {
+						wx::String const& tName = static_cast<UnitType*>(ma->target->type.ptr())->symbol;
+						if (tName == "Int") {
+							if (ma->member == "minValue") return "INT64_MIN";
+							if (ma->member == "maxValue") return "INT64_MAX";
+						}
+						if (tName == "Float") {
+							if (ma->member == "infinity") return "INFINITY";
+							if (ma->member == "nan") return "NAN";
+							if (ma->member == "epsilon") return "DBL_EPSILON";
+							if (ma->member == "minValue") return "DBL_MIN";
+							if (ma->member == "maxValue") return "DBL_MAX";
+							if (ma->member == "minSafeIntValue") return "(-9007199254740991.0)";
+							if (ma->member == "maxSafeIntValue") return "9007199254740991.0";
+						}
+						// Enum member (Status.inProgress)
+						wx::String emKey = mangleSymbol({}, tName) + "::" + ma->member;
+						if (enumMemberToFull.has(emKey)) return enumMemberToFull[emKey];
+						if (enumMemberToFull.has(tName + "::" + ma->member)) return enumMemberToFull[tName + "::" + ma->member];
 					}
-					// Enum member (Status.inProgress)
-					wx::String emKey = mangleSymbol({}, tName) + "::" + ma->member;
-					if (enumMemberToFull.has(emKey)) return enumMemberToFull[emKey];
-					if (enumMemberToFull.has(tName + "::" + ma->member)) return enumMemberToFull[tName + "::" + ma->member];
 				}
 				wx::Ref<Type> tt = ma->target ? ma->target->type : nullptr;
 				// 3. String / Array / HashTable properties
@@ -4365,44 +4650,53 @@ struct CGen {
 				return wx::String("((") + instM + "){ .heap = NULL })";
 			}
 			wx::String candM = mangleDeclType({}, sym, gArgs);
-			if (classTable.has(candM)) {
-				CreateDecl* cd = createDeclMap.has(candM) ? createDeclMap[candM] : nullptr;
-				wx::String res = wx::String("Nrn") + innerDeclName(candM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
+			wx::String resolvedClassM = candM;
+			if (!classTable.has(resolvedClassM) && !curModulePath.isEmpty()) {
+				wx::String modM = mangleDeclType(curModulePath, sym, gArgs);
+				if (classTable.has(modM)) resolvedClassM = modM;
+			}
+			if (!classTable.has(resolvedClassM)) {
+				wx::Ref<Type> hintT = (baseCallee->type != nullptr && baseCallee->type->kind != TypeKind::Unknown && baseCallee->type->kind != TypeKind::Closure)
+					? baseCallee->type : ((!gArgs.isEmpty() && c->callee->type != nullptr && c->callee->type->kind != TypeKind::Closure) ? c->callee->type : nullptr);
+				if (hintT != nullptr) {
+					wx::String typeM = resolveClassMangledFromType(hintT, curModulePath);
+					if (classTable.has(typeM)) resolvedClassM = typeM;
+				}
+			}
+			if (classTable.has(resolvedClassM)) {
+				CreateDecl* cd = createDeclMap.has(resolvedClassM) ? createDeclMap[resolvedClassM] : nullptr;
+				wx::String res = wx::String("Nrn") + innerDeclName(resolvedClassM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
 				if (c->type != nullptr && c->type->kind == TypeKind::Closure) {
 					return wx::String("((") + cType(c->type) + ")" + res + ")";
 				}
 				return res;
 			}
-			if (!curModulePath.isEmpty()) {
+
+			wx::String resolvedStructM = candM;
+			if (!structTable.has(resolvedStructM) && !curModulePath.isEmpty()) {
 				wx::String modM = mangleDeclType(curModulePath, sym, gArgs);
-				if (classTable.has(modM)) {
-					CreateDecl* cd = createDeclMap.has(modM) ? createDeclMap[modM] : nullptr;
-					wx::String res = wx::String("Nrn") + innerDeclName(modM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
-					if (c->type != nullptr && c->type->kind == TypeKind::Closure) {
-						return wx::String("((") + cType(c->type) + ")" + res + ")";
-					}
-					return res;
+				if (structTable.has(modM)) resolvedStructM = modM;
+			}
+			if (!structTable.has(resolvedStructM)) {
+				wx::Ref<Type> hintT = (baseCallee->type != nullptr && baseCallee->type->kind != TypeKind::Unknown && baseCallee->type->kind != TypeKind::Closure)
+					? baseCallee->type : ((!gArgs.isEmpty() && c->callee->type != nullptr && c->callee->type->kind != TypeKind::Closure) ? c->callee->type : nullptr);
+				if (hintT != nullptr) {
+					wx::String typeM = resolveStructMangledFromType(hintT, curModulePath);
+					if (structTable.has(typeM)) resolvedStructM = typeM;
 				}
 			}
-			if (structTable.has(candM)) {
-				if (foreignTypeSyms.has(candM)) {
-					if (c->args.isEmpty()) return wx::String("((") + candM + "){0})";
+			if (structTable.has(resolvedStructM)) {
+				if (foreignTypeSyms.has(resolvedStructM)) {
+					if (c->args.isEmpty()) return wx::String("((") + resolvedStructM + "){0})";
 					wx::String fArgs;
 					for (int i = 0; i < c->args.count(); i++) {
 						if (i > 0) fArgs.append(", ");
 						fArgs.append(emitArgForC(c->args[i], true));
 					}
-					return wx::String("((") + candM + "){ " + fArgs + " })";
+					return wx::String("((") + resolvedStructM + "){ " + fArgs + " })";
 				}
-				CreateDecl* cd = createDeclMap.has(candM) ? createDeclMap[candM] : nullptr;
-				return wx::String("Nrc") + innerDeclName(candM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
-			}
-			if (!curModulePath.isEmpty()) {
-				wx::String modM = mangleDeclType(curModulePath, sym, gArgs);
-				if (structTable.has(modM)) {
-					CreateDecl* cd = createDeclMap.has(modM) ? createDeclMap[modM] : nullptr;
-					return wx::String("Nrc") + innerDeclName(modM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
-				}
+				CreateDecl* cd = createDeclMap.has(resolvedStructM) ? createDeclMap[resolvedStructM] : nullptr;
+				return wx::String("Nrc") + innerDeclName(resolvedStructM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
 			}
 			// Generic top-level function call (`instanceOf<Int, Float>(1, 2)`)
 			if (!gArgs.isEmpty()) {
@@ -4439,8 +4733,22 @@ struct CGen {
 			auto* ma = static_cast<MemberAccess*>(baseCallee.ptr());
 			wx::List<wx::String> modChain;
 			if (tryExtractModuleChain(ma->target, modChain)) {
+				if (modChain.count() == 1 && modChain[0] == "OS") {
+					usedOSModule = true;
+					ensureArrayType("NrA6String", new UnitType("String"));
+					ensureArrayType("NrA4Byte", new UnitType("Byte"));
+				}
 				wx::String fnM = mangleDeclType(modChain, ma->member, gArgs);
-				return fnM + "(" + emitCallArgsList(c->args, false) + ")";
+				if (classTable.has(fnM)) {
+					CreateDecl* cd = createDeclMap.has(fnM) ? createDeclMap[fnM] : nullptr;
+					return wx::String("Nrn") + innerDeclName(fnM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
+				}
+				if (structTable.has(fnM)) {
+					CreateDecl* cd = createDeclMap.has(fnM) ? createDeclMap[fnM] : nullptr;
+					return wx::String("Nrc") + innerDeclName(fnM) + "(" + emitCallArgsList(c->args, false, cd ? &cd->params : nullptr) + ")";
+				}
+				FuncDecl* fd = funcDeclMap.has(fnM) ? funcDeclMap[fnM] : nullptr;
+				return fnM + "(" + emitCallArgsList(c->args, false, fd ? &fd->params : nullptr) + ")";
 			}
 
 			wx::Ref<Type> tt = ma->target ? ma->target->type : nullptr;
@@ -4496,8 +4804,29 @@ struct CGen {
 					extraHelpers.append("static void "); extraHelpers.append(hName); extraHelpers.append("(Nr_String s, Nr_String other) { Nr_String_append(&s, other); Nr_String_release(s); }\n\n");
 					return hName + "(" + emitExpr(ma->target) + ", " + emitExpr(c->args[0]) + ")";
 				}
+				if (ma->member == "appendByte" && c->args.count() == 1) {
+					if (isSubscriptBasedLValue(ma->target)) {
+						return wx::String("Nr_String_append_byte(&(") + emitMutLValueExpr(ma->target) + "), " + emitExpr(c->args[0]) + ")";
+					}
+					if (isAddressableLValue(ma->target)) {
+						return wx::String("Nr_String_append_byte(&(") + emitExpr(ma->target) + "), " + emitExpr(c->args[0]) + ")";
+					}
+					wx::String hName = wx::String("Nr_strappb_") + nextTmp();
+					extraProtos.append("static void "); extraProtos.append(hName); extraProtos.append("(Nr_String s, Nr_Byte b);\n");
+					extraHelpers.append("static void "); extraHelpers.append(hName); extraHelpers.append("(Nr_String s, Nr_Byte b) { Nr_String_append_byte(&s, b); Nr_String_release(s); }\n\n");
+					return hName + "(" + emitExpr(ma->target) + ", " + emitExpr(c->args[0]) + ")";
+				}
 				if (ma->member == "slice" && c->args.count() == 2) {
 					return wx::String("Nr_String_slice(") + emitExpr(ma->target) + ", " + emitExpr(c->args[0]) + ", " + emitExpr(c->args[1]) + ")";
+				}
+				if (ma->member == "startsWith" && c->args.count() == 1) {
+					return wx::String("Nr_String_startsWith(") + emitExpr(ma->target) + ", " + emitExpr(c->args[0]) + ")";
+				}
+				if (ma->member == "endsWith" && c->args.count() == 1) {
+					return wx::String("Nr_String_endsWith(") + emitExpr(ma->target) + ", " + emitExpr(c->args[0]) + ")";
+				}
+				if (ma->member == "compare" && c->args.count() == 1) {
+					return wx::String("Nr_String_compare(") + emitExpr(ma->target) + ", " + emitExpr(c->args[0]) + ")";
 				}
 			}
 
@@ -4544,6 +4873,9 @@ struct CGen {
 				if (ma->member == "has" && c->args.count() == 1) {
 					return htM + "_has(" + emitExpr(ma->target) + ", " + wrapAssignValue(keyT, c->args[0], emitExpr(c->args[0])) + ")";
 				}
+				if (ma->member == "keys" && c->args.isEmpty()) {
+					return htM + "_keys(" + emitExpr(ma->target) + ")";
+				}
 				if (ma->member == "remove" && c->args.count() == 1) {
 					wx::String kExpr = wrapAssignValue(keyT, c->args[0], emitExpr(c->args[0]));
 					if (isSubscriptBasedLValue(ma->target)) {
@@ -4569,9 +4901,13 @@ struct CGen {
 				// Check if method is open/override (virtual dispatch)
 				if (gArgs.isEmpty() && classNeedsVTable(ownerM) && isMethodVirtual(ownerM, ma->member)) {
 					wx::String root = findRootBaseClass(ownerM);
+					wx::String defM = findMethodOwnerInChain(ownerM, ma->member);
+					if (defM.isEmpty()) defM = ownerM;
+					wx::String defFn = wx::String("Nrm") + innerDeclName(defM) + "_" + ma->member;
+					FuncDecl* fd = funcDeclMap.has(defFn) ? funcDeclMap[defFn] : nullptr;
 					wx::String recv = emitExpr(ma->target);
 					return wx::String("((const Nr_vt_") + root + "*)(((" + root + "*)" + recv + ")->_vtable))->" +
-						ma->member + "((void*)" + recv + emitCallArgsList(c->args, true) + ")";
+						ma->member + "((void*)" + recv + emitCallArgsList(c->args, true, fd ? &fd->params : nullptr) + ")";
 				}
 				// Find which class in inheritance chain defines this method
 				wx::String defM = findMethodOwnerInChain(ownerM, ma->member);
@@ -4585,7 +4921,8 @@ struct CGen {
 						fnName.append(encodeTypeInner(gArgs[a]));
 					}
 				}
-				return fnName + "((" + defM + "*)" + emitExpr(ma->target) + emitCallArgsList(c->args, true) + ")";
+				FuncDecl* fd = funcDeclMap.has(fnName) ? funcDeclMap[fnName] : nullptr;
+				return fnName + "((" + defM + "*)" + emitExpr(ma->target) + emitCallArgsList(c->args, true, fd ? &fd->params : nullptr) + ")";
 			}
 			if (structTable.has(ownerM)) {
 				wx::String fnName = wx::String("Nrm") + innerDeclName(ownerM) + "_" + ma->member;
@@ -4718,7 +5055,7 @@ struct CGen {
 		full.append(typeHelpers);
 		full.append(extraHelpers);
 		full.append(outFuncs);
-		full.append("int main(int argc, char** argv) {\n    (void)argc; (void)argv;\n");
+		full.append("int main(int argc, char** argv) {\n    Nr_cli_argc = argc; Nr_cli_argv = argv;\n");
 		full.append(outMain);
 		full.append("    return 0;\n}\n");
 		return full;

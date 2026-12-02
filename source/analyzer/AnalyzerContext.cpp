@@ -78,7 +78,11 @@ void AnalyzerContext::initBuiltins() {
 	wx::Ref<SymbolInfo> strSym = addBuiltinType("String", typeString);
 	addTypeField(strSym, "count", typeInt);
 	addTypeMethod(strSym, "append", {typeString}, typeVoid);
+	addTypeMethod(strSym, "appendByte", {typeByte}, typeVoid);
 	addTypeMethod(strSym, "slice", {typeInt, typeInt}, typeString);
+	addTypeMethod(strSym, "startsWith", {typeString}, typeBool);
+	addTypeMethod(strSym, "endsWith", {typeString}, typeBool);
+	addTypeMethod(strSym, "compare", {typeString}, typeInt);
 
 	// Error class
 	wx::Ref<SymbolInfo> errSym = addBuiltinType("Error", typeError);
@@ -228,6 +232,8 @@ void AnalyzerContext::initBuiltins() {
 		wx::Ref<TypeLiteral> intLit = new TypeLiteral(builtinRange, typeInt);
 		wx::Ref<TypeLiteral> boolLit = new TypeLiteral(builtinRange, typeBool);
 		wx::Ref<TypeLiteral> voidLit = new TypeLiteral(builtinRange, typeVoid);
+		wx::Ref<Type> keysArrType = new GenericType(new UnitType("Array"), {kParamType});
+		wx::Ref<TypeLiteral> keysArrLit = new TypeLiteral(builtinRange, keysArrType);
 
 		wx::List<wx::String> htParams;
 		htParams.append("K");
@@ -236,6 +242,7 @@ void AnalyzerContext::initBuiltins() {
 		htMembers.append(new PropertyDecl(builtinRange, "count", intLit, true, false, new Block(builtinRange, {}), false, false, nullptr));
 		htMembers.append(new FuncDecl(builtinRange, "has", {}, {FuncParam{builtinRange, "key", kLit, nullptr}}, boolLit, false, false, false, new Block(builtinRange, {})));
 		htMembers.append(new FuncDecl(builtinRange, "remove", {}, {FuncParam{builtinRange, "key", kLit, nullptr}}, voidLit, false, false, false, new Block(builtinRange, {})));
+		htMembers.append(new FuncDecl(builtinRange, "keys", {}, {}, keysArrLit, false, false, false, new Block(builtinRange, {})));
 		htMembers.append(new CreateDecl(builtinRange, {}, false, new Block(builtinRange, {})));
 		wx::Ref<Node> htStruct = new StructDecl(builtinRange, "HashTable", htParams, htMembers);
 
@@ -257,6 +264,7 @@ void AnalyzerContext::initBuiltins() {
 		};
 		addHtMethodSym(htMembers[1], {kParamType}, typeBool);
 		addHtMethodSym(htMembers[2], {kParamType}, typeVoid);
+		addHtMethodSym(htMembers[3], {}, keysArrType);
 		builtinScope->define(htSym);
 		globalTypes.set("HashTable", htSym);
 		(void)vParamType;
@@ -308,6 +316,34 @@ void AnalyzerContext::initBuiltins() {
 	niraPkgPath.append("Nira");
 	niraPkgPath.append("Packaging");
 	getOrCreateModuleScope(niraPkgPath);
+
+	// Builtin OS module for self-hosting (args, file I/O, process exec, conversions)
+	wx::List<wx::String> osPath;
+	osPath.append("OS");
+	wx::Ref<Scope> osScope = getOrCreateModuleScope(osPath);
+	wx::Ref<Type> strArrType = new GenericType(new UnitType("Array"), {typeString});
+	wx::Ref<Type> byteArrType = new GenericType(new UnitType("Array"), {typeByte});
+	auto addOSFunc = [&](char const* name, wx::List<wx::Ref<Type>> const& params, wx::Ref<Type> const& ret) {
+		wx::Ref<SymbolInfo> sym = new SymbolInfo(name, SymbolKind::BuiltinFunc, builtinRange);
+		sym->type = new ClosureType(params, ret);
+		sym->modulePath = osPath;
+		osScope->define(sym);
+	};
+	addOSFunc("args", {}, strArrType);
+	addOSFunc("readFile", {typeString}, byteArrType);
+	addOSFunc("writeFile", {typeString, typeString}, typeBool);
+	addOSFunc("isDirectory", {typeString}, typeBool);
+	addOSFunc("listDir", {typeString}, strArrType);
+	addOSFunc("getEnv", {typeString}, typeString);
+	addOSFunc("isExecutable", {typeString}, typeBool);
+	addOSFunc("compileC", {typeString, typeString, typeString, strArrType}, typeBool);
+	addOSFunc("eprintln", {typeString}, typeVoid);
+	addOSFunc("writeStdout", {typeString}, typeVoid);
+	addOSFunc("exit", {typeInt}, typeVoid);
+	addOSFunc("bytesToString", {byteArrType}, typeString);
+	addOSFunc("byteToString", {typeByte}, typeString);
+	addOSFunc("parseInt", {typeString}, typeInt);
+	addOSFunc("parseFloat", {typeString}, typeFloat);
 }
 
 wx::String AnalyzerContext::joinModulePath(wx::List<wx::String> const& path) const {
@@ -560,6 +596,34 @@ wx::Ref<SymbolInfo> AnalyzerContext::resolveTypeSymbol(wx::Ref<Type> const& type
 		}
 		case TypeKind::Member: {
 			auto* mt = static_cast<MemberType*>(type.ptr());
+			// Check if mt->base is a module path (e.g. Parser in Parser.TokenKind, even if Parser also defines class Parser)
+			wx::List<wx::String> baseModSegs;
+			wx::Ref<Type> curB = mt->base;
+			bool isChain = true;
+			while (curB != nullptr) {
+				if (curB->kind == TypeKind::Member) {
+					auto* m = static_cast<MemberType*>(curB.ptr());
+					baseModSegs.insert(0, m->member);
+					curB = m->base;
+				} else if (curB->kind == TypeKind::Unit) {
+					baseModSegs.insert(0, static_cast<UnitType*>(curB.ptr())->symbol);
+					break;
+				} else {
+					isChain = false;
+					break;
+				}
+			}
+			if (isChain && !baseModSegs.isEmpty()) {
+				wx::Ref<Scope>* modPtr = moduleScopes.getOrNull(joinModulePath(baseModSegs));
+				if (modPtr != nullptr) {
+					wx::Ref<SymbolInfo> memSym = (*modPtr)->lookupLocal(mt->member);
+					if (memSym != nullptr && memSym->kind == SymbolKind::TypeAlias && !isGenericTypeAliasSym(memSym) &&
+						memSym->type != nullptr && memSym->type != type) {
+						return resolveTypeSymbol(memSym->type, memSym->declScope ? memSym->declScope : (*modPtr).ptr());
+					}
+					return memSym;
+				}
+			}
 			wx::Ref<SymbolInfo> baseSym = resolveTypeSymbol(mt->base, scope);
 			if (baseSym != nullptr && baseSym->memberScope != nullptr) {
 				wx::Ref<SymbolInfo> memSym = baseSym->memberScope->lookupLocal(mt->member);
@@ -626,6 +690,33 @@ wx::Ref<Type> AnalyzerContext::canonicalizeType(wx::Ref<Type> const& type, Scope
 
 		case TypeKind::Member: {
 			auto* mt = static_cast<MemberType*>(type.ptr());
+			wx::List<wx::String> baseModSegs;
+			wx::Ref<Type> curB = mt->base;
+			bool isChain = true;
+			while (curB != nullptr) {
+				if (curB->kind == TypeKind::Member) {
+					auto* m = static_cast<MemberType*>(curB.ptr());
+					baseModSegs.insert(0, m->member);
+					curB = m->base;
+				} else if (curB->kind == TypeKind::Unit) {
+					baseModSegs.insert(0, static_cast<UnitType*>(curB.ptr())->symbol);
+					break;
+				} else {
+					isChain = false;
+					break;
+				}
+			}
+			if (isChain && !baseModSegs.isEmpty()) {
+				wx::Ref<Scope>* modPtr = moduleScopes.getOrNull(joinModulePath(baseModSegs));
+				if (modPtr != nullptr) {
+					wx::Ref<SymbolInfo> memSym = (*modPtr)->lookupLocal(mt->member);
+					if (memSym != nullptr && memSym->kind == SymbolKind::TypeAlias && !isGenericTypeAliasSym(memSym) &&
+						memSym->type != nullptr && memSym->type.ptr() != type.ptr()) {
+						return canonicalizeType(memSym->type, memSym->declScope ? memSym->declScope : (*modPtr).ptr());
+					}
+					return type;
+				}
+			}
 			wx::Ref<Type> base = canonicalizeType(mt->base, scope);
 			wx::Ref<Type> memberType = new MemberType(base, mt->member);
 			wx::Ref<SymbolInfo> baseSym = resolveTypeSymbol(base, scope);
@@ -1074,10 +1165,17 @@ bool AnalyzerContext::isAssignable(wx::Ref<Type> const& target, wx::Ref<Type> co
 		return true;
 	}
 
-	// Optional target T?: accepts Null or T or anything assignable to T
+	// Optional target T?: accepts Null or T or anything assignable to T (plus Subclass? -> BaseClass?)
 	if (ct->kind == TypeKind::Optional) {
 		if (typeEquals(cv, typeNull)) return true;
-		return isAssignable(static_cast<OptionalType*>(ct.ptr())->inner, cv, valueNode);
+		wx::Ref<Type> ctInner = static_cast<OptionalType*>(ct.ptr())->inner;
+		if (cv->kind == TypeKind::Optional) {
+			wx::Ref<Type> cvInner = static_cast<OptionalType*>(cv.ptr())->inner;
+			if (isReferenceType(ctInner) && isReferenceType(cvInner) && isAssignable(ctInner, cvInner, nullptr)) {
+				return true;
+			}
+		}
+		return isAssignable(ctInner, cv, valueNode);
 	}
 
 	// Error target T!: accepts Error or T

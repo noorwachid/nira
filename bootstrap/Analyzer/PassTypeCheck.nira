@@ -1,0 +1,3035 @@
+import Parser
+
+class NarrowFact {
+	var path String
+	var type Type
+
+	create(path String, type Type) {
+		self.path = path
+		self.type = type
+	}
+}
+
+class PassTypeCheck {
+	var ctx AnalyzerContext
+
+	var currentOwnerType SymbolInfo? = null
+	var currentReturnType Type? = null
+	var currentCanThrow Bool = true
+	var inFunction Bool = false
+	var narrowStack [NarrowFact] = []
+	var collectedReturnTypes [Type] = []
+
+	var materializedTypes [String: SymbolInfo] = [:]
+	var materializedFuncs [String: Type] = [:]
+	var materializedTopDecls [Node] = []
+	var checkedTopDecls [String: Bool] = [:]
+	var checkingTopDecls [String: Bool] = [:]
+	var knownNodes [Node] = []
+
+	create(ctx AnalyzerContext) {
+		self.ctx = ctx
+	}
+
+	func ptrKey(n Node) String {
+		var i = 0
+		while i < knownNodes.count {
+			if knownNodes[i] == n {
+				return "\{i}"
+			}
+			i += 1
+		}
+		var idx = knownNodes.count
+		knownNodes.append(n)
+		return "\{idx}"
+	}
+
+	func registerModuleTypes(modScope Scope, root Node) {
+		populateSignatures(modScope, root)
+	}
+
+	func populateModuleSignatures(scope Scope, roots [Node]) {
+		populateSignaturesForFiles(scope, roots)
+	}
+
+	func checkModuleFiles(scope Scope, roots [Node], filePaths [String]) {
+		checkFiles(scope, roots, filePaths)
+	}
+
+	func getMaterializedTopDecls() [Node] {
+		return materializedTopDecls
+	}
+
+	func populateSignatures(scope Scope, root Node?) {
+		if root == null || !(root is Source) { return }
+		var src = root as Source
+		for s in src.body {
+			populateDeclSignature(scope, s)
+		}
+	}
+
+	func populateSignaturesForFiles(scope Scope, roots [Node]) {
+		for r in roots {
+			populateSignatures(scope, r)
+		}
+	}
+
+	func populateDeclSignature(scope Scope, stmt Node?) {
+		if stmt == null { return }
+		if stmt is ForeignDecl {
+			var fg = stmt as ForeignDecl
+			var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
+			for item in fg.body {
+				populateDeclSignature(fScope, item)
+			}
+			return
+		}
+		if stmt is FuncDecl {
+			var fn = stmt as FuncDecl
+			var sym = scope.lookupLocal(fn.name)
+			if sym != null {
+				var sigScope = Scope(ScopeKind.Function, scope)
+				for tp in fn.typeParams {
+					var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+					gp.type = UnitType(tp)
+					sigScope.define(gp)
+				}
+				sym.type = buildFuncType(sigScope, fn)
+			}
+			return
+		}
+		if stmt is TypeAliasDecl {
+			var ta = stmt as TypeAliasDecl
+			var sym = scope.lookupLocal(ta.name)
+			if sym != null {
+				if ta.typeParams.count == 0 {
+					sym.type = ctx.canonicalizeType(ta.typeLiteral.type, scope)
+				} else {
+					sym.type = ta.typeLiteral.type
+				}
+			}
+			return
+		}
+		if stmt is Decl {
+			var dl = stmt as Decl
+			var sym = scope.lookupLocal(dl.symbol)
+			if sym != null && dl.typeLiteral != null {
+				sym.type = ctx.canonicalizeType(dl.typeLiteral.type, scope)
+			}
+			return
+		}
+		if stmt is ClassDecl || stmt is StructDecl || stmt is UnionDecl {
+			var name = ""
+			var members [Node] = []
+			if stmt is ClassDecl {
+				var cl = stmt as ClassDecl
+				name = cl.name
+				members = cl.members
+			} else if stmt is StructDecl {
+				var st = stmt as StructDecl
+				name = st.name
+				members = st.members
+			} else {
+				var un = stmt as UnionDecl
+				name = un.name
+				members = un.members
+			}
+			var typeSym = scope.lookupLocal(name)
+			if typeSym != null && typeSym.memberScope != null {
+				var msScope = typeSym.memberScope
+				for m in members {
+					if m is FuncDecl {
+						var fn = m as FuncDecl
+						var ms = msScope.lookupLocal(fn.name)
+						if ms != null {
+							var sigScope = Scope(ScopeKind.Function, msScope)
+							for tp in fn.typeParams {
+								var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+								gp.type = UnitType(tp)
+								sigScope.define(gp)
+							}
+							ms.type = buildFuncType(sigScope, fn)
+						}
+					} else if m is Decl {
+						var dl = m as Decl
+						var ms = msScope.lookupLocal(dl.symbol)
+						if ms != null && dl.typeLiteral != null {
+							ms.type = ctx.canonicalizeType(dl.typeLiteral.type, msScope)
+						}
+					} else if m is PropertyDecl {
+						var prop = m as PropertyDecl
+						var ms = msScope.lookupLocal(prop.symbol)
+						if ms != null && prop.typeLiteral != null {
+							ms.type = ctx.canonicalizeType(prop.typeLiteral.type, msScope)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	func buildFuncType(scope Scope, fn FuncDecl) Type {
+		var paramTypes [Type] = []
+		for p in fn.params {
+			var pt Type = ctx.typeUnknown
+			if p.typeLiteral != null && p.typeLiteral.type != null {
+				var cp = ctx.canonicalizeType(p.typeLiteral.type, scope)
+				if cp != null { pt = cp }
+			}
+			paramTypes.append(pt)
+		}
+		var retType Type = ctx.typeVoid
+		if fn.returnType != null && fn.returnType.type != null {
+			var cr = ctx.canonicalizeType(fn.returnType.type, scope)
+			if cr != null { retType = cr }
+			if fn.canThrow && retType.kind != TypeKind.Error {
+				retType = ErrorType(retType)
+			}
+		} else if fn.canThrow {
+			retType = ErrorType(null)
+		}
+		return ClosureType(paramTypes, retType)
+	}
+
+	func checkFiles(scope Scope, roots [Node], filePaths [String]) {
+		var savedPath = ctx.currentFilePath
+
+		# Phase 1: TypeAliasDecl, EnumDecl, ForeignDecl, and top-level Decl across all files
+		var f = 0
+		while f < roots.count {
+			var root = roots[f]
+			if root is Source {
+				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
+				var src = root as Source
+				var i = 0
+				while i < src.body.count {
+					var s = src.body[i]
+					if s is TypeAliasDecl || s is EnumDecl || s is ForeignDecl || s is Decl {
+						var checked = checkStmt(scope, s)
+						if checked != null { src.body[i] = checked }
+					}
+					i += 1
+				}
+			}
+			f += 1
+		}
+
+		# Phase 2: ClassDecl, StructDecl, UnionDecl, FuncDecl across all files (generic defs skipped)
+		f = 0
+		while f < roots.count {
+			var root = roots[f]
+			if root is Source {
+				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
+				var src = root as Source
+				var i = 0
+				while i < src.body.count {
+					var s = src.body[i]
+					if s is ClassDecl || s is StructDecl || s is UnionDecl || s is FuncDecl {
+						var checked = checkStmt(scope, s)
+						if checked != null { src.body[i] = checked }
+					}
+					i += 1
+				}
+			}
+			f += 1
+		}
+
+		# Phase 3: Remaining top-level statements in source order
+		f = 0
+		while f < roots.count {
+			var root = roots[f]
+			if root is Source {
+				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
+				var src = root as Source
+				var i = 0
+				while i < src.body.count {
+					var s = src.body[i]
+					if !(s is TypeAliasDecl) && !(s is EnumDecl) && !(s is ForeignDecl) && !(s is Decl) &&
+						!(s is ClassDecl) && !(s is StructDecl) && !(s is UnionDecl) && !(s is FuncDecl) {
+						var checked = checkStmt(scope, s)
+						if checked != null { src.body[i] = checked }
+					}
+					i += 1
+				}
+			}
+			f += 1
+		}
+
+		ctx.currentFilePath = savedPath
+	}
+
+	func run(root Node?) Node? {
+		if root == null || !(root is Source) { return root }
+		var roots [Node] = [root]
+		var paths [String] = [ctx.currentFilePath]
+		populateSignaturesForFiles(ctx.rootScope, roots)
+		checkFiles(ctx.rootScope, roots, paths)
+		return root
+	}
+
+	func checkStmt(scope Scope, stmt Node?) Node? {
+		if stmt == null { return null }
+
+		switch stmt.kind {
+			case .Import, .Break, .Continue {
+				return stmt
+			}
+			case .TypeAliasDecl {
+				var ta = stmt as TypeAliasDecl
+				if ta.typeParams.count > 0 { return stmt }
+				ensureMaterializedType(scope, ta.typeLiteral.type, ta.typeLiteral.range)
+				checkTypeDefaults(scope, ta.typeLiteral.type)
+				return stmt
+			}
+			case .Block {
+				return checkBlock(scope, stmt, ScopeKind.Block)
+			}
+			case .Decl {
+				var declKey = ptrKey(stmt)
+				if (scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module) && checkedTopDecls.has(declKey) {
+					return stmt
+				}
+				if checkingTopDecls.has(declKey) {
+					return stmt
+				}
+				checkingTopDecls[declKey] = true
+
+				var dl = stmt as Decl
+				var declaredType Type? = null
+				if dl.typeLiteral != null && dl.typeLiteral.type != null {
+					var cdt = ctx.canonicalizeType(dl.typeLiteral.type, scope)
+					if cdt != null {
+						declaredType = cdt
+						dl.typeLiteral.type = cdt
+						ensureMaterializedType(scope, cdt, dl.typeLiteral.range)
+					}
+				}
+				if dl.value != null {
+					var checkedVal = checkExpr(scope, dl.value, declaredType)
+					dl.value = checkedVal
+					var valType = checkedVal.type
+					if declaredType != null {
+						if !ctx.isAssignable(declaredType, valType, dl.value) {
+							reportTypeMismatch(checkedVal.range, declaredType, valType)
+						}
+					} else {
+						if ctx.isVoidType(valType) {
+							ctx.reportError(dl.range, "cannot infer variable type from Void expression")
+							declaredType = ctx.typeUnknown
+						} else {
+							declaredType = valType
+						}
+					}
+				}
+				var finalType Type = if declaredType != null: declaredType else: ctx.typeUnknown
+				dl.type = finalType
+
+				if scope.kind == ScopeKind.TypeBody {
+					var ms = scope.lookupLocal(dl.symbol)
+					if ms != null { ms.type = finalType }
+				} else {
+					var existing = scope.lookupLocal(dl.symbol)
+					if existing != null {
+						existing.type = finalType
+					} else {
+						var vs = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
+						vs.declNode = stmt
+						vs.setDeclScope(scope)
+						vs.type = finalType
+						scope.define(vs)
+					}
+				}
+
+				checkingTopDecls.remove(declKey)
+				if scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module {
+					checkedTopDecls[declKey] = true
+				}
+				return stmt
+			}
+			case .Assign {
+				return checkAssign(scope, stmt as Assign, stmt)
+			}
+			case .Return {
+				var ret = stmt as Return
+				if !inFunction {
+					if ret.value != null {
+						ret.value = checkExpr(scope, ret.value, null)
+					}
+					return stmt
+				}
+				if ret.value == null {
+					if currentReturnType != null && !ctx.isVoidType(currentReturnType) && !ctx.isErrorType(currentReturnType) {
+						reportTypeMismatch(ret.range, currentReturnType, ctx.typeVoid)
+					}
+					return stmt
+				}
+				var checkedRet = checkExpr(scope, ret.value, currentReturnType)
+				ret.value = checkedRet
+				if currentReturnType != null {
+					if !ctx.isAssignable(currentReturnType, checkedRet.type, ret.value) {
+						reportTypeMismatch(checkedRet.range, currentReturnType, checkedRet.type)
+					}
+				} else {
+					if checkedRet.type != null {
+						collectedReturnTypes.append(checkedRet.type)
+					}
+				}
+				return stmt
+			}
+			case .While {
+				var wh = stmt as While
+				var cond = checkExpr(scope, wh.condition, ctx.typeBool)
+				wh.condition = cond
+				if !ctx.isAssignable(ctx.typeBool, cond.type, cond) {
+					reportTypeMismatch(cond.range, ctx.typeBool, cond.type)
+				}
+				var facts = extractNarrowFacts(cond)
+				var savedNarrowCount = narrowStack.count
+				for fact in facts.thenFacts {
+					narrowStack.append(fact)
+				}
+				var checkedBody = checkBlock(scope, wh.body, ScopeKind.Loop)
+				if checkedBody != null { wh.body = checkedBody }
+				while narrowStack.count > savedNarrowCount {
+					narrowStack.remove(narrowStack.count - 1)
+				}
+				return stmt
+			}
+			case .For {
+				var fr = stmt as For
+				var iterNode = checkExpr(scope, fr.iterable, null)
+				fr.iterable = iterNode
+				var elemType Type = ctx.typeUnknown
+				var it = ctx.canonicalizeType(iterNode.type, scope)
+				if it != null {
+					if it is ArrayType {
+						elemType = (it as ArrayType).element
+					} else if it is GenericType {
+						var gt = it as GenericType
+						if gt.args.count >= 1 { elemType = gt.args[0] }
+					}
+				}
+				var loopScope = Scope(ScopeKind.Loop, scope)
+				var lv = SymbolInfo(fr.varName, SymbolKind.Var, fr.range)
+				lv.type = elemType
+				loopScope.define(lv)
+				var checkedBody = checkBlockWithScope(loopScope, fr.body)
+				if checkedBody != null { fr.body = checkedBody }
+				return stmt
+			}
+			case .FuncDecl {
+				return checkFuncDecl(scope, stmt)
+			}
+			case .CreateDecl {
+				return checkCreateDecl(scope, stmt)
+			}
+			case .DestroyDecl {
+				return checkDestroyDecl(scope, stmt)
+			}
+			case .PropertyDecl {
+				return checkPropertyDecl(scope, stmt)
+			}
+			case .ClassDecl {
+				return checkClassDecl(scope, stmt)
+			}
+			case .StructDecl {
+				return checkStructDecl(scope, stmt)
+			}
+			case .UnionDecl {
+				return checkUnionDecl(scope, stmt)
+			}
+			case .EnumDecl {
+				var en = stmt as EnumDecl
+				for em in en.members {
+					if em.value != null {
+						em.value = checkExpr(scope, em.value, ctx.typeInt)
+					}
+				}
+				return stmt
+			}
+			case .ForeignDecl {
+				var fg = stmt as ForeignDecl
+				var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
+				var i = 0
+				while i < fg.body.count {
+					var item = fg.body[i]
+					if item is Decl {
+						var dl = item as Decl
+						var dt Type = ctx.typeUnknown
+						if dl.typeLiteral != null {
+							var cdt = ctx.canonicalizeType(dl.typeLiteral.type, fScope)
+							if cdt != null { dt = cdt }
+						}
+						dl.type = dt
+					} else {
+						var checkedItem = checkStmt(fScope, item)
+						if checkedItem != null { fg.body[i] = checkedItem }
+					}
+					i += 1
+				}
+				return stmt
+			}
+			case {
+				return checkExpr(scope, stmt, null)
+			}
+		}
+	}
+
+	func checkAssign(scope Scope, asgn Assign, origNode Node) Node {
+		var targetProp = resolveMemberPropertySymbol(scope, asgn.target)
+		if targetProp != null && targetProp.declNode != null && targetProp.declNode is PropertyDecl {
+			var prop = targetProp.declNode as PropertyDecl
+			asgn.target = checkExpr(scope, asgn.target, null)
+			var propType Type = if asgn.target.type != null: asgn.target.type else: (if targetProp.type != null: targetProp.type else: ctx.typeUnknown)
+
+			if !prop.hasSetter {
+				ctx.reportError(asgn.range, "cannot assign to read-only property")
+			} else if prop.setterCanThrow {
+				if asgn.value is ErrorPropagate {
+					var ep = asgn.value as ErrorPropagate
+					var epInner = checkExpr(scope, ep.expr, propType)
+					ep.expr = epInner
+					if ctx.isErrorType(epInner.type) {
+						ctx.reportError(ep.range, "setter value cannot also throw on the same line as setter error propagation")
+					} else if !ctx.isAssignable(propType, epInner.type, ep.expr) {
+						reportTypeMismatch(epInner.range, propType, epInner.type)
+					}
+					if !currentCanThrow {
+						ctx.reportError(ep.range, "error propagation '!' used in non-throwing function")
+					}
+					asgn.value.type = epInner.type
+					return origNode
+				}
+				if asgn.value is ErrorOr {
+					var eo = asgn.value as ErrorOr
+					var eoInner = checkExpr(scope, eo.expr, propType)
+					eo.expr = eoInner
+					if ctx.isErrorType(eoInner.type) {
+						ctx.reportError(eo.range, "setter value cannot also throw on the same line as setter error handling")
+					} else if !ctx.isAssignable(propType, eoInner.type, eo.expr) {
+						reportTypeMismatch(eoInner.range, propType, eoInner.type)
+					}
+					checkErrorOrHandler(scope, eo.handler)
+					asgn.value.type = eoInner.type
+					return origNode
+				}
+				ctx.reportError(asgn.range, "assignment to throwing property must handle error with '!' or 'or'")
+			}
+		} else {
+			var idSym SymbolInfo? = null
+			if asgn.target is ID {
+				idSym = ctx.lookupSymbol(scope, (asgn.target as ID).symbol)
+			}
+			asgn.target = checkExpr(scope, asgn.target, null)
+			if idSym != null && idSym.type != null {
+				var ds = idSym.getDeclScope()
+				asgn.target.type = ctx.canonicalizeType(idSym.type, if ds != null: ds else: scope)
+			}
+		}
+
+		if !isLValue(asgn.target) {
+			ctx.reportError(asgn.target.range, "expression is not assignable")
+		}
+		var checkedVal = checkExpr(scope, asgn.value, asgn.target.type)
+		asgn.value = checkedVal
+		if !ctx.isAssignable(asgn.target.type, checkedVal.type, asgn.value) {
+			reportTypeMismatch(checkedVal.range, asgn.target.type, checkedVal.type)
+		}
+		asgn.type = asgn.target.type
+		return origNode
+	}
+
+	func isLValue(node Node?) Bool {
+		if node == null { return false }
+		return node is ID || node is MemberAccess || node is Subscript
+	}
+
+	func resolveMemberPropertySymbol(scope Scope, node Node?) SymbolInfo? {
+		if node == null || !(node is MemberAccess) { return null }
+		var ma = node as MemberAccess
+		var checkedTarget = checkExpr(scope, ma.target, null)
+		var typeSym = ctx.resolveTypeSymbol(checkedTarget.type, scope)
+		if typeSym != null {
+			return ctx.lookupMemberInType(typeSym, ma.member)
+		}
+		return null
+	}
+
+	func checkBlock(parentScope Scope, blockNode Node?, kind ScopeKind) Node? {
+		if blockNode == null || !(blockNode is Block) {
+			return checkStmt(parentScope, blockNode)
+		}
+		var blockScope = Scope(kind, parentScope)
+		return checkBlockWithScope(blockScope, blockNode)
+	}
+
+	func checkBlockWithScope(blockScope Scope, blockNode Node?) Node? {
+		if blockNode == null || !(blockNode is Block) { return blockNode }
+		var blk = blockNode as Block
+		for s in blk.body {
+			populateDeclSignature(blockScope, s)
+		}
+		var savedNarrowCount = narrowStack.count
+		var i = 0
+		while i < blk.body.count {
+			var checkedSt = checkStmt(blockScope, blk.body[i])
+			if checkedSt != null { blk.body[i] = checkedSt }
+			var st = blk.body[i]
+			if st is If {
+				var ifn = st as If
+				var facts = extractNarrowFacts(ifn.condition)
+				if ifn.elseBranch == null && branchAlwaysExits(ifn.thenBranch) {
+					for fact in facts.elseFacts { narrowStack.append(fact) }
+				} else if ifn.elseBranch != null {
+					var tExits = branchAlwaysExits(ifn.thenBranch)
+					var eExits = branchAlwaysExits(ifn.elseBranch)
+					if tExits && !eExits {
+						for fact in facts.elseFacts { narrowStack.append(fact) }
+					} else if eExits && !tExits {
+						for fact in facts.thenFacts { narrowStack.append(fact) }
+					}
+				}
+			} else if st is Assign {
+				var asgn = st as Assign
+				var path = buildAccessPath(asgn.target)
+				if path.count > 0 && (asgn.value is NullLiteral || ctx.isOptionalType(asgn.value.type)) {
+					var prefix = "\{path}."
+					var n = narrowStack.count - 1
+					while n >= savedNarrowCount {
+						if narrowStack[n].path == path || narrowStack[n].path.startsWith(prefix) {
+							narrowStack.remove(n)
+						}
+						n -= 1
+					}
+				}
+			}
+			i += 1
+		}
+		while narrowStack.count > savedNarrowCount {
+			narrowStack.remove(narrowStack.count - 1)
+		}
+		return blockNode
+	}
+
+	func checkFuncDecl(scope Scope, node Node) Node {
+		var fn = node as FuncDecl
+		var fnScope = Scope(ScopeKind.Function, scope)
+
+		for tp in fn.typeParams {
+			var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+			gp.type = UnitType(tp)
+			fnScope.define(gp)
+		}
+
+		if fn.typeParams.count > 0 {
+			fn.type = buildFuncType(fnScope, fn)
+			return node
+		}
+
+		for p in fn.params {
+			var pt Type = ctx.typeUnknown
+			if p.typeLiteral != null {
+				var cp = ctx.canonicalizeType(p.typeLiteral.type, fnScope)
+				if cp != null { pt = cp }
+				p.typeLiteral.type = pt
+				ensureMaterializedType(fnScope, pt, p.typeLiteral.range)
+			}
+			if p.defaultValue != null {
+				var checkedDef = checkExpr(fnScope, p.defaultValue, pt)
+				p.defaultValue = checkedDef
+				if !ctx.isAssignable(pt, checkedDef.type, p.defaultValue) {
+					reportTypeMismatch(checkedDef.range, pt, checkedDef.type)
+				}
+			}
+			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			ps.type = pt
+			fnScope.define(ps)
+		}
+
+		if fn.returnType != null {
+			var cr = ctx.canonicalizeType(fn.returnType.type, fnScope)
+			fn.returnType.type = cr
+			ensureMaterializedType(fnScope, cr, fn.returnType.range)
+		}
+
+		var fnType = buildFuncType(fnScope, fn)
+		fn.type = fnType
+
+		var savedRet = currentReturnType
+		var savedThrow = currentCanThrow
+		var savedInFn = inFunction
+
+		currentReturnType = (fnType as ClosureType).returnType
+		currentCanThrow = fn.canThrow
+		inFunction = true
+		var checkedBody = checkBlockWithScope(fnScope, fn.body)
+		if checkedBody != null { fn.body = checkedBody }
+
+		currentReturnType = savedRet
+		currentCanThrow = savedThrow
+		inFunction = savedInFn
+		return node
+	}
+
+	func checkCreateDecl(scope Scope, node Node) Node {
+		var cr = node as CreateDecl
+		var crScope = Scope(ScopeKind.Function, scope)
+		for p in cr.params {
+			var pt Type = ctx.typeUnknown
+			if p.typeLiteral != null {
+				var cp = ctx.canonicalizeType(p.typeLiteral.type, crScope)
+				if cp != null { pt = cp }
+				p.typeLiteral.type = pt
+				ensureMaterializedType(crScope, pt, p.typeLiteral.range)
+			}
+			if p.defaultValue != null {
+				p.defaultValue = checkExpr(crScope, p.defaultValue, pt)
+			}
+			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			ps.type = pt
+			crScope.define(ps)
+		}
+
+		var savedRet = currentReturnType
+		var savedThrow = currentCanThrow
+		var savedInFn = inFunction
+
+		currentReturnType = if cr.canThrow: ErrorType(null) else: ctx.typeVoid
+		currentCanThrow = cr.canThrow
+		inFunction = true
+		var checkedBody = checkBlockWithScope(crScope, cr.body)
+		if checkedBody != null { cr.body = checkedBody }
+
+		currentReturnType = savedRet
+		currentCanThrow = savedThrow
+		inFunction = savedInFn
+		return node
+	}
+
+	func checkDestroyDecl(scope Scope, node Node) Node {
+		var ds = node as DestroyDecl
+		var savedRet = currentReturnType
+		var savedThrow = currentCanThrow
+		var savedInFn = inFunction
+
+		currentReturnType = ctx.typeVoid
+		currentCanThrow = false
+		inFunction = true
+		var checkedBody = checkBlock(scope, ds.body, ScopeKind.Function)
+		if checkedBody != null { ds.body = checkedBody }
+
+		currentReturnType = savedRet
+		currentCanThrow = savedThrow
+		inFunction = savedInFn
+		return node
+	}
+
+	func checkPropertyDecl(scope Scope, node Node) Node {
+		var prop = node as PropertyDecl
+		var propType Type = ctx.typeUnknown
+		if prop.typeLiteral != null {
+			var cp = ctx.canonicalizeType(prop.typeLiteral.type, scope)
+			if cp != null { propType = cp }
+			prop.typeLiteral.type = propType
+			ensureMaterializedType(scope, propType, prop.typeLiteral.range)
+		}
+		prop.type = propType
+
+		var savedRet = currentReturnType
+		var savedThrow = currentCanThrow
+		var savedInFn = inFunction
+		inFunction = true
+
+		if prop.hasGetter && prop.getterBody != null {
+			currentReturnType = if prop.getterCanThrow: ErrorType(propType) else: propType
+			currentCanThrow = prop.getterCanThrow
+			var gb = prop.getterBody
+			var cgb = checkBlock(scope, gb, ScopeKind.Function)
+			if cgb != null { prop.getterBody = cgb }
+		}
+		if prop.hasSetter && prop.setterBody != null {
+			var setScope = Scope(ScopeKind.Function, scope)
+			var valSym = SymbolInfo("value", SymbolKind.Param, prop.range)
+			valSym.type = propType
+			setScope.define(valSym)
+
+			currentReturnType = if prop.setterCanThrow: ErrorType(null) else: ctx.typeVoid
+			currentCanThrow = prop.setterCanThrow
+			var sb = prop.setterBody
+			var csb = checkBlockWithScope(setScope, sb)
+			if csb != null { prop.setterBody = csb }
+		}
+
+		currentReturnType = savedRet
+		currentCanThrow = savedThrow
+		inFunction = savedInFn
+		return node
+	}
+
+	func checkClassDecl(scope Scope, node Node) Node {
+		var cl = node as ClassDecl
+		if cl.typeParams.count > 0 { return node }
+		var sym = scope.lookupLocal(cl.name)
+		return checkClassDeclWithSym(scope, node, sym)
+	}
+
+	func checkClassDeclWithSym(scope Scope, node Node, sym SymbolInfo?) Node {
+		var cl = node as ClassDecl
+		if sym != null && sym.type != null {
+			cl.type = sym.type
+		}
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+
+		if cl.baseType != null && cl.baseType.type != null {
+			var cbt = ctx.canonicalizeType(cl.baseType.type, scope)
+			if cbt != null {
+				cl.baseType.type = cbt
+				ensureMaterializedType(scope, cbt, cl.baseType.range)
+			}
+		}
+
+		var savedOwner = currentOwnerType
+		currentOwnerType = sym
+
+		var i = 0
+		while i < cl.members.count {
+			var cm = checkStmt(typeScope, cl.members[i])
+			if cm != null { cl.members[i] = cm }
+			i += 1
+		}
+
+		currentOwnerType = savedOwner
+		return node
+	}
+
+	func checkStructDecl(scope Scope, node Node) Node {
+		var st = node as StructDecl
+		if st.typeParams.count > 0 { return node }
+		var sym = scope.lookupLocal(st.name)
+		return checkStructDeclWithSym(scope, node, sym)
+	}
+
+	func checkStructDeclWithSym(scope Scope, node Node, sym SymbolInfo?) Node {
+		var st = node as StructDecl
+		if sym != null && sym.type != null {
+			st.type = sym.type
+		}
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+
+		var savedOwner = currentOwnerType
+		currentOwnerType = sym
+
+		var i = 0
+		while i < st.members.count {
+			var cm = checkStmt(typeScope, st.members[i])
+			if cm != null { st.members[i] = cm }
+			i += 1
+		}
+
+		currentOwnerType = savedOwner
+		return node
+	}
+
+	func checkUnionDecl(scope Scope, node Node) Node {
+		var un = node as UnionDecl
+		var sym = scope.lookupLocal(un.name)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+
+		var savedOwner = currentOwnerType
+		currentOwnerType = sym
+		var i = 0
+		while i < un.members.count {
+			var cm = checkStmt(typeScope, un.members[i])
+			if cm != null { un.members[i] = cm }
+			i += 1
+		}
+		currentOwnerType = savedOwner
+		return node
+	}
+
+	func checkExpr(scope Scope, expr Node, expectedType Type? = null) Node {
+		switch expr.kind {
+			case .NullLiteral {
+				expr.type = ctx.typeNull
+				return expr
+			}
+			case .BoolLiteral {
+				expr.type = ctx.typeBool
+				return expr
+			}
+			case .ByteLiteral {
+				expr.type = ctx.typeByte
+				return expr
+			}
+			case .IntLiteral {
+				expr.type = ctx.typeInt
+				return expr
+			}
+			case .FloatLiteral {
+				expr.type = ctx.typeFloat
+				return expr
+			}
+			case .StringLiteral {
+				expr.type = ctx.typeString
+				return expr
+			}
+			case .StringInterp {
+				var interp = expr as StringInterp
+				var i = 0
+				while i < interp.parts.count {
+					interp.parts[i] = checkExpr(scope, interp.parts[i], null)
+					i += 1
+				}
+				expr.type = ctx.typeString
+				return expr
+			}
+			case .TypeLiteral {
+				var tl = expr as TypeLiteral
+				tl.type = ctx.canonicalizeType(tl.type, scope)
+				ensureMaterializedType(scope, tl.type, tl.range)
+				return expr
+			}
+			case .ID {
+				var id = expr as ID
+				if id.symbol == "self" && currentOwnerType != null {
+					expr.type = currentOwnerType.type
+					return expr
+				}
+				if id.symbol == "base" && currentOwnerType != null && currentOwnerType.declNode != null &&
+					currentOwnerType.declNode is ClassDecl {
+					var cl = currentOwnerType.declNode as ClassDecl
+					if cl.baseType != null {
+						expr.type = ctx.canonicalizeType(cl.baseType.type, scope)
+						return expr
+					}
+				}
+				var narrowed = lookupNarrowedType(id.symbol)
+				if narrowed != null {
+					expr.type = narrowed
+					return expr
+				}
+				var sym = ctx.lookupSymbol(scope, id.symbol)
+				if sym != null {
+					if sym.kind == SymbolKind.Var && sym.type == null &&
+						sym.declNode != null && sym.declNode is Decl {
+						var ds = sym.getDeclScope()
+						checkStmt(if ds != null: ds else: scope, sym.declNode)
+					}
+					if sym.type != null {
+						var ds = sym.getDeclScope()
+						expr.type = ctx.canonicalizeType(sym.type, if ds != null: ds else: scope)
+					} else {
+						expr.type = ctx.typeUnknown
+					}
+				} else {
+					expr.type = ctx.typeUnknown
+				}
+				return expr
+			}
+			case .ImplicitMember {
+				var im = expr as ImplicitMember
+				var targetType = if expectedType != null: ctx.unwrapOptional(expectedType) else: null
+				var enumSym = if targetType != null: ctx.resolveTypeSymbol(targetType, scope) else: null
+				if enumSym == null || enumSym.kind != SymbolKind.Enum {
+					ctx.reportError(im.range, "cannot infer enum type for implicit member expression")
+					expr.type = ctx.typeUnknown
+					return expr
+				}
+				if enumSym.memberScope == null || enumSym.memberScope.lookupLocal(im.symbol) == null {
+					ctx.reportError(im.range, "enum '\{enumSym.name}' has no member '\{im.symbol}'")
+					expr.type = ctx.typeUnknown
+					return expr
+				}
+				var enumBase Node
+				if enumSym.modulePath.count > 0 {
+					enumBase = ID(im.range, enumSym.modulePath[0])
+					var i = 1
+					while i < enumSym.modulePath.count {
+						enumBase = MemberAccess(im.range, enumBase, enumSym.modulePath[i])
+						i += 1
+					}
+					enumBase = MemberAccess(im.range, enumBase, enumSym.name)
+				} else {
+					enumBase = ID(im.range, enumSym.name)
+				}
+				enumBase.type = enumSym.type
+				var desugared = MemberAccess(im.range, enumBase, im.symbol)
+				desugared.type = enumSym.type
+				return desugared
+			}
+			case .ParenExpr {
+				var pr = expr as ParenExpr
+				var inner = checkExpr(scope, pr.expr, expectedType)
+				pr.expr = inner
+				expr.type = inner.type
+				return expr
+			}
+			case .ListLiteral {
+				return checkListLiteral(scope, expr as ListLiteral, expr, expectedType)
+			}
+			case .HashTableLiteral {
+				return checkHashTableLiteral(scope, expr as HashTableLiteral, expr, expectedType)
+			}
+			case .TupleLiteral {
+				return checkTupleLiteral(scope, expr as TupleLiteral, expr, expectedType)
+			}
+			case .ClosureLiteral {
+				return checkClosureLiteral(scope, expr as ClosureLiteral, expr, expectedType)
+			}
+			case .BinOp {
+				return checkBinOp(scope, expr as BinOp, expr)
+			}
+			case .UnOp {
+				return checkUnOp(scope, expr as UnOp, expr)
+			}
+			case .TypeCheck {
+				var tc = expr as TypeCheck
+				tc.expr = checkExpr(scope, tc.expr, null)
+				tc.typeLiteral.type = ctx.canonicalizeType(tc.typeLiteral.type, scope)
+				ensureMaterializedType(scope, tc.typeLiteral.type, tc.typeLiteral.range)
+				expr.type = ctx.typeBool
+				return expr
+			}
+			case .TypeCast {
+				var tc = expr as TypeCast
+				tc.expr = checkExpr(scope, tc.expr, null)
+				tc.typeLiteral.type = ctx.canonicalizeType(tc.typeLiteral.type, scope)
+				ensureMaterializedType(scope, tc.typeLiteral.type, tc.typeLiteral.range)
+				expr.type = tc.typeLiteral.type
+				return expr
+			}
+			case .MemberAccess {
+				return checkMemberAccess(scope, expr as MemberAccess, expr, true)
+			}
+			case .GenericArgs {
+				return checkGenericArgs(scope, expr as GenericArgs, expr)
+			}
+			case .Call {
+				return checkCall(scope, expr as Call, expr, expectedType)
+			}
+			case .Subscript {
+				return checkSubscript(scope, expr as Subscript, expr)
+			}
+			case .ErrorPropagate {
+				var ep = expr as ErrorPropagate
+				var checkedInner = checkExpr(scope, ep.expr, null)
+				ep.expr = checkedInner
+				if !ctx.isErrorType(checkedInner.type) {
+					ctx.reportError(ep.range, "cannot use '!' on expression that does not return an error")
+					expr.type = if checkedInner.type != null: checkedInner.type else: ctx.typeUnknown
+					return expr
+				}
+				if !currentCanThrow {
+					ctx.reportError(ep.range, "error propagation '!' used in non-throwing function")
+				}
+				var inner = ctx.unwrapError(checkedInner.type)
+				expr.type = if inner != null: inner else: ctx.typeVoid
+				return expr
+			}
+			case .ErrorOr {
+				var eo = expr as ErrorOr
+				var checkedInner = checkExpr(scope, eo.expr, null)
+				eo.expr = checkedInner
+				if !ctx.isErrorType(checkedInner.type) {
+					ctx.reportError(eo.range, "cannot use 'or' on expression that does not return an error")
+					expr.type = if checkedInner.type != null: checkedInner.type else: ctx.typeUnknown
+				} else {
+					var inner = ctx.unwrapError(checkedInner.type)
+					expr.type = if inner != null: inner else: ctx.typeVoid
+				}
+				checkErrorOrHandler(scope, eo.handler)
+				return expr
+			}
+			case .If {
+				return checkIf(scope, expr as If, expr, expectedType)
+			}
+			case .Switch {
+				return checkSwitch(scope, expr as Switch, expr, expectedType)
+			}
+			case {
+				expr.type = ctx.typeUnknown
+				return expr
+			}
+		}
+	}
+
+	func checkErrorOrHandler(scope Scope, handler Node) {
+		if !(handler is Block) { return }
+		var hScope = Scope(ScopeKind.Block, scope)
+		var errVar = SymbolInfo("error", SymbolKind.Var, handler.range)
+		errVar.type = ctx.typeError
+		hScope.define(errVar)
+		checkBlockWithScope(hScope, handler)
+	}
+
+	func checkListLiteral(scope Scope, list ListLiteral, orig Node, expectedType Type?) Node {
+		var exp = if expectedType != null: ctx.canonicalizeType(expectedType, scope) else: null
+		var expElem = if exp != null && ctx.isArrayType(exp): ctx.getArrayElement(exp) else: null
+
+		if list.items.count == 0 {
+			if expElem != null {
+				orig.type = GenericType(UnitType("Array"), [expElem])
+				ensureMaterializedType(scope, orig.type, list.range)
+			} else {
+				ctx.reportError(list.range, "cannot infer element type of empty array literal")
+				orig.type = ctx.typeUnknown
+			}
+			return orig
+		}
+
+		var elemType = expElem
+		var i = 0
+		while i < list.items.count {
+			var item = checkExpr(scope, list.items[i], elemType)
+			list.items[i] = item
+			if elemType == null {
+				elemType = item.type
+			} else if !ctx.isAssignable(elemType, item.type, item) {
+				reportTypeMismatch(item.range, elemType, item.type)
+			}
+			i += 1
+		}
+		var finalElem Type = if elemType != null: elemType else: ctx.typeUnknown
+		orig.type = GenericType(UnitType("Array"), [finalElem])
+		ensureMaterializedType(scope, orig.type, list.range)
+		return orig
+	}
+
+	func checkHashTableLiteral(scope Scope, ht HashTableLiteral, orig Node, expectedType Type?) Node {
+		var exp = if expectedType != null: ctx.canonicalizeType(expectedType, scope) else: null
+		var expKey Type? = null
+		var expVal Type? = null
+		if exp != null && ctx.isHashTableType(exp) {
+			expKey = ctx.getHashTableKey(exp)
+			expVal = ctx.getHashTableValue(exp)
+		}
+
+		if ht.entries.count == 0 {
+			if expKey != null && expVal != null {
+				orig.type = GenericType(UnitType("HashTable"), [expKey, expVal])
+				ensureMaterializedType(scope, orig.type, ht.range)
+			} else {
+				ctx.reportError(ht.range, "cannot infer key/value types of empty hashtable literal")
+				orig.type = ctx.typeUnknown
+			}
+			return orig
+		}
+
+		var kType = expKey
+		var vType = expVal
+		for ent in ht.entries {
+			var kNode = checkExpr(scope, ent.key, kType)
+			var vNode = checkExpr(scope, ent.value, vType)
+			ent.key = kNode
+			ent.value = vNode
+			if kType == null {
+				kType = kNode.type
+			} else if !ctx.isAssignable(kType, kNode.type, kNode) {
+				reportTypeMismatch(kNode.range, kType, kNode.type)
+			}
+			if vType == null {
+				vType = vNode.type
+			} else if !ctx.isAssignable(vType, vNode.type, vNode) {
+				reportTypeMismatch(vNode.range, vType, vNode.type)
+			}
+		}
+		var fk Type = if kType != null: kType else: ctx.typeUnknown
+		var fv Type = if vType != null: vType else: ctx.typeUnknown
+		orig.type = GenericType(UnitType("HashTable"), [fk, fv])
+		ensureMaterializedType(scope, orig.type, ht.range)
+		return orig
+	}
+
+	func checkTupleLiteral(scope Scope, tp TupleLiteral, orig Node, expectedType Type?) Node {
+		var exp = if expectedType != null: ctx.canonicalizeType(expectedType, scope) else: null
+		if exp != null && exp is TupleType {
+			var expTuple = exp as TupleType
+			var allNamed = true
+			for ent in tp.entries {
+				if ent.name.count == 0 {
+					allNamed = false
+					break
+				}
+			}
+			if allNamed {
+				for ent in tp.entries {
+					var fieldExp Type? = null
+					var found = false
+					for el in expTuple.elements {
+						if el.name == ent.name {
+							fieldExp = el.elemType
+							found = true
+							break
+						}
+					}
+					var valNode = checkExpr(scope, ent.value, fieldExp)
+					ent.value = valNode
+					if !found {
+						ctx.reportError(valNode.range, "unknown tuple field '\{ent.name}'")
+					} else if !ctx.isAssignable(fieldExp, valNode.type, valNode) {
+						reportTypeMismatch(valNode.range, fieldExp, valNode.type)
+					}
+				}
+				orig.type = exp
+				return orig
+			}
+		}
+
+		var els [TupleTypeElement] = []
+		var i = 0
+		while i < tp.entries.count {
+			var ent = tp.entries[i]
+			var fieldExp Type? = null
+			if exp != null && exp is TupleType {
+				var expTuple = exp as TupleType
+				if i < expTuple.elements.count {
+					fieldExp = expTuple.elements[i].elemType
+				}
+			}
+			var valNode = checkExpr(scope, ent.value, fieldExp)
+			ent.value = valNode
+			var valType Type = if valNode.type != null: valNode.type else: ctx.typeUnknown
+			els.append(TupleTypeElement(ent.name, valType, null))
+			i += 1
+		}
+		orig.type = TupleType(els)
+		return orig
+	}
+
+	func checkClosureLiteral(scope Scope, cl ClosureLiteral, orig Node, expectedType Type?) Node {
+		var expParams [Type] = []
+		var expRet Type? = null
+
+		if expectedType != null {
+			var exp = ctx.canonicalizeType(expectedType, scope)
+			if exp is ClosureType {
+				var fc = exp as ClosureType
+				expParams = fc.params
+				expRet = fc.returnType
+			} else if exp is GenericType {
+				var gt = exp as GenericType
+				if gt.baseType is MemberType {
+					var mt = gt.baseType as MemberType
+					if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" &&
+						mt.member == "FuncPointer" && gt.args.count >= 1 {
+						var j = 0
+						while j < gt.args.count - 1 {
+							expParams.append(gt.args[j])
+							j += 1
+						}
+						expRet = gt.args[gt.args.count - 1]
+					}
+				}
+			}
+		}
+
+		var clScope = Scope(ScopeKind.Function, scope)
+		var paramTypes [Type] = []
+		var i = 0
+		while i < cl.params.count {
+			var p = cl.params[i]
+			var pt Type
+			if p.typeLiteral != null {
+				var cp = ctx.canonicalizeType(p.typeLiteral.type, clScope)
+				pt = if cp != null: cp else: ctx.typeUnknown
+			} else if i < expParams.count {
+				pt = expParams[i]
+			} else {
+				pt = ctx.typeUnknown
+			}
+			paramTypes.append(pt)
+			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			ps.type = pt
+			clScope.define(ps)
+			i += 1
+		}
+
+		var retType Type? = if cl.returnType != null: ctx.canonicalizeType(cl.returnType.type, clScope) else: expRet
+
+		var clBody = cl.body
+		if clBody is Block {
+			var savedRet = currentReturnType
+			var savedThrow = currentCanThrow
+			var savedInFn = inFunction
+			var savedCollected [Type] = collectedReturnTypes
+
+			currentReturnType = retType
+			currentCanThrow = if retType != null: ctx.isErrorType(retType) else: false
+			inFunction = true
+			collectedReturnTypes = []
+
+			var checkedBody = checkBlockWithScope(clScope, clBody)
+			if checkedBody != null { cl.body = checkedBody }
+
+			if retType == null {
+				if collectedReturnTypes.count == 0 {
+					retType = ctx.typeVoid
+				} else {
+					retType = collectedReturnTypes[0]
+				}
+			}
+
+			currentReturnType = savedRet
+			currentCanThrow = savedThrow
+			inFunction = savedInFn
+			collectedReturnTypes = savedCollected
+		} else {
+			var checkedBody = checkExpr(clScope, clBody, retType)
+			cl.body = checkedBody
+			if retType == null {
+				retType = if checkedBody.type != null: checkedBody.type else: ctx.typeVoid
+			}
+		}
+
+		orig.type = ClosureType(paramTypes, if retType != null: retType else: ctx.typeVoid)
+		return orig
+	}
+
+	func checkBinOp(scope Scope, bo BinOp, orig Node) Node {
+		var leftNode = checkExpr(scope, bo.left, null)
+		bo.left = leftNode
+		var savedNarrow = narrowStack.count
+		if bo.op == Op.LogicAnd || bo.op == Op.LogicOr {
+			var lrFacts = extractNarrowFacts(leftNode)
+			var facts = if bo.op == Op.LogicAnd: lrFacts.thenFacts else: lrFacts.elseFacts
+			for fact in facts { narrowStack.append(fact) }
+		}
+		var rightNode = checkExpr(scope, bo.right, leftNode.type)
+		bo.right = rightNode
+		while narrowStack.count > savedNarrow { narrowStack.remove(narrowStack.count - 1) }
+
+		var lt Type = if leftNode.type != null: leftNode.type else: ctx.typeUnknown
+		var rt Type = if rightNode.type != null: rightNode.type else: ctx.typeUnknown
+
+		switch bo.op {
+			case .Add, .Substract, .Multiply, .Divide {
+				if lt.kind != TypeKind.Unknown && rt.kind != TypeKind.Unknown {
+					if !ctx.isNumericType(lt) || !ctx.isNumericType(rt) {
+						ctx.reportError(bo.range, "arithmetic operator requires numeric operands")
+					} else if !ctx.typeEquals(lt, rt) && !ctx.isAssignable(lt, rt, bo.right) && !ctx.isAssignable(rt, lt, bo.left) {
+						reportTypeMismatch(bo.range, lt, rt)
+					}
+				}
+				orig.type = if lt.kind != TypeKind.Unknown: lt else: rt
+				return orig
+			}
+			case .Modulo, .ShiftLeft, .ShiftRight, .And, .Xor, .Or {
+				if lt.kind != TypeKind.Unknown && rt.kind != TypeKind.Unknown {
+					if !ctx.isIntegerType(lt) || !ctx.isIntegerType(rt) {
+						ctx.reportError(bo.range, "bitwise/modulo operator requires integer operands")
+					}
+				}
+				orig.type = if lt.kind != TypeKind.Unknown: lt else: rt
+				return orig
+			}
+			case .RangeExclusive, .RangeInclusive {
+				if lt.kind != TypeKind.Unknown && rt.kind != TypeKind.Unknown {
+					if !ctx.isIntegerType(lt) || !ctx.isIntegerType(rt) {
+						ctx.reportError(bo.range, "range operator requires integer operands")
+					}
+				}
+				orig.type = GenericType(UnitType("Range"), [ctx.typeInt])
+				return orig
+			}
+			case .Less, .LessEqual, .Greater, .GreaterEqual {
+				if lt.kind != TypeKind.Unknown && rt.kind != TypeKind.Unknown {
+					if !ctx.isNumericType(lt) || !ctx.isNumericType(rt) {
+						ctx.reportError(bo.range, "comparison operator requires numeric operands")
+					}
+				}
+				orig.type = ctx.typeBool
+				return orig
+			}
+			case .Equal, .NotEqual {
+				if lt.kind != TypeKind.Unknown && rt.kind != TypeKind.Unknown {
+					if !ctx.isAssignable(lt, rt, bo.right) && !ctx.isAssignable(rt, lt, bo.left) {
+						reportTypeMismatch(bo.range, lt, rt)
+					}
+				}
+				orig.type = ctx.typeBool
+				return orig
+			}
+			case .LogicAnd, .LogicOr {
+				if !ctx.isAssignable(ctx.typeBool, lt, bo.left) {
+					reportTypeMismatch(bo.left.range, ctx.typeBool, lt)
+				}
+				if !ctx.isAssignable(ctx.typeBool, rt, bo.right) {
+					reportTypeMismatch(bo.right.range, ctx.typeBool, rt)
+				}
+				orig.type = ctx.typeBool
+				return orig
+			}
+			case {
+				orig.type = ctx.typeUnknown
+				return orig
+			}
+		}
+	}
+
+	func checkUnOp(scope Scope, uo UnOp, orig Node) Node {
+		var inner = checkExpr(scope, uo.expr, null)
+		uo.expr = inner
+		var t Type = if inner.type != null: inner.type else: ctx.typeUnknown
+
+		switch uo.op {
+			case .Negate {
+				if t.kind != TypeKind.Unknown && !ctx.isNumericType(t) {
+					ctx.reportError(uo.range, "unary '-' requires numeric operand")
+				}
+				orig.type = t
+				return orig
+			}
+			case .Not {
+				if t.kind != TypeKind.Unknown && !ctx.isIntegerType(t) {
+					ctx.reportError(uo.range, "bitwise '~' requires integer operand")
+				}
+				orig.type = t
+				return orig
+			}
+			case .LogicNot {
+				if !ctx.isAssignable(ctx.typeBool, t, uo.expr) {
+					reportTypeMismatch(uo.expr.range, ctx.typeBool, t)
+				}
+				orig.type = ctx.typeBool
+				return orig
+			}
+			case {
+				orig.type = ctx.typeUnknown
+				return orig
+			}
+		}
+	}
+
+	func checkMemberAccess(scope Scope, ma MemberAccess, orig Node, wrapThrowingGetter Bool) Node {
+		# 1. Module chain
+		var modScope = tryResolveModuleScope(scope, ma.target)
+		if modScope != null {
+			ma.target = checkExpr(scope, ma.target, null)
+			var mSym = modScope.lookupLocal(ma.member)
+			if mSym == null {
+				ctx.reportError(ma.range, "module has no member '\{ma.member}'")
+				orig.type = ctx.typeUnknown
+				return orig
+			}
+			if mSym.kind == SymbolKind.Var && mSym.type == null && mSym.declNode != null && mSym.declNode is Decl {
+				var ds = mSym.getDeclScope()
+				checkStmt(if ds != null: ds else: modScope, mSym.declNode)
+			}
+			orig.type = if mSym.type != null: ctx.canonicalizeType(mSym.type, modScope) else: ctx.typeUnknown
+			return orig
+		}
+
+		# 2. Type name (Enum / BuiltinType)
+		if ma.target is ID {
+			var targetName = (ma.target as ID).symbol
+			var typeSym = ctx.lookupTypeSymbol(scope, targetName)
+			if typeSym != null && (typeSym.kind == SymbolKind.Enum || typeSym.kind == SymbolKind.BuiltinType) {
+				ma.target.type = typeSym.type
+				var mem = ctx.lookupMemberInType(typeSym, ma.member)
+				if mem == null {
+					ctx.reportError(ma.range, "'\{targetName}' has no member '\{ma.member}'")
+					orig.type = ctx.typeUnknown
+					return orig
+				}
+				orig.type = if mem.type != null: mem.type else: typeSym.type
+				return orig
+			}
+		}
+
+		# 3. Value target
+		var checkedTarget = checkExpr(scope, ma.target, null)
+		ma.target = checkedTarget
+
+		var pathKey = buildAccessPath(orig)
+		if pathKey.count > 0 {
+			var narrowed = lookupNarrowedType(pathKey)
+			if narrowed != null {
+				orig.type = narrowed
+				return orig
+			}
+		}
+
+		var tt Type = ctx.typeUnknown
+		if checkedTarget.type != null {
+			var ct = ctx.canonicalizeType(checkedTarget.type, scope)
+			if ct != null { tt = ct }
+		}
+		if tt.kind == TypeKind.Unknown {
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+		if tt.kind == TypeKind.Optional {
+			ctx.reportError(ma.range, "cannot access member on nullable type without null check")
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+
+		# Tuple members
+		if tt is TupleType {
+			var tp = tt as TupleType
+			for el in tp.elements {
+				if el.name == ma.member {
+					orig.type = el.elemType
+					return orig
+				}
+			}
+			if ma.member.count == 1 && ma.member[0] >= 'a' && ma.member[0] <= 'z' {
+				var idx = (ma.member[0] as Int) - ('a' as Int)
+				if idx >= 0 && idx < tp.elements.count {
+					orig.type = tp.elements[idx].elemType
+					return orig
+				}
+			}
+			ctx.reportError(ma.range, "tuple has no field '\{ma.member}'")
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+
+		# C.Pointer<T>.value
+		if tt is GenericType {
+			var gt = tt as GenericType
+			if gt.baseType is MemberType {
+				var mt = gt.baseType as MemberType
+				if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" &&
+					mt.member == "Pointer" && ma.member == "value" && gt.args.count >= 1 {
+					orig.type = gt.args[0]
+					return orig
+				}
+			}
+		}
+
+		# User-defined Class / Struct / Union / BuiltinType
+		var foundMem = lookupMemberInTypeWithSubstitution(scope, tt, ma.member, ma.range)
+		if foundMem.found && foundMem.memSym != null {
+			var mem = foundMem.memSym
+			var memType = foundMem.memberType
+			if wrapThrowingGetter && mem.declNode != null && mem.declNode is PropertyDecl {
+				var prop = mem.declNode as PropertyDecl
+				if prop.getterCanThrow && !ctx.isErrorType(memType) {
+					memType = ErrorType(memType)
+				}
+			}
+			var narrowed = lookupNarrowedType(buildAccessPath(orig))
+			orig.type = if narrowed != null: narrowed else: (if memType != null: memType else: ctx.typeUnknown)
+			return orig
+		}
+
+		ctx.reportError(ma.range, "type '\{typeToString(tt)}' has no member '\{ma.member}'")
+		orig.type = ctx.typeUnknown
+		return orig
+	}
+
+	func tryResolveModuleScope(scope Scope, node Node?) Scope? {
+		if node == null { return null }
+		if node is ID {
+			var name = (node as ID).symbol
+			var sym = ctx.lookupSymbol(scope, name)
+			if sym != null && sym.kind == SymbolKind.Module {
+				return sym.memberScope
+			}
+			if ctx.moduleScopes.has(name) {
+				return ctx.moduleScopes[name]
+			}
+			return null
+		}
+		if node is MemberAccess {
+			var ma = node as MemberAccess
+			var parentMod = tryResolveModuleScope(scope, ma.target)
+			if parentMod != null {
+				var sub = parentMod.lookupLocal(ma.member)
+				if sub != null && sub.kind == SymbolKind.Module {
+					return sub.memberScope
+				}
+			}
+		}
+		return null
+	}
+
+	func resolveCalleeSymbol(scope Scope, node Node?) SymbolInfo? {
+		if node == null { return null }
+		if node is ID {
+			var name = (node as ID).symbol
+			var sym = ctx.lookupSymbol(scope, name)
+			if sym != null { return sym }
+			return ctx.lookupTypeSymbol(scope, name)
+		}
+		if node is MemberAccess {
+			var ma = node as MemberAccess
+			var modScope = tryResolveModuleScope(scope, ma.target)
+			if modScope != null {
+				return modScope.lookupLocal(ma.member)
+			}
+		}
+		return null
+	}
+
+	func checkGenericArgs(scope Scope, ga GenericArgs, orig Node) Node {
+		var checkedTarget = checkExpr(scope, ga.target, null)
+		ga.target = checkedTarget
+		var argTypes [Type] = []
+		for argLit in ga.args {
+			var ct = ctx.canonicalizeType(argLit.type, scope)
+			argLit.type = ct
+			ensureMaterializedType(scope, ct, argLit.range)
+			argTypes.append(if ct != null: ct else: ctx.typeUnknown)
+		}
+
+		# 1. Method call generic args: receiver.method<Args...>
+		if checkedTarget is MemberAccess {
+			var ma = checkedTarget as MemberAccess
+			var modScope = tryResolveModuleScope(scope, ma.target)
+			if modScope == null && ma.target.type != null {
+				var recvType = ctx.canonicalizeType(ma.target.type, scope)
+				var res = findMemberAndOwner(scope, recvType, ma.member, ga.range)
+				if res.found && res.memSym != null && res.memSym.kind == SymbolKind.Func &&
+					res.memSym.declNode != null && res.memSym.declNode is FuncDecl {
+					orig.type = materializeFunc(scope, res.memSym, res.matOwner, res.origOwner, argTypes, ga.range)
+					return orig
+				}
+			}
+		}
+
+		# 2. Top-level / module / local generic function or class/struct
+		var sym = resolveCalleeSymbol(scope, checkedTarget)
+		if sym != null {
+			if sym.kind == SymbolKind.Func && sym.declNode != null && sym.declNode is FuncDecl {
+				orig.type = materializeFunc(scope, sym, null, null, argTypes, ga.range)
+				return orig
+			}
+			if sym.kind == SymbolKind.Class || sym.kind == SymbolKind.Struct {
+				materializeType(scope, sym, argTypes, ga.range)
+				var baseType Type = if sym.type != null: sym.type else: UnitType(sym.name)
+				orig.type = GenericType(baseType, argTypes)
+				return orig
+			}
+		}
+
+		# 3. Builtin C generic types or fallback
+		if checkedTarget.type != null && checkedTarget.type.kind != TypeKind.Unknown {
+			orig.type = GenericType(checkedTarget.type, argTypes)
+		} else {
+			orig.type = ctx.typeUnknown
+		}
+		return orig
+	}
+
+	func checkCall(scope Scope, call Call, orig Node, expectedType Type? = null) Node {
+		# 1. `base(...)`
+		if call.callee is ID && (call.callee as ID).symbol == "base" {
+			if currentOwnerType != null && currentOwnerType.declNode != null && currentOwnerType.declNode is ClassDecl {
+				var cl = currentOwnerType.declNode as ClassDecl
+				var baseSym = if cl.baseType != null: ctx.resolveTypeSymbol(cl.baseType.type, scope) else: null
+				if baseSym != null && baseSym.declNode != null && baseSym.declNode is ClassDecl {
+					var baseBindings [String: Type] = [:]
+					if cl.baseType != null && cl.baseType.type != null && cl.baseType.type is GenericType {
+						var bcl = baseSym.declNode as ClassDecl
+						var gt = cl.baseType.type as GenericType
+						if bcl.typeParams.count == gt.args.count {
+							var i = 0
+							while i < bcl.typeParams.count {
+								baseBindings[bcl.typeParams[i]] = gt.args[i]
+								i += 1
+							}
+						}
+					}
+					checkConstructorArgs(scope, baseSym.declNode as ClassDecl, call, baseBindings)
+				}
+			}
+			orig.type = ctx.typeVoid
+			return orig
+		}
+
+		# 2. Builtin `print(...)`
+		if call.callee is ID && (call.callee as ID).symbol == "print" {
+			var i = 0
+			while i < call.args.count {
+				call.args[i] = checkExpr(scope, call.args[i], null)
+				i += 1
+			}
+			orig.type = ctx.typeVoid
+			return orig
+		}
+
+		# 3. `C.addressOf(x)`
+		if call.callee is MemberAccess {
+			var ma = call.callee as MemberAccess
+			if ma.target is ID && (ma.target as ID).symbol == "C" && ma.member == "addressOf" {
+				var i = 0
+				while i < call.args.count {
+					call.args[i] = checkExpr(scope, call.args[i], null)
+					i += 1
+				}
+				if call.args.count == 1 {
+					var a0Type = call.args[0].type
+					if a0Type != null {
+						orig.type = GenericType(MemberType(UnitType("C"), "Pointer"), [a0Type])
+					} else {
+						orig.type = ctx.typeUnknown
+					}
+				} else {
+					ctx.reportError(call.range, "C.addressOf expects 1 argument")
+					orig.type = ctx.typeUnknown
+				}
+				return orig
+			}
+		}
+
+		# 4. Class / Struct constructor call
+		var calleeNode = call.callee
+		var ga GenericArgs? = null
+		if calleeNode is GenericArgs {
+			var g = calleeNode as GenericArgs
+			ga = g
+			calleeNode = g.target
+		}
+		var typeSym = resolveCalleeSymbol(scope, calleeNode)
+		if typeSym != null && (typeSym.kind == SymbolKind.Class || typeSym.kind == SymbolKind.Struct) {
+			if calleeNode is MemberAccess {
+				calleeNode = checkExpr(scope, calleeNode, null)
+			} else {
+				calleeNode.type = typeSym.type
+			}
+
+			if typeSym.name == "Error" && typeSym.modulePath.count == 0 {
+				var i = 0
+				while i < call.args.count {
+					call.args[i] = checkExpr(scope, call.args[i], ctx.typeString)
+					i += 1
+				}
+				if call.args.count != 1 || !ctx.isAssignable(ctx.typeString, call.args[0].type, call.args[0]) {
+					ctx.reportError(call.range, "Error() expects 1 String argument")
+				}
+				orig.type = ctx.typeError
+				return orig
+			}
+
+			var typeParams [String] = []
+			if typeSym.declNode != null {
+				if typeSym.declNode is ClassDecl {
+					typeParams = (typeSym.declNode as ClassDecl).typeParams
+				} else if typeSym.declNode is StructDecl {
+					typeParams = (typeSym.declNode as StructDecl).typeParams
+				}
+			}
+
+			var ctorBindings [String: Type] = [:]
+			var constructedType Type? = typeSym.type
+
+			if ga != null {
+				var argTypes [Type] = []
+				for argLit in ga.args {
+					var ct = ctx.canonicalizeType(argLit.type, scope)
+					argLit.type = ct
+					ensureMaterializedType(scope, ct, argLit.range)
+					argTypes.append(if ct != null: ct else: ctx.typeUnknown)
+				}
+				materializeType(scope, typeSym, argTypes, ga.range)
+				if typeParams.count == argTypes.count {
+					var i = 0
+					while i < typeParams.count {
+						ctorBindings[typeParams[i]] = argTypes[i]
+						i += 1
+					}
+				}
+				var baseType Type = if typeSym.type != null: typeSym.type else: UnitType(typeSym.name)
+				constructedType = GenericType(baseType, argTypes)
+				ga.type = constructedType
+			} else if (typeSym.name == "Box" || typeSym.name == "WeakRef") && typeSym.modulePath.count == 0 {
+				var inferredT Type? = null
+				if expectedType != null {
+					var expCan = ctx.canonicalizeType(expectedType, scope)
+					if expCan != null && expCan is GenericType {
+						var expGt = expCan as GenericType
+						if expGt.args.count == 1 { inferredT = expGt.args[0] }
+					}
+				}
+				if call.args.count >= 1 {
+					var checkedArg0 = checkExpr(scope, call.args[0], inferredT)
+					call.args[0] = checkedArg0
+					if inferredT == null && checkedArg0.type != null && checkedArg0.type.kind != TypeKind.Unknown {
+						inferredT = ctx.canonicalizeType(checkedArg0.type, scope)
+						if typeSym.name == "WeakRef" && inferredT != null && inferredT is OptionalType {
+							inferredT = (inferredT as OptionalType).inner
+						}
+					}
+				}
+				if inferredT != null && inferredT.kind != TypeKind.Unknown {
+					var argTypes [Type] = [inferredT]
+					materializeType(scope, typeSym, argTypes, call.range)
+					ctorBindings["T"] = inferredT
+					var baseType Type = if typeSym.type != null: typeSym.type else: UnitType(typeSym.name)
+					constructedType = GenericType(baseType, argTypes)
+					var gaArgs [TypeLiteral] = [TypeLiteral(call.callee.range, inferredT)]
+					var newGa = GenericArgs(call.callee.range, calleeNode, gaArgs)
+					newGa.type = constructedType
+					call.callee = newGa
+				} else {
+					ctx.reportError(call.callee.range, "cannot infer generic type argument")
+				}
+			} else if typeParams.count > 0 {
+				ctx.reportError(call.callee.range, "generic type requires type arguments")
+			}
+
+			var ctorThrows = false
+			if typeSym.declNode != null {
+				if typeSym.declNode is ClassDecl {
+					ctorThrows = checkConstructorArgs(scope, typeSym.declNode as ClassDecl, call, ctorBindings)
+				} else if typeSym.declNode is StructDecl {
+					ctorThrows = checkStructConstructorArgs(scope, typeSym.declNode as StructDecl, call, ctorBindings, typeSym.isForeign)
+				}
+			} else {
+				var i = 0
+				while i < call.args.count {
+					call.args[i] = checkExpr(scope, call.args[i], null)
+					i += 1
+				}
+			}
+			orig.type = if ctorThrows: ErrorType(constructedType) else: constructedType
+			return orig
+		}
+
+		# 5. General callable
+		var checkedCallee = checkExpr(scope, call.callee, null)
+		call.callee = checkedCallee
+		var fnDecl = findFuncDeclForCallee(scope, checkedCallee)
+		if fnDecl != null && fnDecl.typeParams.count > 0 && !(checkedCallee is GenericArgs) {
+			ctx.reportError(checkedCallee.range, "generic function requires type arguments")
+		}
+		var calleeType Type = ctx.typeUnknown
+		if checkedCallee.type != null {
+			var ct = ctx.canonicalizeType(checkedCallee.type, scope)
+			if ct != null { calleeType = ct }
+		}
+
+		if calleeType.kind == TypeKind.Unknown {
+			var i = 0
+			while i < call.args.count {
+				call.args[i] = checkExpr(scope, call.args[i], null)
+				i += 1
+			}
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+
+		if !(calleeType is ClosureType) {
+			var i = 0
+			while i < call.args.count {
+				call.args[i] = checkExpr(scope, call.args[i], null)
+				i += 1
+			}
+			ctx.reportError(checkedCallee.range, "expression is not callable")
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+
+		var clType = calleeType as ClosureType
+		var maxArgs = clType.params.count
+		var minArgs = maxArgs
+		if fnDecl != null {
+			minArgs = 0
+			var j = 0
+			while j < fnDecl.params.count {
+				if fnDecl.params[j].defaultValue == null { minArgs = j + 1 }
+				j += 1
+			}
+		}
+
+		var i = 0
+		while i < call.args.count {
+			var expArg Type? = if i < maxArgs: clType.params[i] else: null
+			var checkedArg = checkExpr(scope, call.args[i], expArg)
+			call.args[i] = checkedArg
+			if expArg != null && !ctx.isAssignable(expArg, checkedArg.type, checkedArg) {
+				reportTypeMismatch(checkedArg.range, expArg, checkedArg.type)
+			}
+			i += 1
+		}
+
+		if call.args.count < minArgs || call.args.count > maxArgs {
+			ctx.reportError(call.range, "incorrect number of arguments in call")
+		}
+
+		orig.type = clType.returnType
+		return orig
+	}
+
+	func findCreateInClass(cl ClassDecl, scope Scope) CreateDecl? {
+		for m in cl.members {
+			if m is CreateDecl {
+				return m as CreateDecl
+			}
+		}
+		if cl.baseType != null {
+			var baseSym = ctx.resolveTypeSymbol(cl.baseType.type, scope)
+			if baseSym != null && cl.baseType.type != null && cl.baseType.type is GenericType {
+				var gt = cl.baseType.type as GenericType
+				var matBase = materializeType(scope, baseSym, gt.args, cl.baseType.range)
+				if matBase != null { baseSym = matBase }
+			}
+			if baseSym != null && baseSym.declNode != null && baseSym.declNode is ClassDecl {
+				return findCreateInClass(baseSym.declNode as ClassDecl, scope)
+			}
+		}
+		return null
+	}
+
+	func checkCreateArgs(scope Scope, cr CreateDecl?, call Call, bindings [String: Type]) Bool {
+		if cr == null {
+			var i = 0
+			while i < call.args.count {
+				call.args[i] = checkExpr(scope, call.args[i], null)
+				i += 1
+			}
+			if call.args.count > 0 {
+				ctx.reportError(call.range, "constructor takes 0 arguments")
+			}
+			return false
+		}
+		var maxArgs = cr.params.count
+		var minArgs = 0
+		var i = 0
+		while i < cr.params.count {
+			if cr.params[i].defaultValue == null { minArgs = i + 1 }
+			i += 1
+		}
+		i = 0
+		while i < call.args.count {
+			var exp Type? = null
+			if i < maxArgs && cr.params[i].typeLiteral != null {
+				var tl = cr.params[i].typeLiteral
+				if tl != null {
+					exp = ctx.substituteType(tl.type, bindings)
+					exp = ctx.canonicalizeType(exp, scope)
+				}
+			}
+			var checkedArg = checkExpr(scope, call.args[i], exp)
+			call.args[i] = checkedArg
+			if exp != null && !ctx.isAssignable(exp, checkedArg.type, checkedArg) {
+				reportTypeMismatch(checkedArg.range, exp, checkedArg.type)
+			}
+			i += 1
+		}
+		if call.args.count < minArgs || call.args.count > maxArgs {
+			ctx.reportError(call.range, "incorrect number of arguments in constructor call")
+		}
+		return cr.canThrow
+	}
+
+	func checkConstructorArgs(scope Scope, cl ClassDecl, call Call, bindings [String: Type]) Bool {
+		return checkCreateArgs(scope, findCreateInClass(cl, scope), call, bindings)
+	}
+
+	func checkStructConstructorArgs(scope Scope, st StructDecl, call Call, bindings [String: Type], isForeign Bool = false) Bool {
+		var cr CreateDecl? = null
+		var fields [Decl] = []
+		for m in st.members {
+			if m is CreateDecl {
+				cr = m as CreateDecl
+				break
+			}
+			if m is Decl {
+				fields.append(m as Decl)
+			}
+		}
+		if cr == null && isForeign && call.args.count > 0 {
+			if call.args.count > fields.count {
+				ctx.reportError(call.range, "too many arguments in foreign struct initializer")
+			}
+			var i = 0
+			while i < call.args.count {
+				var exp Type? = null
+				if i < fields.count {
+					var fld = fields[i]
+					if fld.type != null {
+						exp = fld.type
+					} else if fld.typeLiteral != null {
+						exp = ctx.canonicalizeType(fld.typeLiteral.type, scope)
+					}
+				}
+				var checkedArg = checkExpr(scope, call.args[i], exp)
+				call.args[i] = checkedArg
+				if exp != null && !ctx.isAssignable(exp, checkedArg.type, checkedArg) {
+					reportTypeMismatch(checkedArg.range, exp, checkedArg.type)
+				}
+				i += 1
+			}
+			return false
+		}
+		return checkCreateArgs(scope, cr, call, bindings)
+	}
+
+	func findFuncDeclForCallee(scope Scope, callee Node?) FuncDecl? {
+		if callee == null { return null }
+		var target Node = callee
+		if target is GenericArgs {
+			target = (target as GenericArgs).target
+		}
+		if target is ID {
+			var sym = ctx.lookupSymbol(scope, (target as ID).symbol)
+			if sym != null && sym.declNode != null && sym.declNode is FuncDecl {
+				return sym.declNode as FuncDecl
+			}
+		} else if target is MemberAccess {
+			var ma = target as MemberAccess
+			var modScope = tryResolveModuleScope(scope, ma.target)
+			if modScope != null {
+				var sym = modScope.lookupLocal(ma.member)
+				if sym != null && sym.declNode != null && sym.declNode is FuncDecl {
+					return sym.declNode as FuncDecl
+				}
+			}
+			var typeSym = ctx.resolveTypeSymbol(ma.target.type, scope)
+			if typeSym != null {
+				var mem = ctx.lookupMemberInType(typeSym, ma.member)
+				if mem != null && mem.declNode != null && mem.declNode is FuncDecl {
+					return mem.declNode as FuncDecl
+				}
+			}
+		}
+		return null
+	}
+
+	func checkSubscript(scope Scope, sub Subscript, orig Node) Node {
+		var target = checkExpr(scope, sub.target, null)
+		sub.target = target
+		var tt Type = ctx.typeUnknown
+		if target.type != null {
+			var ct = ctx.canonicalizeType(target.type, scope)
+			if ct != null { tt = ct }
+		}
+
+		if tt.kind == TypeKind.Unknown {
+			sub.index = checkExpr(scope, sub.index, null)
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+		if ctx.isArrayType(tt) {
+			var arrElem = ctx.getArrayElement(tt)
+			var idxNode = checkExpr(scope, sub.index, ctx.typeInt)
+			sub.index = idxNode
+			if !ctx.isAssignable(ctx.typeInt, idxNode.type, idxNode) {
+				reportTypeMismatch(idxNode.range, ctx.typeInt, idxNode.type)
+			}
+			orig.type = if arrElem != null: arrElem else: ctx.typeUnknown
+			return orig
+		}
+		if ctx.isHashTableType(tt) {
+			var htKey = ctx.getHashTableKey(tt)
+			var htVal = ctx.getHashTableValue(tt)
+			var idxNode = checkExpr(scope, sub.index, htKey)
+			sub.index = idxNode
+			if !ctx.isAssignable(htKey, idxNode.type, idxNode) {
+				reportTypeMismatch(idxNode.range, htKey, idxNode.type)
+			}
+			orig.type = if htVal != null: htVal else: ctx.typeUnknown
+			return orig
+		}
+		if ctx.typeEquals(tt, ctx.typeString) {
+			var idxNode = checkExpr(scope, sub.index, ctx.typeInt)
+			sub.index = idxNode
+			if !ctx.isAssignable(ctx.typeInt, idxNode.type, idxNode) {
+				reportTypeMismatch(idxNode.range, ctx.typeInt, idxNode.type)
+			}
+			orig.type = ctx.typeByte
+			return orig
+		}
+		if tt is GenericType {
+			var gt = tt as GenericType
+			if gt.baseType is MemberType {
+				var mt = gt.baseType as MemberType
+				if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" &&
+					mt.member == "Array" && gt.args.count >= 1 {
+					sub.index = checkExpr(scope, sub.index, ctx.typeInt)
+					orig.type = gt.args[0]
+					return orig
+				}
+			}
+		}
+
+		sub.index = checkExpr(scope, sub.index, null)
+		ctx.reportError(sub.range, "type is not subscriptable")
+		orig.type = ctx.typeUnknown
+		return orig
+	}
+
+	func checkIf(scope Scope, ifn If, orig Node, expectedType Type?) Node {
+		var cond = checkExpr(scope, ifn.condition, ctx.typeBool)
+		ifn.condition = cond
+		if !ctx.isAssignable(ctx.typeBool, cond.type, cond) {
+			reportTypeMismatch(cond.range, ctx.typeBool, cond.type)
+		}
+
+		var facts = extractNarrowFacts(cond)
+		var savedNarrowCount = narrowStack.count
+		for f in facts.thenFacts { narrowStack.append(f) }
+		var checkedThen = checkBranch(scope, ifn.thenBranch, expectedType)
+		if checkedThen != null { ifn.thenBranch = checkedThen }
+		while narrowStack.count > savedNarrowCount { narrowStack.remove(narrowStack.count - 1) }
+
+		if ifn.elseBranch != null {
+			for f in facts.elseFacts { narrowStack.append(f) }
+			var ebIn = ifn.elseBranch
+			var checkedElse = checkBranch(scope, ebIn, expectedType)
+			if checkedElse != null { ifn.elseBranch = checkedElse }
+			while narrowStack.count > savedNarrowCount { narrowStack.remove(narrowStack.count - 1) }
+		}
+
+		if ifn.elseBranch != null && !(ifn.thenBranch is Block) && !(ifn.elseBranch is Block) {
+			var eb = ifn.elseBranch
+			var thenT Type = if ifn.thenBranch.type != null: ifn.thenBranch.type else: ctx.typeVoid
+			var elseT Type = if eb.type != null: eb.type else: ctx.typeVoid
+			var chosen Type = thenT
+			if !ctx.isAssignable(thenT, elseT, eb) {
+				if ctx.isAssignable(elseT, thenT, ifn.thenBranch) {
+					chosen = elseT
+				} else if ctx.typeEquals(thenT, ctx.typeNull) && !ctx.typeEquals(elseT, ctx.typeNull) {
+					chosen = if ctx.isOptionalType(elseT): elseT else: OptionalType(elseT)
+				} else if ctx.typeEquals(elseT, ctx.typeNull) && !ctx.typeEquals(thenT, ctx.typeNull) {
+					chosen = if ctx.isOptionalType(thenT): thenT else: OptionalType(thenT)
+				} else {
+					var foundCommon = false
+					var curType = ctx.canonicalizeType(thenT, scope)
+					if ctx.isOptionalType(curType) {
+						curType = ctx.unwrapOptional(curType)
+					}
+					var guard = 0
+					while curType != null && guard < 64 {
+						guard += 1
+						var curSym = ctx.resolveTypeSymbol(curType, scope)
+						if curSym == null || curSym.kind != SymbolKind.Class ||
+							curSym.declNode == null || !(curSym.declNode is ClassDecl) {
+							break
+						}
+						var cl = curSym.declNode as ClassDecl
+						if cl.baseType == null || cl.baseType.type == null {
+							break
+						}
+						var ds = curSym.getDeclScope()
+						var nextType = ctx.canonicalizeType(cl.baseType.type, if ds != null: ds else: scope)
+						if nextType != null {
+							var cand Type = if ctx.isOptionalType(thenT) || ctx.isOptionalType(elseT): OptionalType(nextType) else: nextType
+							if ctx.isAssignable(cand, elseT, eb) {
+								chosen = cand
+								foundCommon = true
+								break
+							}
+						}
+						curType = nextType
+					}
+					if !foundCommon && expectedType != null && !ctx.isVoidType(expectedType) &&
+						ctx.isAssignable(expectedType, thenT, ifn.thenBranch) &&
+						ctx.isAssignable(expectedType, elseT, eb) {
+						chosen = expectedType
+					}
+				}
+			}
+			orig.type = chosen
+			if !ctx.isAssignable(orig.type, elseT, eb) {
+				reportTypeMismatch(eb.range, orig.type, elseT)
+			}
+		} else {
+			orig.type = ctx.typeVoid
+		}
+		return orig
+	}
+
+	func checkSwitch(scope Scope, sw Switch, orig Node, expectedType Type?) Node {
+		var targetNode = checkExpr(scope, sw.target, null)
+		sw.target = targetNode
+		var resultType Type? = null
+		var hasExprBodies = false
+
+		for sc in sw.cases {
+			var j = 0
+			while j < sc.patterns.count {
+				var pNode = checkExpr(scope, sc.patterns[j], targetNode.type)
+				sc.patterns[j] = pNode
+				if !ctx.isAssignable(targetNode.type, pNode.type, pNode) {
+					reportTypeMismatch(pNode.range, targetNode.type, pNode.type)
+				}
+				j += 1
+			}
+			var checkedBody = checkBranch(scope, sc.body, expectedType)
+			if checkedBody != null { sc.body = checkedBody }
+			if !(sc.body is Block) {
+				hasExprBodies = true
+				if resultType == null {
+					resultType = sc.body.type
+				} else if !ctx.isAssignable(resultType, sc.body.type, sc.body) {
+					reportTypeMismatch(sc.body.range, resultType, sc.body.type)
+				}
+			}
+		}
+
+		orig.type = if hasExprBodies && resultType != null: resultType else: ctx.typeVoid
+		return orig
+	}
+
+	func checkBranch(scope Scope, branch Node?, expectedType Type?) Node? {
+		if branch == null { return null }
+		if branch is Block {
+			return checkBlock(scope, branch, ScopeKind.Block)
+		}
+		return checkExpr(scope, branch, expectedType)
+	}
+
+	func buildAccessPath(node Node?) String {
+		if node == null { return "" }
+		if node is ID {
+			return (node as ID).symbol
+		}
+		if node is MemberAccess {
+			var ma = node as MemberAccess
+			var basePath = buildAccessPath(ma.target)
+			if basePath.count == 0 { return "" }
+			return "\{basePath}.\{ma.member}"
+		}
+		return ""
+	}
+
+	func lookupNarrowedType(path String) Type? {
+		var i = narrowStack.count - 1
+		while i >= 0 {
+			if narrowStack[i].path == path {
+				return narrowStack[i].type
+			}
+			i -= 1
+		}
+		return null
+	}
+
+	func branchAlwaysExits(branch Node?) Bool {
+		if branch == null { return false }
+		if branch is Return || branch is Break || branch is Continue {
+			return true
+		}
+		if branch is Block {
+			var blk = branch as Block
+			return blk.body.count > 0 && branchAlwaysExits(blk.body[blk.body.count - 1])
+		}
+		if branch is If {
+			var ifn = branch as If
+			return ifn.elseBranch != null && branchAlwaysExits(ifn.thenBranch) && branchAlwaysExits(ifn.elseBranch)
+		}
+		return false
+	}
+
+	func extractNarrowFacts(cond Node?) (thenFacts [NarrowFact], elseFacts [NarrowFact]) {
+		var thenFacts [NarrowFact] = []
+		var elseFacts [NarrowFact] = []
+		if cond == null { return (thenFacts: thenFacts, elseFacts: elseFacts) }
+		if cond is ParenExpr {
+			return extractNarrowFacts((cond as ParenExpr).expr)
+		}
+		if cond is UnOp {
+			var uo = cond as UnOp
+			if uo.op == Op.LogicNot {
+				var sub = extractNarrowFacts(uo.expr)
+				return (thenFacts: sub.elseFacts, elseFacts: sub.thenFacts)
+			}
+			return (thenFacts: thenFacts, elseFacts: elseFacts)
+		}
+		if cond is TypeCheck {
+			var tc = cond as TypeCheck
+			var path = buildAccessPath(tc.expr)
+			if path.count > 0 && tc.typeLiteral.type != null {
+				thenFacts.append(NarrowFact(path, tc.typeLiteral.type))
+			}
+			return (thenFacts: thenFacts, elseFacts: elseFacts)
+		}
+		if cond is BinOp {
+			var bo = cond as BinOp
+			if bo.op == Op.LogicAnd {
+				var l = extractNarrowFacts(bo.left)
+				var r = extractNarrowFacts(bo.right)
+				for f in l.thenFacts { thenFacts.append(f) }
+				for f in r.thenFacts { thenFacts.append(f) }
+				return (thenFacts: thenFacts, elseFacts: elseFacts)
+			}
+			if bo.op == Op.LogicOr {
+				var l = extractNarrowFacts(bo.left)
+				var r = extractNarrowFacts(bo.right)
+				for f in l.elseFacts { elseFacts.append(f) }
+				for f in r.elseFacts { elseFacts.append(f) }
+				return (thenFacts: thenFacts, elseFacts: elseFacts)
+			}
+			if bo.op == Op.NotEqual || bo.op == Op.Equal {
+				var exprSide Node? = null
+				var isNullCheck = false
+				if bo.right is NullLiteral {
+					exprSide = bo.left
+					isNullCheck = true
+				} else if bo.left is NullLiteral {
+					exprSide = bo.right
+					isNullCheck = true
+				}
+				if isNullCheck && exprSide != null && ctx.isOptionalType(exprSide.type) {
+					var path = buildAccessPath(exprSide)
+					if path.count > 0 {
+						var unwrapped = ctx.unwrapOptional(exprSide.type)
+						if unwrapped != null {
+							if bo.op == Op.NotEqual {
+								thenFacts.append(NarrowFact(path, unwrapped))
+							} else {
+								elseFacts.append(NarrowFact(path, unwrapped))
+							}
+						}
+					}
+				}
+			}
+		}
+		return (thenFacts: thenFacts, elseFacts: elseFacts)
+	}
+
+	func checkTypeDefaults(scope Scope, t Type?) {
+		if t == null { return }
+		if t is TupleType {
+			var tt = t as TupleType
+			for el in tt.elements {
+				if el.defaultValue != null {
+					var fieldType = ctx.canonicalizeType(el.elemType, scope)
+					var checkedDef = checkExpr(scope, el.defaultValue, fieldType)
+					el.defaultValue = checkedDef
+					if !ctx.isAssignable(fieldType, checkedDef.type, el.defaultValue) {
+						reportTypeMismatch(checkedDef.range, fieldType, checkedDef.type)
+					}
+				}
+			}
+		} else if t is ParenType {
+			checkTypeDefaults(scope, (t as ParenType).inner)
+		}
+	}
+
+	func reportTypeMismatch(range Range, expected Type?, actual Type?) {
+		ctx.reportError(range, "type mismatch: expected '\{typeToString(expected)}', got '\{typeToString(actual)}'")
+	}
+
+	# ---- Generic Materialization & AST Cloning ----
+
+	func buildInstantiationKey(declNode Node, ownerArgs [Type], args [Type]) String {
+		var key = ptrKey(declNode)
+		if ownerArgs.count > 0 {
+			key.append("[")
+			var i = 0
+			while i < ownerArgs.count {
+				if i > 0 { key.append(",") }
+				key.append(typeToString(ownerArgs[i]))
+				i += 1
+			}
+			key.append("]")
+		}
+		key.append("<")
+		var j = 0
+		while j < args.count {
+			if j > 0 { key.append(",") }
+			key.append(typeToString(args[j]))
+			j += 1
+		}
+		key.append(">")
+		return key
+	}
+
+	func ensureMaterializedType(scope Scope, t Type?, range Range) {
+		if t == null { return }
+		switch t.kind {
+			case .Generic {
+				var gt = t as GenericType
+				ensureMaterializedType(scope, gt.baseType, range)
+				for a in gt.args {
+					ensureMaterializedType(scope, a, range)
+				}
+				var baseSym = ctx.resolveTypeSymbol(gt.baseType, scope)
+				if baseSym != null && (baseSym.kind == SymbolKind.Class || baseSym.kind == SymbolKind.Struct) &&
+					baseSym.declNode != null {
+					materializeType(scope, baseSym, gt.args, range)
+				}
+			}
+			case .Optional {
+				ensureMaterializedType(scope, (t as OptionalType).inner, range)
+			}
+			case .Error {
+				ensureMaterializedType(scope, (t as ErrorType).inner, range)
+			}
+			case .Array {
+				ensureMaterializedType(scope, (t as ArrayType).element, range)
+			}
+			case .HashTable {
+				var ht = t as HashTableType
+				ensureMaterializedType(scope, ht.key, range)
+				ensureMaterializedType(scope, ht.value, range)
+			}
+			case .Paren {
+				ensureMaterializedType(scope, (t as ParenType).inner, range)
+			}
+			case .Tuple {
+				var tt = t as TupleType
+				for el in tt.elements {
+					ensureMaterializedType(scope, el.elemType, range)
+				}
+			}
+			case .Closure {
+				var ct = t as ClosureType
+				for p in ct.params {
+					ensureMaterializedType(scope, p, range)
+				}
+				ensureMaterializedType(scope, ct.returnType, range)
+			}
+			case {}
+		}
+	}
+
+	func findMemberAndOwner(
+		scope Scope,
+		receiverType Type?,
+		memberName String,
+		range Range
+	) (found Bool, origOwner SymbolInfo?, matOwner SymbolInfo?, memSym SymbolInfo?, memberType Type?) {
+		var curType = receiverType
+		var guard = 0
+		while curType != null && guard < 64 {
+			guard += 1
+			var curSym = ctx.resolveTypeSymbol(curType, scope)
+			if curSym == null { break }
+
+			var bindings [String: Type] = [:]
+			var matSym SymbolInfo? = null
+
+			if curType is GenericType &&
+				(curSym.kind == SymbolKind.Class || curSym.kind == SymbolKind.Struct) &&
+				curSym.declNode != null {
+				var gt = curType as GenericType
+				matSym = materializeType(scope, curSym, gt.args, range)
+
+				var tparams [String] = []
+				if curSym.declNode is ClassDecl {
+					tparams = (curSym.declNode as ClassDecl).typeParams
+				} else if curSym.declNode is StructDecl {
+					tparams = (curSym.declNode as StructDecl).typeParams
+				}
+				if tparams.count == gt.args.count {
+					var i = 0
+					while i < tparams.count {
+						bindings[tparams[i]] = gt.args[i]
+						i += 1
+					}
+				}
+			}
+
+			var searchSym = if matSym != null: matSym else: curSym
+			if searchSym.memberScope != null {
+				var msScope = searchSym.memberScope
+				var direct = msScope.lookupLocal(memberName)
+				if direct != null {
+					var mt Type? = if direct.type != null: direct.type else: ctx.typeUnknown
+					if matSym == null && bindings.count > 0 {
+						mt = ctx.substituteType(mt, bindings)
+					}
+					var canonMt = ctx.canonicalizeType(mt, msScope)
+					return (found: true, origOwner: curSym, matOwner: searchSym, memSym: direct, memberType: canonMt)
+				}
+			}
+
+			if curSym.declNode != null && curSym.declNode is ClassDecl {
+				var cl = curSym.declNode as ClassDecl
+				if cl.baseType != null && cl.baseType.type != null {
+					var nextType = ctx.substituteType(cl.baseType.type, bindings)
+					var ds = curSym.getDeclScope()
+					curType = ctx.canonicalizeType(nextType, if ds != null: ds else: scope)
+					continue
+				}
+			}
+			break
+		}
+		return (found: false, origOwner: null, matOwner: null, memSym: null, memberType: null)
+	}
+
+	func lookupMemberInTypeWithSubstitution(
+		scope Scope,
+		receiverType Type?,
+		memberName String,
+		range Range
+	) (found Bool, memSym SymbolInfo?, memberType Type?) {
+		var r = findMemberAndOwner(scope, receiverType, memberName, range)
+		return (found: r.found, memSym: r.memSym, memberType: r.memberType)
+	}
+
+	func materializeType(useScope Scope, baseSym SymbolInfo?, args [Type], range Range) SymbolInfo? {
+		if baseSym == null || baseSym.declNode == null { return null }
+		var declNode = baseSym.declNode
+
+		var typeParams [String] = []
+		if declNode is ClassDecl {
+			typeParams = (declNode as ClassDecl).typeParams
+		} else if declNode is StructDecl {
+			typeParams = (declNode as StructDecl).typeParams
+		} else {
+			return null
+		}
+
+		if typeParams.count == 0 {
+			if args.count > 0 {
+				ctx.reportError(range, "type is not generic")
+			}
+			return null
+		}
+		if args.count != typeParams.count {
+			ctx.reportError(range, "incorrect number of generic type arguments")
+			return null
+		}
+		if baseSym.name == "WeakRef" && baseSym.modulePath.count == 0 && args.count == 1 {
+			if args[0].kind != TypeKind.Unknown && !ctx.isReferenceType(args[0], useScope) {
+				ctx.reportError(range, "WeakRef type argument must be a reference type")
+			}
+		}
+		for a in args {
+			if a.kind == TypeKind.Unknown || ctx.containsGenericParam(useScope, a) {
+				return null
+			}
+		}
+
+		var emptyOwnerArgs [Type] = []
+		var key = buildInstantiationKey(declNode, emptyOwnerArgs, args)
+		if materializedTypes.has(key) {
+			return materializedTypes[key]
+		}
+
+		var bindings [String: Type] = [:]
+		var i = 0
+		while i < typeParams.count {
+			bindings[typeParams[i]] = args[i]
+			i += 1
+		}
+
+		var clonedDecl = cloneAndSubRootDecl(declNode, bindings)
+		var baseType Type = if baseSym.type != null: baseSym.type else: UnitType(baseSym.name)
+		var matSym = SymbolInfo(baseSym.name, baseSym.kind, baseSym.range)
+		matSym.type = GenericType(baseType, args)
+		matSym.declNode = clonedDecl
+		var baseDs = baseSym.getDeclScope()
+		var declSc = if baseDs != null: baseDs else: ctx.rootScope
+		matSym.setDeclScope(declSc)
+		matSym.modulePath = baseSym.modulePath
+		matSym.isOpen = baseSym.isOpen
+		var memSc = Scope(ScopeKind.TypeBody, declSc)
+		memSc.setOwnerType(matSym)
+		matSym.memberScope = memSc
+
+		var members [Node] = []
+		if clonedDecl is ClassDecl {
+			var c = clonedDecl as ClassDecl
+			c.typeParams = []
+			c.materializedTypeArgs = args
+			c.modulePath = baseSym.modulePath
+			c.type = matSym.type
+			members = c.members
+		} else if clonedDecl is StructDecl {
+			var s = clonedDecl as StructDecl
+			s.typeParams = []
+			s.materializedTypeArgs = args
+			s.modulePath = baseSym.modulePath
+			s.type = matSym.type
+			members = s.members
+		}
+
+		for m in members {
+			if m is Decl {
+				var dl = m as Decl
+				var ms = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
+				ms.declNode = m
+				ms.setDeclScope(memSc)
+				ms.ownerTypeName = matSym.name
+				ms.modulePath = matSym.modulePath
+				if dl.typeLiteral != null {
+					ms.type = ctx.canonicalizeType(dl.typeLiteral.type, memSc)
+				}
+				memSc.define(ms)
+			} else if m is PropertyDecl {
+				var prop = m as PropertyDecl
+				var ms = SymbolInfo(prop.symbol, SymbolKind.Property, prop.range)
+				ms.declNode = m
+				ms.setDeclScope(memSc)
+				ms.ownerTypeName = matSym.name
+				ms.modulePath = matSym.modulePath
+				if prop.typeLiteral != null {
+					ms.type = ctx.canonicalizeType(prop.typeLiteral.type, memSc)
+				}
+				memSc.define(ms)
+			} else if m is FuncDecl {
+				var fn = m as FuncDecl
+				var ms = SymbolInfo(fn.name, SymbolKind.Func, fn.range)
+				ms.declNode = m
+				ms.setDeclScope(memSc)
+				ms.ownerTypeName = matSym.name
+				ms.modulePath = matSym.modulePath
+				ms.isOpen = fn.isOpen
+				ms.isOverride = fn.isOverride
+
+				var sigScope = Scope(ScopeKind.Function, memSc)
+				for tp in fn.typeParams {
+					var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+					gp.type = UnitType(tp)
+					sigScope.define(gp)
+				}
+				ms.type = buildFuncType(sigScope, fn)
+				memSc.define(ms)
+			}
+		}
+
+		materializedTypes[key] = matSym
+
+		var savedOwner = currentOwnerType
+		var savedRet = currentReturnType
+		var savedThrow = currentCanThrow
+		var savedInFn = inFunction
+		var savedNarrow [NarrowFact] = narrowStack
+		var savedCollected [Type] = collectedReturnTypes
+
+		narrowStack = []
+		collectedReturnTypes = []
+		inFunction = false
+		currentReturnType = null
+		currentCanThrow = true
+
+		if clonedDecl is ClassDecl {
+			checkClassDeclWithSym(declSc, clonedDecl, matSym)
+		} else {
+			checkStructDeclWithSym(declSc, clonedDecl, matSym)
+		}
+
+		currentOwnerType = savedOwner
+		currentReturnType = savedRet
+		currentCanThrow = savedThrow
+		inFunction = savedInFn
+		narrowStack = savedNarrow
+		collectedReturnTypes = savedCollected
+
+		materializedTopDecls.append(clonedDecl)
+		return matSym
+	}
+
+	func materializeFunc(
+		useScope Scope,
+		fnSym SymbolInfo?,
+		ownerMatSym SymbolInfo?,
+		origOwnerSym SymbolInfo?,
+		methodArgs [Type],
+		range Range
+	) Type {
+		if fnSym == null || fnSym.declNode == null || !(fnSym.declNode is FuncDecl) {
+			return ctx.typeUnknown
+		}
+		var fn = fnSym.declNode as FuncDecl
+		if fn.typeParams.count == 0 {
+			if methodArgs.count > 0 {
+				ctx.reportError(range, "function is not generic")
+			}
+			return if fnSym.type != null: fnSym.type else: ctx.typeUnknown
+		}
+		if methodArgs.count != fn.typeParams.count {
+			ctx.reportError(range, "incorrect number of generic type arguments")
+			return ctx.typeUnknown
+		}
+		for a in methodArgs {
+			if a.kind == TypeKind.Unknown || ctx.containsGenericParam(useScope, a) {
+				return if fnSym.type != null: fnSym.type else: ctx.typeUnknown
+			}
+		}
+
+		var ownerArgs [Type] = []
+		var bindings [String: Type] = [:]
+		if ownerMatSym != null && ownerMatSym.type != null && ownerMatSym.type is GenericType {
+			ownerArgs = (ownerMatSym.type as GenericType).args
+			if origOwnerSym != null && origOwnerSym.declNode != null {
+				var ownerParams [String] = []
+				if origOwnerSym.declNode is ClassDecl {
+					ownerParams = (origOwnerSym.declNode as ClassDecl).typeParams
+				} else if origOwnerSym.declNode is StructDecl {
+					ownerParams = (origOwnerSym.declNode as StructDecl).typeParams
+				}
+				if ownerParams.count == ownerArgs.count {
+					var i = 0
+					while i < ownerParams.count {
+						bindings[ownerParams[i]] = ownerArgs[i]
+						i += 1
+					}
+				}
+			}
+		}
+		var i = 0
+		while i < fn.typeParams.count {
+			bindings[fn.typeParams[i]] = methodArgs[i]
+			i += 1
+		}
+
+		var key = buildInstantiationKey(fn, ownerArgs, methodArgs)
+		if materializedFuncs.has(key) {
+			return materializedFuncs[key]
+		}
+
+		var fnDs = fnSym.getDeclScope()
+		var defScope = if ownerMatSym != null && ownerMatSym.memberScope != null: ownerMatSym.memberScope else: (if fnDs != null: fnDs else: ctx.rootScope)
+		var clonedNode = cloneAndSubRootDecl(fn, bindings)
+		var clonedFn = clonedNode as FuncDecl
+		clonedFn.typeParams = []
+		clonedFn.materializedTypeArgs = methodArgs
+		clonedFn.modulePath = fnSym.modulePath
+
+		var concreteType = buildFuncType(defScope, clonedFn)
+		materializedFuncs[key] = concreteType
+
+		var savedOwner = currentOwnerType
+		var savedRet = currentReturnType
+		var savedThrow = currentCanThrow
+		var savedInFn = inFunction
+		var savedNarrow [NarrowFact] = narrowStack
+		var savedCollected [Type] = collectedReturnTypes
+
+		if ownerMatSym != null {
+			currentOwnerType = ownerMatSym
+		}
+		narrowStack = []
+		collectedReturnTypes = []
+
+		checkFuncDecl(defScope, clonedNode)
+
+		currentOwnerType = savedOwner
+		currentReturnType = savedRet
+		currentCanThrow = savedThrow
+		inFunction = savedInFn
+		narrowStack = savedNarrow
+		collectedReturnTypes = savedCollected
+
+		if ownerMatSym != null && ownerMatSym.declNode != null {
+			if ownerMatSym.declNode is ClassDecl {
+				(ownerMatSym.declNode as ClassDecl).members.append(clonedNode)
+			} else if ownerMatSym.declNode is StructDecl {
+				(ownerMatSym.declNode as StructDecl).members.append(clonedNode)
+			}
+		} else if origOwnerSym != null && origOwnerSym.declNode != null {
+			if origOwnerSym.declNode is ClassDecl {
+				(origOwnerSym.declNode as ClassDecl).members.append(clonedNode)
+			} else if origOwnerSym.declNode is StructDecl {
+				(origOwnerSym.declNode as StructDecl).members.append(clonedNode)
+			}
+		} else {
+			materializedTopDecls.append(clonedNode)
+		}
+
+		return if clonedFn.type != null: clonedFn.type else: concreteType
+	}
+
+	func filterBindings(bindings [String: Type], shadowed [String]) [String: Type] {
+		if shadowed.count == 0 || bindings.count == 0 { return bindings }
+		var filtered [String: Type] = bindings
+		for s in shadowed {
+			filtered.remove(s)
+		}
+		return filtered
+	}
+
+	func cloneAndSubReqTypeLit(tl TypeLiteral, bindings [String: Type]) TypeLiteral {
+		return TypeLiteral(tl.range, ctx.substituteType(tl.type, bindings))
+	}
+
+	func cloneAndSubTypeLit(tl TypeLiteral?, bindings [String: Type]) TypeLiteral? {
+		if tl == null { return null }
+		return TypeLiteral(tl.range, ctx.substituteType(tl.type, bindings))
+	}
+
+	func cloneAndSubParams(params [FuncParam], bindings [String: Type]) [FuncParam] {
+		var out [FuncParam] = []
+		for p in params {
+			out.append(FuncParam(
+				p.range,
+				p.name,
+				cloneAndSubTypeLit(p.typeLiteral, bindings),
+				cloneAndSubOptNode(p.defaultValue, bindings)
+			))
+		}
+		return out
+	}
+
+	func cloneAndSubOptNode(node Node?, bindings [String: Type]) Node? {
+		if node == null { return null }
+		return cloneAndSubNode(node, bindings)
+	}
+
+	func cloneAndSubRootDecl(node Node, bindings [String: Type]) Node {
+		if node is FuncDecl {
+			var fn = node as FuncDecl
+			return FuncDecl(
+				fn.range,
+				fn.name,
+				fn.typeParams,
+				cloneAndSubParams(fn.params, bindings),
+				cloneAndSubTypeLit(fn.returnType, bindings),
+				fn.canThrow,
+				fn.isOpen,
+				fn.isOverride,
+				cloneAndSubNode(fn.body, bindings)
+			)
+		}
+		if node is ClassDecl {
+			var cl = node as ClassDecl
+			var members [Node] = []
+			for m in cl.members {
+				members.append(cloneAndSubNode(m, bindings))
+			}
+			return ClassDecl(
+				cl.range,
+				cl.name,
+				cl.typeParams,
+				cl.isOpen,
+				cloneAndSubTypeLit(cl.baseType, bindings),
+				members
+			)
+		}
+		if node is StructDecl {
+			var st = node as StructDecl
+			var members [Node] = []
+			for m in st.members {
+				members.append(cloneAndSubNode(m, bindings))
+			}
+			return StructDecl(st.range, st.name, st.typeParams, members)
+		}
+		return cloneAndSubNode(node, bindings)
+	}
+
+	func cloneAndSubNode(node Node, bindings [String: Type]) Node {
+		var r = node.range
+		switch node.kind {
+			case .Block {
+				var b = node as Block
+				var body [Node] = []
+				for st in b.body {
+					body.append(cloneAndSubNode(st, bindings))
+				}
+				return Block(r, body)
+			}
+			case .NullLiteral { return NullLiteral(r) }
+			case .BoolLiteral { return BoolLiteral(r, (node as BoolLiteral).value) }
+			case .ByteLiteral { return ByteLiteral(r, (node as ByteLiteral).value) }
+			case .IntLiteral { return IntLiteral(r, (node as IntLiteral).value) }
+			case .FloatLiteral { return FloatLiteral(r, (node as FloatLiteral).value) }
+			case .StringLiteral { return StringLiteral(r, (node as StringLiteral).value) }
+			case .StringInterp {
+				var s = node as StringInterp
+				var parts [Node] = []
+				for p in s.parts {
+					parts.append(cloneAndSubNode(p, bindings))
+				}
+				return StringInterp(r, parts)
+			}
+			case .ListLiteral {
+				var l = node as ListLiteral
+				var items [Node] = []
+				for it in l.items {
+					items.append(cloneAndSubNode(it, bindings))
+				}
+				return ListLiteral(r, items)
+			}
+			case .HashTableLiteral {
+				var h = node as HashTableLiteral
+				var entries [HashTableEntry] = []
+				for ent in h.entries {
+					entries.append(HashTableEntry(cloneAndSubNode(ent.key, bindings), cloneAndSubNode(ent.value, bindings)))
+				}
+				return HashTableLiteral(r, entries)
+			}
+			case .TupleLiteral {
+				var t = node as TupleLiteral
+				var entries [TupleEntry] = []
+				for ent in t.entries {
+					entries.append(TupleEntry(ent.name, cloneAndSubNode(ent.value, bindings)))
+				}
+				return TupleLiteral(r, entries)
+			}
+			case .ParenExpr {
+				return ParenExpr(r, cloneAndSubNode((node as ParenExpr).expr, bindings))
+			}
+			case .TypeLiteral {
+				return cloneAndSubReqTypeLit(node as TypeLiteral, bindings)
+			}
+			case .ClosureLiteral {
+				var c = node as ClosureLiteral
+				var ps [ClosureParam] = []
+				for p in c.params {
+					ps.append(ClosureParam(p.range, p.name, cloneAndSubTypeLit(p.typeLiteral, bindings)))
+				}
+				return ClosureLiteral(r, ps, cloneAndSubTypeLit(c.returnType, bindings), cloneAndSubNode(c.body, bindings))
+			}
+			case .ID { return ID(r, (node as ID).symbol) }
+			case .ImplicitMember { return ImplicitMember(r, (node as ImplicitMember).symbol) }
+			case .BinOp {
+				var bo = node as BinOp
+				return BinOp(r, bo.op, cloneAndSubNode(bo.left, bindings), cloneAndSubNode(bo.right, bindings))
+			}
+			case .UnOp {
+				var uo = node as UnOp
+				return UnOp(r, uo.op, cloneAndSubNode(uo.expr, bindings))
+			}
+			case .TypeCheck {
+				var tc = node as TypeCheck
+				return TypeCheck(r, cloneAndSubNode(tc.expr, bindings), cloneAndSubReqTypeLit(tc.typeLiteral, bindings))
+			}
+			case .TypeCast {
+				var tc = node as TypeCast
+				return TypeCast(r, cloneAndSubNode(tc.expr, bindings), cloneAndSubReqTypeLit(tc.typeLiteral, bindings))
+			}
+			case .MemberAccess {
+				var ma = node as MemberAccess
+				return MemberAccess(r, cloneAndSubNode(ma.target, bindings), ma.member)
+			}
+			case .GenericArgs {
+				var ga = node as GenericArgs
+				var args [TypeLiteral] = []
+				for a in ga.args {
+					args.append(cloneAndSubReqTypeLit(a, bindings))
+				}
+				return GenericArgs(r, cloneAndSubNode(ga.target, bindings), args)
+			}
+			case .Call {
+				var c = node as Call
+				var args [Node] = []
+				for a in c.args {
+					args.append(cloneAndSubNode(a, bindings))
+				}
+				return Call(r, cloneAndSubNode(c.callee, bindings), args)
+			}
+			case .Subscript {
+				var s = node as Subscript
+				return Subscript(r, cloneAndSubNode(s.target, bindings), cloneAndSubNode(s.index, bindings))
+			}
+			case .ErrorPropagate {
+				return ErrorPropagate(r, cloneAndSubNode((node as ErrorPropagate).expr, bindings))
+			}
+			case .ErrorOr {
+				var eo = node as ErrorOr
+				return ErrorOr(r, cloneAndSubNode(eo.expr, bindings), cloneAndSubNode(eo.handler, bindings))
+			}
+			case .Decl {
+				var dl = node as Decl
+				return Decl(r, dl.symbol, cloneAndSubTypeLit(dl.typeLiteral, bindings), cloneAndSubOptNode(dl.value, bindings))
+			}
+			case .Assign {
+				var asgn = node as Assign
+				return Assign(r, cloneAndSubNode(asgn.target, bindings), cloneAndSubNode(asgn.value, bindings))
+			}
+			case .AssignSelf {
+				var asgn = node as AssignSelf
+				return AssignSelf(r, asgn.op, cloneAndSubNode(asgn.target, bindings), cloneAndSubNode(asgn.value, bindings))
+			}
+			case .Return {
+				return Return(r, cloneAndSubOptNode((node as Return).value, bindings))
+			}
+			case .Break {
+				return Break(r, cloneAndSubOptNode((node as Break).depth, bindings))
+			}
+			case .Continue {
+				return Continue(r, cloneAndSubOptNode((node as Continue).depth, bindings))
+			}
+			case .If {
+				var ifn = node as If
+				return If(r, cloneAndSubNode(ifn.condition, bindings), cloneAndSubNode(ifn.thenBranch, bindings), cloneAndSubOptNode(ifn.elseBranch, bindings))
+			}
+			case .Switch {
+				var sw = node as Switch
+				var cases [SwitchCase] = []
+				for sc in sw.cases {
+					var pats [Node] = []
+					for pat in sc.patterns {
+						pats.append(cloneAndSubNode(pat, bindings))
+					}
+					cases.append(SwitchCase(sc.range, pats, cloneAndSubNode(sc.body, bindings)))
+				}
+				return Switch(r, cloneAndSubNode(sw.target, bindings), cases)
+			}
+			case .While {
+				var wh = node as While
+				return While(r, cloneAndSubNode(wh.condition, bindings), cloneAndSubNode(wh.body, bindings))
+			}
+			case .For {
+				var fr = node as For
+				return For(r, fr.varName, cloneAndSubNode(fr.iterable, bindings), cloneAndSubNode(fr.body, bindings))
+			}
+			case .FuncDecl {
+				var fn = node as FuncDecl
+				var inner = filterBindings(bindings, fn.typeParams)
+				return FuncDecl(
+					r,
+					fn.name,
+					fn.typeParams,
+					cloneAndSubParams(fn.params, inner),
+					cloneAndSubTypeLit(fn.returnType, inner),
+					fn.canThrow,
+					fn.isOpen,
+					fn.isOverride,
+					cloneAndSubNode(fn.body, inner)
+				)
+			}
+			case .CreateDecl {
+				var cr = node as CreateDecl
+				return CreateDecl(r, cloneAndSubParams(cr.params, bindings), cr.canThrow, cloneAndSubNode(cr.body, bindings))
+			}
+			case .DestroyDecl {
+				return DestroyDecl(r, cloneAndSubNode((node as DestroyDecl).body, bindings))
+			}
+			case .PropertyDecl {
+				var p = node as PropertyDecl
+				return PropertyDecl(
+					r,
+					p.symbol,
+					cloneAndSubTypeLit(p.typeLiteral, bindings),
+					p.hasGetter,
+					p.getterCanThrow,
+					cloneAndSubOptNode(p.getterBody, bindings),
+					p.hasSetter,
+					p.setterCanThrow,
+					cloneAndSubOptNode(p.setterBody, bindings)
+				)
+			}
+			case .StructDecl {
+				var st = node as StructDecl
+				var inner = filterBindings(bindings, st.typeParams)
+				var members [Node] = []
+				for m in st.members {
+					members.append(cloneAndSubNode(m, inner))
+				}
+				return StructDecl(r, st.name, st.typeParams, members)
+			}
+			case .UnionDecl {
+				var un = node as UnionDecl
+				var members [Node] = []
+				for m in un.members {
+					members.append(cloneAndSubNode(m, bindings))
+				}
+				return UnionDecl(r, un.name, members)
+			}
+			case .ClassDecl {
+				var cl = node as ClassDecl
+				var inner = filterBindings(bindings, cl.typeParams)
+				var members [Node] = []
+				for m in cl.members {
+					members.append(cloneAndSubNode(m, inner))
+				}
+				return ClassDecl(r, cl.name, cl.typeParams, cl.isOpen, cloneAndSubTypeLit(cl.baseType, inner), members)
+			}
+			case .EnumDecl {
+				var en = node as EnumDecl
+				var members [EnumMember] = []
+				for m in en.members {
+					members.append(EnumMember(m.range, m.name, cloneAndSubOptNode(m.value, bindings)))
+				}
+				return EnumDecl(r, en.name, members)
+			}
+			case .TypeAliasDecl {
+				var ta = node as TypeAliasDecl
+				var inner = filterBindings(bindings, ta.typeParams)
+				return TypeAliasDecl(r, ta.name, ta.typeParams, cloneAndSubReqTypeLit(ta.typeLiteral, inner))
+			}
+			case {
+				return node
+			}
+		}
+	}
+}

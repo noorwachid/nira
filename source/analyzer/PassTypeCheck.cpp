@@ -342,7 +342,13 @@ struct TypeCheckImpl {
 				if (!ctx.isAssignable(ctx.typeBool, wh->condition->type, wh->condition)) {
 					reportTypeMismatch(wh->condition->range, ctx.typeBool, wh->condition->type);
 				}
+				wx::List<NarrowFact> thenFacts;
+				wx::List<NarrowFact> elseFacts;
+				extractNarrowFacts(wh->condition, thenFacts, elseFacts);
+				int savedNarrowCount = narrowStack.count();
+				for (int i = 0; i < thenFacts.count(); i++) narrowStack.append(thenFacts[i]);
 				wh->body = checkBlock(scope, wh->body, ScopeKind::Loop);
+				while (narrowStack.count() > savedNarrowCount) narrowStack.removeLast();
 				return stmt;
 			}
 
@@ -457,7 +463,14 @@ struct TypeCheckImpl {
 				ctx.error(asgn->range, "assignment to throwing property must handle error with '!' or 'or'");
 			}
 		} else {
+			wx::Ref<SymbolInfo> idSym;
+			if (asgn->target != nullptr && asgn->target->kind == NodeKind::ID) {
+				idSym = ctx.lookupSymbol(scope, static_cast<ID*>(asgn->target.ptr())->symbol);
+			}
 			asgn->target = checkExpr(scope, asgn->target);
+			if (idSym != nullptr && idSym->type != nullptr) {
+				asgn->target->type = ctx.canonicalizeType(idSym->type, idSym->declScope ? idSym->declScope : scope);
+			}
 		}
 
 		if (!isLValue(asgn->target)) {
@@ -501,9 +514,42 @@ struct TypeCheckImpl {
 		for (int i = 0; i < blk->body.count(); i++) {
 			populateDeclSignature(blockScope, blk->body[i]);
 		}
+		int savedNarrowCount = narrowStack.count();
 		for (int i = 0; i < blk->body.count(); i++) {
 			blk->body[i] = checkStmt(blockScope, blk->body[i]);
+			wx::Ref<Node> st = blk->body[i];
+			if (st != nullptr && st->kind == NodeKind::If) {
+				auto* ifn = static_cast<If*>(st.ptr());
+				wx::List<NarrowFact> thenFacts;
+				wx::List<NarrowFact> elseFacts;
+				extractNarrowFacts(ifn->condition, thenFacts, elseFacts);
+				if (ifn->elseBranch == nullptr && branchAlwaysExits(ifn->thenBranch)) {
+					for (int n = 0; n < elseFacts.count(); n++) narrowStack.append(elseFacts[n]);
+				} else if (ifn->elseBranch != nullptr) {
+					bool tExits = branchAlwaysExits(ifn->thenBranch);
+					bool eExits = branchAlwaysExits(ifn->elseBranch);
+					if (tExits && !eExits) {
+						for (int n = 0; n < elseFacts.count(); n++) narrowStack.append(elseFacts[n]);
+					} else if (eExits && !tExits) {
+						for (int n = 0; n < thenFacts.count(); n++) narrowStack.append(thenFacts[n]);
+					}
+				}
+			} else if (st != nullptr && st->kind == NodeKind::Assign) {
+				auto* as = static_cast<Assign*>(st.ptr());
+				wx::String path = buildAccessPath(as->target);
+				if (!path.isEmpty() && as->value != nullptr &&
+					(as->value->kind == NodeKind::NullLiteral || ctx.isOptionalType(as->value->type))) {
+					wx::String prefix = path;
+					prefix.append(".");
+					for (int n = narrowStack.count() - 1; n >= savedNarrowCount; n--) {
+						if (narrowStack[n].path == path || narrowStack[n].path.startsWith(prefix)) {
+							narrowStack.remove(n);
+						}
+					}
+				}
+			}
 		}
+		while (narrowStack.count() > savedNarrowCount) narrowStack.removeLast();
 		return blockNode;
 	}
 
@@ -1151,7 +1197,15 @@ struct TypeCheckImpl {
 
 	wx::Ref<Node> checkBinOp(Scope* scope, BinOp* bo, wx::Ref<Node> const& orig) {
 		bo->left = checkExpr(scope, bo->left);
+		int savedNarrow = narrowStack.count();
+		if (bo->op == Op::LogicAnd || bo->op == Op::LogicOr) {
+			wx::List<NarrowFact> lThen, lElse;
+			extractNarrowFacts(bo->left, lThen, lElse);
+			wx::List<NarrowFact> const& facts = (bo->op == Op::LogicAnd) ? lThen : lElse;
+			for (int i = 0; i < facts.count(); i++) narrowStack.append(facts[i]);
+		}
 		bo->right = checkExpr(scope, bo->right, bo->left->type);
+		while (narrowStack.count() > savedNarrow) narrowStack.removeLast();
 
 		wx::Ref<Type> lt = bo->left->type;
 		wx::Ref<Type> rt = bo->right->type;
@@ -1379,7 +1433,8 @@ struct TypeCheckImpl {
 					memType = new ErrorType(memType);
 				}
 			}
-			orig->type = memType ? memType : ctx.typeUnknown;
+			wx::Ref<Type> narrowed = lookupNarrowedType(buildAccessPath(orig));
+			orig->type = narrowed ? narrowed : (memType ? memType : ctx.typeUnknown);
 			return orig;
 		}
 
@@ -1910,9 +1965,53 @@ struct TypeCheckImpl {
 		}
 
 		if (ifn->elseBranch != nullptr && ifn->thenBranch->kind != NodeKind::Block && ifn->elseBranch->kind != NodeKind::Block) {
-			orig->type = ifn->thenBranch->type ? ifn->thenBranch->type : ctx.typeVoid;
-			if (!ctx.isAssignable(orig->type, ifn->elseBranch->type, ifn->elseBranch)) {
-				reportTypeMismatch(ifn->elseBranch->range, orig->type, ifn->elseBranch->type);
+			wx::Ref<Type> thenT = ifn->thenBranch->type ? ifn->thenBranch->type : ctx.typeVoid;
+			wx::Ref<Type> elseT = ifn->elseBranch->type ? ifn->elseBranch->type : ctx.typeVoid;
+			wx::Ref<Type> chosen = thenT;
+			if (!ctx.isAssignable(thenT, elseT, ifn->elseBranch)) {
+				if (ctx.isAssignable(elseT, thenT, ifn->thenBranch)) {
+					chosen = elseT;
+				} else if (ctx.typeEquals(thenT, ctx.typeNull) && !ctx.typeEquals(elseT, ctx.typeNull)) {
+					chosen = ctx.isOptionalType(elseT) ? elseT : wx::Ref<Type>(new OptionalType(elseT));
+				} else if (ctx.typeEquals(elseT, ctx.typeNull) && !ctx.typeEquals(thenT, ctx.typeNull)) {
+					chosen = ctx.isOptionalType(thenT) ? thenT : wx::Ref<Type>(new OptionalType(thenT));
+				} else {
+					bool foundCommon = false;
+					wx::Ref<Type> curType = ctx.canonicalizeType(thenT, scope);
+					if (ctx.isOptionalType(curType)) {
+						curType = ctx.unwrapOptional(curType);
+					}
+					int guard = 0;
+					while (curType != nullptr && guard < 64) {
+						guard++;
+						wx::Ref<SymbolInfo> curSym = ctx.resolveTypeSymbol(curType, scope);
+						if (curSym == nullptr || curSym->kind != SymbolKind::Class ||
+							curSym->declNode == nullptr || curSym->declNode->kind != NodeKind::ClassDecl) {
+							break;
+						}
+						auto* cl = static_cast<ClassDecl*>(curSym->declNode.ptr());
+						if (cl->baseType == nullptr || cl->baseType->type == nullptr) {
+							break;
+						}
+						wx::Ref<Type> nextType = ctx.canonicalizeType(cl->baseType->type, curSym->declScope ? curSym->declScope : scope);
+						wx::Ref<Type> cand = (ctx.isOptionalType(thenT) || ctx.isOptionalType(elseT)) ? wx::Ref<Type>(new OptionalType(nextType)) : nextType;
+						if (ctx.isAssignable(cand, elseT, ifn->elseBranch)) {
+							chosen = cand;
+							foundCommon = true;
+							break;
+						}
+						curType = nextType;
+					}
+					if (!foundCommon && expectedType != nullptr && !ctx.isVoidType(expectedType) &&
+						ctx.isAssignable(expectedType, thenT, ifn->thenBranch) &&
+						ctx.isAssignable(expectedType, elseT, ifn->elseBranch)) {
+						chosen = expectedType;
+					}
+				}
+			}
+			orig->type = chosen;
+			if (!ctx.isAssignable(orig->type, elseT, ifn->elseBranch)) {
+				reportTypeMismatch(ifn->elseBranch->range, orig->type, elseT);
 			}
 		} else {
 			orig->type = ctx.typeVoid;
@@ -1981,8 +2080,35 @@ struct TypeCheckImpl {
 		return nullptr;
 	}
 
+	bool branchAlwaysExits(wx::Ref<Node> const& branch) const {
+		if (branch == nullptr) return false;
+		if (branch->kind == NodeKind::Return || branch->kind == NodeKind::Break || branch->kind == NodeKind::Continue) {
+			return true;
+		}
+		if (branch->kind == NodeKind::Block) {
+			auto* blk = static_cast<Block*>(branch.ptr());
+			return !blk->body.isEmpty() && branchAlwaysExits(blk->body.getLast());
+		}
+		if (branch->kind == NodeKind::If) {
+			auto* ifn = static_cast<If*>(branch.ptr());
+			return ifn->elseBranch != nullptr && branchAlwaysExits(ifn->thenBranch) && branchAlwaysExits(ifn->elseBranch);
+		}
+		return false;
+	}
+
 	void extractNarrowFacts(wx::Ref<Node> const& cond, wx::List<NarrowFact>& thenFacts, wx::List<NarrowFact>& elseFacts) {
 		if (cond == nullptr) return;
+		if (cond->kind == NodeKind::ParenExpr) {
+			extractNarrowFacts(static_cast<ParenExpr*>(cond.ptr())->expr, thenFacts, elseFacts);
+			return;
+		}
+		if (cond->kind == NodeKind::UnOp) {
+			auto* uo = static_cast<UnOp*>(cond.ptr());
+			if (uo->op == Op::LogicNot) {
+				extractNarrowFacts(uo->expr, elseFacts, thenFacts);
+			}
+			return;
+		}
 		if (cond->kind == NodeKind::TypeCheck) {
 			auto* tc = static_cast<TypeCheck*>(cond.ptr());
 			wx::String path = buildAccessPath(tc->expr);
@@ -1993,6 +2119,18 @@ struct TypeCheckImpl {
 		}
 		if (cond->kind == NodeKind::BinOp) {
 			auto* bo = static_cast<BinOp*>(cond.ptr());
+			if (bo->op == Op::LogicAnd) {
+				wx::List<NarrowFact> unused1, unused2;
+				extractNarrowFacts(bo->left, thenFacts, unused1);
+				extractNarrowFacts(bo->right, thenFacts, unused2);
+				return;
+			}
+			if (bo->op == Op::LogicOr) {
+				wx::List<NarrowFact> unused1, unused2;
+				extractNarrowFacts(bo->left, unused1, elseFacts);
+				extractNarrowFacts(bo->right, unused2, elseFacts);
+				return;
+			}
 			if (bo->op == Op::NotEqual || bo->op == Op::Equal) {
 				wx::Ref<Node> exprSide;
 				bool isNullCheck = false;

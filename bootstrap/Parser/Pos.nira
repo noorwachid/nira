@@ -1,0 +1,23 @@
+struct Pos {
+	var line Int = 0
+	var column Int = 0
+
+	create(line Int = 0, column Int = 0) {
+		self.line = line
+		self.column = column
+	}
+}
+
+struct Range {
+	var start Pos
+	var end Pos
+
+	create(start Pos = Pos(0, 0), end Pos = Pos(0, 0)) {
+		self.start = start
+		self.end = end
+	}
+}
+
+func mergeRange(a Range, b Range) Range {
+	return Range(a.start, b.end)
+}

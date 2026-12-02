@@ -1,0 +1,159 @@
+enum TypeKind {
+	Unknown,
+	Unit,
+	Member,
+	Generic,
+	Optional,
+	Error,
+	Array,
+	HashTable,
+	Paren,
+	Tuple,
+	Closure,
+	ConstInt,
+}
+
+func typeKindName(kind TypeKind) String {
+	switch kind {
+		case .Unknown { return "Unknown" }
+		case .Unit { return "Unit" }
+		case .Member { return "Member" }
+		case .Generic { return "Generic" }
+		case .Optional { return "Optional" }
+		case .Error { return "Error" }
+		case .Array { return "Array" }
+		case .HashTable { return "HashTable" }
+		case .Paren { return "Paren" }
+		case .Tuple { return "Tuple" }
+		case .Closure { return "Closure" }
+		case .ConstInt { return "ConstInt" }
+	}
+	return "Unknown"
+}
+
+open class Type {
+	var kind TypeKind
+
+	create(kind TypeKind) {
+		self.kind = kind
+	}
+}
+
+class UnitType : Type {
+	var symbol String
+
+	create(symbol String) {
+		base(TypeKind.Unit)
+		self.symbol = symbol
+	}
+}
+
+class MemberType : Type {
+	var baseType Type
+	var member String
+
+	create(baseType Type, member String) {
+		base(TypeKind.Member)
+		self.baseType = baseType
+		self.member = member
+	}
+}
+
+class GenericType : Type {
+	var baseType Type
+	var args [Type]
+
+	create(baseType Type, args [Type]) {
+		base(TypeKind.Generic)
+		self.baseType = baseType
+		self.args = args
+	}
+}
+
+class OptionalType : Type {
+	var inner Type
+
+	create(inner Type) {
+		base(TypeKind.Optional)
+		self.inner = inner
+	}
+}
+
+class ErrorType : Type {
+	var inner Type?
+
+	create(inner Type?) {
+		base(TypeKind.Error)
+		self.inner = inner
+	}
+}
+
+class ArrayType : Type {
+	var element Type
+
+	create(element Type) {
+		base(TypeKind.Array)
+		self.element = element
+	}
+}
+
+class HashTableType : Type {
+	var key Type
+	var value Type
+
+	create(key Type, value Type) {
+		base(TypeKind.HashTable)
+		self.key = key
+		self.value = value
+	}
+}
+
+class ParenType : Type {
+	var inner Type
+
+	create(inner Type) {
+		base(TypeKind.Paren)
+		self.inner = inner
+	}
+}
+
+class TupleTypeElement {
+	var name String
+	var elemType Type
+	var defaultValue Node?
+
+	create(name String, elemType Type, defaultValue Node? = null) {
+		self.name = name
+		self.elemType = elemType
+		self.defaultValue = defaultValue
+	}
+}
+
+class TupleType : Type {
+	var elements [TupleTypeElement]
+
+	create(elements [TupleTypeElement]) {
+		base(TypeKind.Tuple)
+		self.elements = elements
+	}
+}
+
+class ClosureType : Type {
+	var params [Type]
+	var returnType Type
+
+	create(params [Type], returnType Type) {
+		base(TypeKind.Closure)
+		self.params = params
+		self.returnType = returnType
+	}
+}
+
+class ConstIntType : Type {
+	var value Int
+
+	create(value Int) {
+		base(TypeKind.ConstInt)
+		self.value = value
+	}
+}

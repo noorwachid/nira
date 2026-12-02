@@ -1,4 +1,4 @@
-# nira -l raylib -o window CRaylib.nira && ./window
+# nira -l raylib -o window HelloRaylib.nira && ./window
 
 foreign C {
 	struct Color {

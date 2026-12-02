@@ -1,21 +1,2 @@
+# Nira Programming Language
 
-
-- `source/parser`: convert source text to AST
-- `source/analyzer`:
-  - Core pass, convert AST to HIR (desuggaring)
-    - `SymbolResolver`, check for name conflict
-    - `TypeResolver`, check for type mismatch
-    - Materialize generic
-    - Convert closure to class and heap value capture (boxed)
-  - HIR optimization pass
-    - `ConstantFolder`, remove runtime computation
-    - `ConstantPropagator`, remove runtime computation
-    - `DeadCodeEliminator`, remove unusead branch
-    - `BoundReducer`, remove unusead bounds check
-    - `Inliner`, inline short function and method
-    - `EscapeAnalyzer`, convert heap object to stack if possible
-  - Lowering to MIR (semi-flat code)
-  - MIR optimization pass
-    - `RefCountReducer`, remove unnececary atomic increment/decrement
-- `source/generator/c`: 
-  - `CGenerator`, covert MIR to C

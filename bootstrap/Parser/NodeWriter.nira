@@ -1,0 +1,691 @@
+enum NodeWriterShape {
+	Scalar,
+	List,
+	Table,
+}
+
+class NodeWriter {
+	var stack [NodeWriterShape] = []
+	var buf String = ""
+
+	create() {
+	}
+
+	func render(node Node?) {
+		if node == null {
+			beginColor(0xFF, 0x55, 0x88)
+			buf.append(" null\n")
+			endColor()
+			return
+		}
+		switch node.kind {
+			case .Source {
+				var s = node as Source
+				beginNode(node)
+				emitList(s.body)
+				endNode()
+			}
+			case .Block {
+				var b = node as Block
+				beginNode(node)
+				emitList(b.body)
+				endNode()
+			}
+			case .Import {
+				var imp = node as Import
+				var joined = ""
+				var i = 0
+				while i < imp.path.count {
+					if i > 0 { joined.append(".") }
+					joined.append(imp.path[i])
+					i += 1
+				}
+				beginNode(node)
+				fieldStr("path", joined)
+				endNode()
+			}
+			case .NullLiteral {
+				header(node)
+				buf.append(" = null\n")
+			}
+			case .BoolLiteral {
+				var bl = node as BoolLiteral
+				header(node)
+				if bl.value {
+					buf.append(" = true\n")
+				} else {
+					buf.append(" = false\n")
+				}
+			}
+			case .ByteLiteral {
+				var bt = node as ByteLiteral
+				header(node)
+				buf.append(" = '")
+				appendEscapedByte(bt.value)
+				buf.append("'\n")
+			}
+			case .IntLiteral {
+				var il = node as IntLiteral
+				header(node)
+				buf.append(" = \{il.value}\n")
+			}
+			case .FloatLiteral {
+				var fl = node as FloatLiteral
+				header(node)
+				buf.append(" = \{fl.value}\n")
+			}
+			case .StringLiteral {
+				var sl = node as StringLiteral
+				header(node)
+				buf.append(" = ")
+				beginColor(0x00, 0xFF, 0x88)
+				buf.append("\"")
+				appendEscapedString(sl.value)
+				buf.append("\"")
+				endColor()
+				buf.append("\n")
+			}
+			case .StringInterp {
+				var si = node as StringInterp
+				beginNode(node)
+				fieldNodes("parts", si.parts)
+				endNode()
+			}
+			case .ListLiteral {
+				var ll = node as ListLiteral
+				beginNode(node)
+				fieldNodes("items", ll.items)
+				endNode()
+			}
+			case .HashTableLiteral {
+				var ht = node as HashTableLiteral
+				beginNode(node)
+				indent()
+				buf.append("entries:")
+				if ht.entries.count == 0 {
+					buf.append(" []\n")
+				} else {
+					buf.append("\n")
+					for entry in ht.entries {
+						indent()
+						buf.append("- \n")
+						stack.append(NodeWriterShape.Table)
+						fieldNode("key", entry.key)
+						fieldNode("value", entry.value)
+						stack.remove(stack.count - 1)
+					}
+				}
+				endNode()
+			}
+			case .TupleLiteral {
+				var tp = node as TupleLiteral
+				beginNode(node)
+				indent()
+				buf.append("entries:")
+				if tp.entries.count == 0 {
+					buf.append(" []\n")
+				} else {
+					buf.append("\n")
+					for entry in tp.entries {
+						indent()
+						buf.append("- \n")
+						stack.append(NodeWriterShape.Table)
+						if entry.name.count > 0 {
+							fieldStr("name", entry.name)
+						}
+						fieldNode("value", entry.value)
+						stack.remove(stack.count - 1)
+					}
+				}
+				endNode()
+			}
+			case .ParenExpr {
+				var pe = node as ParenExpr
+				beginNode(node)
+				fieldNode("expr", pe.expr)
+				endNode()
+			}
+			case .ClosureLiteral {
+				var cl = node as ClosureLiteral
+				beginNode(node)
+				indent()
+				buf.append("params:")
+				if cl.params.count == 0 {
+					buf.append(" []\n")
+				} else {
+					buf.append("\n")
+					for p in cl.params {
+						indent()
+						buf.append("- \n")
+						stack.append(NodeWriterShape.Table)
+						fieldStr("name", p.name)
+						if p.typeLiteral != null {
+							fieldNode("typeLiteral", p.typeLiteral)
+						}
+						stack.remove(stack.count - 1)
+					}
+				}
+				if cl.returnType != null {
+					fieldNode("returnType", cl.returnType)
+				}
+				fieldNode("body", cl.body)
+				endNode()
+			}
+			case .TypeLiteral {
+				header(node)
+				buf.append("\n")
+			}
+			case .ID {
+				var id = node as ID
+				header(node)
+				buf.append(" = \{id.symbol}\n")
+			}
+			case .ImplicitMember {
+				var im = node as ImplicitMember
+				header(node)
+				buf.append(" = .\{im.symbol}\n")
+			}
+			case .BinOp {
+				var bo = node as BinOp
+				beginNode(node)
+				fieldStr("op", opName(bo.op))
+				fieldNode("left", bo.left)
+				fieldNode("right", bo.right)
+				endNode()
+			}
+			case .UnOp {
+				var uo = node as UnOp
+				beginNode(node)
+				fieldStr("op", opName(uo.op))
+				fieldNode("expr", uo.expr)
+				endNode()
+			}
+			case .TypeCheck {
+				var tc = node as TypeCheck
+				beginNode(node)
+				fieldNode("expr", tc.expr)
+				fieldNode("typeLiteral", tc.typeLiteral)
+				endNode()
+			}
+			case .TypeCast {
+				var tc = node as TypeCast
+				beginNode(node)
+				fieldNode("expr", tc.expr)
+				fieldNode("typeLiteral", tc.typeLiteral)
+				endNode()
+			}
+			case .MemberAccess {
+				var ma = node as MemberAccess
+				beginNode(node)
+				fieldNode("target", ma.target)
+				fieldStr("member", ma.member)
+				endNode()
+			}
+			case .GenericArgs {
+				var ga = node as GenericArgs
+				beginNode(node)
+				fieldNode("target", ga.target)
+				fieldTypeLits("args", ga.args)
+				endNode()
+			}
+			case .Call {
+				var c = node as Call
+				beginNode(node)
+				fieldNode("callee", c.callee)
+				fieldNodes("args", c.args)
+				endNode()
+			}
+			case .Subscript {
+				var sub = node as Subscript
+				beginNode(node)
+				fieldNode("target", sub.target)
+				fieldNode("index", sub.index)
+				endNode()
+			}
+			case .ErrorPropagate {
+				var ep = node as ErrorPropagate
+				beginNode(node)
+				fieldNode("expr", ep.expr)
+				endNode()
+			}
+			case .ErrorOr {
+				var eo = node as ErrorOr
+				beginNode(node)
+				fieldNode("expr", eo.expr)
+				fieldNode("handler", eo.handler)
+				endNode()
+			}
+			case .Decl {
+				var dl = node as Decl
+				beginNode(node)
+				fieldStr("symbol", dl.symbol)
+				fieldNode("typeLiteral", dl.typeLiteral)
+				fieldNode("value", dl.value)
+				endNode()
+			}
+			case .Assign {
+				var asgn = node as Assign
+				beginNode(node)
+				fieldNode("target", asgn.target)
+				fieldNode("value", asgn.value)
+				endNode()
+			}
+			case .AssignSelf {
+				var asgn = node as AssignSelf
+				beginNode(node)
+				fieldStr("op", opName(asgn.op))
+				fieldNode("target", asgn.target)
+				fieldNode("value", asgn.value)
+				endNode()
+			}
+			case .Return {
+				var ret = node as Return
+				beginNode(node)
+				fieldNode("value", ret.value)
+				endNode()
+			}
+			case .Break {
+				var brk = node as Break
+				beginNode(node)
+				fieldNode("depth", brk.depth)
+				endNode()
+			}
+			case .Continue {
+				var cont = node as Continue
+				beginNode(node)
+				fieldNode("depth", cont.depth)
+				endNode()
+			}
+			case .If {
+				var ifn = node as If
+				beginNode(node)
+				fieldNode("condition", ifn.condition)
+				fieldNode("thenBranch", ifn.thenBranch)
+				fieldNode("elseBranch", ifn.elseBranch)
+				endNode()
+			}
+			case .Switch {
+				var sw = node as Switch
+				beginNode(node)
+				fieldNode("target", sw.target)
+				indent()
+				buf.append("cases:")
+				if sw.cases.count == 0 {
+					buf.append(" []\n")
+				} else {
+					buf.append("\n")
+					for cs in sw.cases {
+						indent()
+						buf.append("- \n")
+						stack.append(NodeWriterShape.Table)
+						fieldNodes("patterns", cs.patterns)
+						fieldNode("body", cs.body)
+						stack.remove(stack.count - 1)
+					}
+				}
+				endNode()
+			}
+			case .While {
+				var wh = node as While
+				beginNode(node)
+				fieldNode("condition", wh.condition)
+				fieldNode("body", wh.body)
+				endNode()
+			}
+			case .For {
+				var fr = node as For
+				beginNode(node)
+				fieldStr("varName", fr.varName)
+				fieldNode("iterable", fr.iterable)
+				fieldNode("body", fr.body)
+				endNode()
+			}
+			case .FuncDecl {
+				var fn = node as FuncDecl
+				beginNode(node)
+				fieldStr("name", fn.name)
+				if fn.typeParams.count > 0 { fieldStrs("typeParams", fn.typeParams) }
+				if fn.isOpen { fieldBool("isOpen", fn.isOpen) }
+				if fn.isOverride { fieldBool("isOverride", fn.isOverride) }
+				fieldParams("params", fn.params)
+				fieldNode("returnType", fn.returnType)
+				if fn.canThrow { fieldBool("canThrow", fn.canThrow) }
+				fieldNode("body", fn.body)
+				endNode()
+			}
+			case .CreateDecl {
+				var cr = node as CreateDecl
+				beginNode(node)
+				fieldParams("params", cr.params)
+				if cr.canThrow { fieldBool("canThrow", cr.canThrow) }
+				fieldNode("body", cr.body)
+				endNode()
+			}
+			case .DestroyDecl {
+				var ds = node as DestroyDecl
+				beginNode(node)
+				fieldNode("body", ds.body)
+				endNode()
+			}
+			case .PropertyDecl {
+				var prop = node as PropertyDecl
+				beginNode(node)
+				fieldStr("symbol", prop.symbol)
+				fieldNode("typeLiteral", prop.typeLiteral)
+				if prop.hasGetter {
+					if prop.getterCanThrow { fieldBool("getterCanThrow", prop.getterCanThrow) }
+					fieldNode("getterBody", prop.getterBody)
+				}
+				if prop.hasSetter {
+					if prop.setterCanThrow { fieldBool("setterCanThrow", prop.setterCanThrow) }
+					fieldNode("setterBody", prop.setterBody)
+				}
+				endNode()
+			}
+			case .StructDecl {
+				var st = node as StructDecl
+				beginNode(node)
+				fieldStr("name", st.name)
+				if st.typeParams.count > 0 { fieldStrs("typeParams", st.typeParams) }
+				fieldNodes("members", st.members)
+				endNode()
+			}
+			case .UnionDecl {
+				var un = node as UnionDecl
+				beginNode(node)
+				fieldStr("name", un.name)
+				fieldNodes("members", un.members)
+				endNode()
+			}
+			case .ClassDecl {
+				var cl = node as ClassDecl
+				beginNode(node)
+				fieldStr("name", cl.name)
+				if cl.typeParams.count > 0 { fieldStrs("typeParams", cl.typeParams) }
+				if cl.isOpen { fieldBool("isOpen", cl.isOpen) }
+				if cl.baseType != null { fieldNode("baseType", cl.baseType) }
+				fieldNodes("members", cl.members)
+				endNode()
+			}
+			case .EnumDecl {
+				var en = node as EnumDecl
+				beginNode(node)
+				fieldStr("name", en.name)
+				indent()
+				buf.append("members:")
+				if en.members.count == 0 {
+					buf.append(" []\n")
+				} else {
+					buf.append("\n")
+					for m in en.members {
+						indent()
+						buf.append("- \n")
+						stack.append(NodeWriterShape.Table)
+						fieldStr("name", m.name)
+						if m.value != null {
+							fieldNode("value", m.value)
+						}
+						stack.remove(stack.count - 1)
+					}
+				}
+				endNode()
+			}
+			case .TypeAliasDecl {
+				var ta = node as TypeAliasDecl
+				beginNode(node)
+				fieldStr("name", ta.name)
+				if ta.typeParams.count > 0 { fieldStrs("typeParams", ta.typeParams) }
+				fieldNode("typeLiteral", ta.typeLiteral)
+				endNode()
+			}
+			case .ForeignDecl {
+				var fg = node as ForeignDecl
+				beginNode(node)
+				fieldStr("abi", fg.abi)
+				fieldNodes("body", fg.body)
+				endNode()
+			}
+			case .RefAdd {
+				var ra = node as RefAdd
+				beginNode(node)
+				fieldNode("expr", ra.expr)
+				endNode()
+			}
+			case .RefRemove {
+				var rr = node as RefRemove
+				beginNode(node)
+				fieldNode("expr", rr.expr)
+				endNode()
+			}
+			case {
+				header(node)
+				buf.append("\n")
+			}
+		}
+	}
+
+	func beginNode(node Node) {
+		header(node)
+		buf.append("\n")
+		stack.append(NodeWriterShape.Table)
+	}
+
+	func endNode() {
+		stack.remove(stack.count - 1)
+	}
+
+	func emitList(listNode [Node]) {
+		for item in listNode {
+			indent()
+			buf.append("- ")
+			stack.append(NodeWriterShape.List)
+			render(item)
+			stack.remove(stack.count - 1)
+		}
+	}
+
+	func header(node Node) {
+		if stack.count > 0 && stack.last == NodeWriterShape.List {
+		} else {
+			if isCompact(node) {
+				buf.append(" ")
+			} else {
+				buf.append("\n")
+				indent()
+			}
+		}
+
+		beginColor(0x88, 0x88, 0xFF)
+		buf.append(nodeKindName(node.kind))
+		endColor()
+
+		beginColor(0x88, 0x88, 0x88)
+		var st = node.range.start
+		var en = node.range.end
+		buf.append(" \{st.line + 1},\{st.column + 1} - \{en.line + 1},\{en.column + 1}")
+		endColor()
+
+		var tStr = typeToString(node.type)
+		if tStr.count > 0 {
+			buf.append(": ")
+			beginColor(0x88, 0xFF, 0xFF)
+			buf.append(tStr)
+			endColor()
+		}
+	}
+
+	func fieldNode(key String, node Node?) {
+		indent()
+		buf.append("\{key}:")
+		stack.append(NodeWriterShape.Scalar)
+		render(node)
+		stack.remove(stack.count - 1)
+	}
+
+	func fieldStr(key String, value String) {
+		indent()
+		buf.append("\{key}: ")
+		beginColor(0x00, 0xFF, 0x88)
+		buf.append("\{value}\n")
+		endColor()
+	}
+
+	func fieldBool(key String, value Bool) {
+		indent()
+		buf.append("\{key}: ")
+		beginColor(0xFF, 0xAA, 0x55)
+		if value {
+			buf.append("true\n")
+		} else {
+			buf.append("false\n")
+		}
+		endColor()
+	}
+
+	func fieldNodes(key String, nodes [Node]) {
+		indent()
+		buf.append("\{key}:")
+		if nodes.count == 0 {
+			buf.append(" []\n")
+			return
+		}
+		buf.append("\n")
+		emitList(nodes)
+	}
+
+	func fieldTypeLits(key String, types [TypeLiteral]) {
+		indent()
+		buf.append("\{key}:")
+		if types.count == 0 {
+			buf.append(" []\n")
+			return
+		}
+		buf.append("\n")
+		for t in types {
+			indent()
+			buf.append("- ")
+			stack.append(NodeWriterShape.List)
+			render(t)
+			stack.remove(stack.count - 1)
+		}
+	}
+
+	func fieldStrs(key String, items [String]) {
+		indent()
+		buf.append("\{key}: [")
+		var i = 0
+		while i < items.count {
+			if i > 0 { buf.append(", ") }
+			beginColor(0x00, 0xFF, 0x88)
+			buf.append(items[i])
+			endColor()
+			i += 1
+		}
+		buf.append("]\n")
+	}
+
+	func fieldParams(key String, params [FuncParam]) {
+		indent()
+		buf.append("\{key}:")
+		if params.count == 0 {
+			buf.append(" []\n")
+			return
+		}
+		buf.append("\n")
+		for p in params {
+			indent()
+			buf.append("- \n")
+			stack.append(NodeWriterShape.Table)
+			fieldStr("name", p.name)
+			fieldNode("typeLiteral", p.typeLiteral)
+			if p.defaultValue != null {
+				fieldNode("defaultValue", p.defaultValue)
+			}
+			stack.remove(stack.count - 1)
+		}
+	}
+
+	func appendHexByte(b Byte) {
+		var hex = "0123456789ABCDEF"
+		var hi = (b as Int) / 16
+		var lo = (b as Int) % 16
+		buf.append("\\x")
+		buf.appendByte(hex[hi])
+		buf.appendByte(hex[lo])
+	}
+
+	func appendEscapedByte(b Byte) {
+		switch b {
+			case '\n' { buf.append("\\n") }
+			case '\r' { buf.append("\\r") }
+			case '\t' { buf.append("\\t") }
+			case '\\' { buf.append("\\\\") }
+			case '\'' { buf.append("\\'") }
+			case '\0' { buf.append("\\0") }
+			case {
+				if (b as Int) >= 32 && (b as Int) < 127 {
+					buf.appendByte(b)
+				} else {
+					appendHexByte(b)
+				}
+			}
+		}
+	}
+
+	func appendEscapedString(s String) {
+		var i = 0
+		while i < s.count {
+			var b = s[i]
+			switch b {
+				case '\n' { buf.append("\\n") }
+				case '\r' { buf.append("\\r") }
+				case '\t' { buf.append("\\t") }
+				case '\\' { buf.append("\\\\") }
+				case '"' { buf.append("\\\"") }
+				case '\0' { buf.append("\\0") }
+				case {
+					if (b as Int) >= 32 && (b as Int) < 127 {
+						buf.appendByte(b)
+					} else {
+						appendHexByte(b)
+					}
+				}
+			}
+			i += 1
+		}
+	}
+
+	func indent() {
+		var i = 0
+		while i < stack.count {
+			buf.append("  ")
+			i += 1
+		}
+	}
+
+	func beginColor(r Int, g Int, b Int) {
+		buf.append("\x1B[38;2;\{r};\{g};\{b}m")
+	}
+
+	func endColor() {
+		buf.append("\x1B[0m")
+	}
+
+	func isCompact(node Node) Bool {
+		switch node.kind {
+			case .Unknown, .NullLiteral, .BoolLiteral, .ByteLiteral, .IntLiteral,
+				.FloatLiteral, .StringLiteral, .TypeLiteral, .ID, .ImplicitMember {
+				return true
+			}
+			case {
+				return false
+			}
+		}
+	}
+}
+
+func writeNode(node Node?) {
+	var printer = NodeWriter()
+	printer.render(node)
+	OS.writeStdout(printer.buf)
+}

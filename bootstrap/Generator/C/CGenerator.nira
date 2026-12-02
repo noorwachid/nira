@@ -1,0 +1,3854 @@
+import Parser
+import Analyzer
+
+func isCBuiltinScalar(s String) Bool {
+	return s == "Int" || s == "Int8" || s == "Int16" || s == "Int32" || s == "Int64" ||
+		s == "UInt8" || s == "UInt16" || s == "UInt32" || s == "UInt64" ||
+		s == "Byte" || s == "Bool" || s == "Float" || s == "Float32" || s == "Float64" ||
+		s == "Void" || s == "Null"
+}
+
+class StringBuf {
+	var s String = ""
+
+	create() {
+	}
+
+	func append(x String) {
+		s.append(x)
+	}
+
+	func appendByte(b Byte) {
+		s.appendByte(b)
+	}
+}
+
+class BoolSet {
+	var map [String: Bool] = [:]
+
+	create() {
+	}
+
+	func has(k String) Bool {
+		return map.has(k)
+	}
+
+	func add(k String) {
+		map[k] = true
+	}
+}
+
+class LoopLabels {
+	var brkLabel String
+	var contLabel String
+	var usedBrk Bool = false
+	var usedCont Bool = false
+
+	create(brkLabel String, contLabel String) {
+		self.brkLabel = brkLabel
+		self.contLabel = contLabel
+	}
+}
+
+class TypeRegistryEntry {
+	var decl Node
+	var modulePath [String]
+	var mangledName String
+	var typeId Int
+	var baseMangledName String = ""
+
+	create(decl Node, modulePath [String], mangledName String, typeId Int = 0) {
+		self.decl = decl
+		self.modulePath = modulePath
+		self.mangledName = mangledName
+		self.typeId = typeId
+	}
+}
+
+class CGen {
+	var allSources [ModuleSourceInput] = []
+
+	var outTypes = StringBuf()
+	var outDecls = StringBuf()
+	var outFuncs = StringBuf()
+	var outGlobals = StringBuf()
+	var outMain = StringBuf()
+
+	var classTable [String: TypeRegistryEntry] = [:]
+	var structTable [String: TypeRegistryEntry] = [:]
+	var enumTable [String: TypeRegistryEntry] = [:]
+	var unionTable [String: TypeRegistryEntry] = [:]
+	var foreignSyms [String: Bool] = [:]
+	var foreignTypeSyms [String: Bool] = [:]
+	var emittedClosureSigs [String: Bool] = [:]
+	var emittedOptionalSigs [String: Bool] = [:]
+	var emittedErrorSigs [String: Bool] = [:]
+	var emittedTupleSigs [String: Bool] = [:]
+	var emittedArraySigs [String: Bool] = [:]
+	var emittedHashTableSigs [String: Bool] = [:]
+	var closureSigTypes [String: Type] = [:]
+	var optionalSigTypes [String: Type] = [:]
+	var errorSigTypes [String: Type] = [:]
+	var tupleSigTypes [String: Type] = [:]
+	var arrayElemTypes [String: Type] = [:]
+	var hashTableKeyTypes [String: Type] = [:]
+	var hashTableValTypes [String: Type] = [:]
+	var classOrder [String] = []
+
+	var typeProtos = StringBuf()
+	var typeHelpers = StringBuf()
+	var extraProtos = StringBuf()
+	var extraHelpers = StringBuf()
+
+	var nextTypeId Int = 10
+	var tempCounter Int = 0
+	var labelCounter Int = 0
+
+	var curModulePath [String] = []
+	var curClass ClassDecl? = null
+	var curStruct StructDecl? = null
+	var curOwnerMangled String = ""
+	var curOwnerType Type? = null
+	var curFuncRetType Type? = null
+	var curCanThrow Bool = false
+	var inTopLevelMain Bool = false
+	var usedOSModule Bool = false
+	var loopStack [LoopLabels] = []
+	var enumMemberToFull [String: String] = [:]
+	var topLevelFuncNames [String: Bool] = [:]
+	var funcDeclMap [String: FuncDecl] = [:]
+	var createDeclMap [String: CreateDecl] = [:]
+	var knownModules [String: Bool] = [:]
+	var rawCTemps [String: Bool] = [:]
+
+	create() {
+	}
+
+	func nextTmp() String {
+		var idx = tempCounter
+		tempCounter += 1
+		return "_nr_tmp\{idx}"
+	}
+
+	func nextLabelId() Int {
+		var idx = labelCounter
+		labelCounter += 1
+		return idx
+	}
+
+	func encodeLenName(s String) String {
+		return "\{s.count}\{s}"
+	}
+
+	func encodeModulePrefix(modPath [String]) String {
+		if modPath.count == 0 { return "" }
+		var res = "M\{modPath.count}x"
+		for p in modPath {
+			res.append(encodeLenName(p))
+		}
+		return res
+	}
+
+	func encodeTypeInner(t Type?) String {
+		if t == null { return "4Void" }
+		switch t.kind {
+			case .Unknown { return "7Unknown" }
+			case .Unit {
+				return encodeLenName((t as UnitType).symbol)
+			}
+			case .Member {
+				var mt = t as MemberType
+				var parts [String] = []
+				var cur Type? = t
+				while cur != null && cur is MemberType {
+					var m = cur as MemberType
+					parts.insert(0, m.member)
+					cur = m.baseType
+				}
+				if cur != null && cur is UnitType {
+					parts.insert(0, (cur as UnitType).symbol)
+				}
+				if parts.count >= 2 {
+					var mod [String] = []
+					var i = 0
+					while i < parts.count - 1 {
+						mod.append(parts[i])
+						i += 1
+					}
+					var r = encodeModulePrefix(mod)
+					r.append(encodeLenName(parts[parts.count - 1]))
+					return r
+				}
+				return encodeLenName(mt.member)
+			}
+			case .Generic {
+				var gt = t as GenericType
+				if gt.baseType is UnitType {
+					var bname = (gt.baseType as UnitType).symbol
+					if bname == "Box" && gt.args.count == 1 {
+						return "B\{encodeTypeInner(gt.args[0])}"
+					}
+					if bname == "WeakRef" && gt.args.count == 1 {
+						return "W\{encodeTypeInner(gt.args[0])}"
+					}
+					if bname == "Array" && gt.args.count == 1 {
+						return "A\{encodeTypeInner(gt.args[0])}"
+					}
+					if bname == "HashTable" && gt.args.count == 2 {
+						return "H\{encodeTypeInner(gt.args[0])}\{encodeTypeInner(gt.args[1])}"
+					}
+				}
+				var r = encodeTypeInner(gt.baseType)
+				r.append("Q\{gt.args.count}x")
+				for a in gt.args {
+					r.append(encodeTypeInner(a))
+				}
+				return r
+			}
+			case .Array {
+				return "A\{encodeTypeInner((t as ArrayType).element)}"
+			}
+			case .HashTable {
+				var ht = t as HashTableType
+				return "H\{encodeTypeInner(ht.key)}\{encodeTypeInner(ht.value)}"
+			}
+			case .Optional {
+				return "O\{encodeTypeInner((t as OptionalType).inner)}"
+			}
+			case .Error {
+				var et = t as ErrorType
+				var innerStr = if et.inner != null: encodeTypeInner(et.inner) else: "4Void"
+				return "E\{innerStr}"
+			}
+			case .Tuple {
+				var tt = t as TupleType
+				var r = "T\{tt.elements.count}x"
+				for el in tt.elements {
+					r.append(encodeTypeInner(el.elemType))
+				}
+				return r
+			}
+			case .Closure {
+				var ct = t as ClosureType
+				var r = "K\{ct.params.count}x"
+				for p in ct.params {
+					r.append(encodeTypeInner(p))
+				}
+				r.append(encodeTypeInner(ct.returnType))
+				return r
+			}
+			case .Paren {
+				return encodeTypeInner((t as ParenType).inner)
+			}
+			case { return "4Void" }
+		}
+	}
+
+	func mangleSymbol(modPath [String], name String) String {
+		if modPath.count == 0 {
+			if foreignSyms.has(name) || foreignTypeSyms.has(name) { return name }
+			return "Nr_\{name}"
+		}
+		return "Nr\{encodeModulePrefix(modPath)}\{encodeLenName(name)}"
+	}
+
+	func mangleDeclType(modPath [String], name String, typeArgs [Type]) String {
+		if typeArgs.count == 0 {
+			return mangleSymbol(modPath, name)
+		}
+		if modPath.count == 0 && name == "Box" && typeArgs.count == 1 {
+			return "NrB\{encodeTypeInner(typeArgs[0])}"
+		}
+		if modPath.count == 0 && name == "WeakRef" && typeArgs.count == 1 {
+			return "NrW\{encodeTypeInner(typeArgs[0])}"
+		}
+		if modPath.count == 0 && name == "Array" && typeArgs.count == 1 {
+			return "NrA\{encodeTypeInner(typeArgs[0])}"
+		}
+		if modPath.count == 0 && name == "HashTable" && typeArgs.count == 2 {
+			return "NrH\{encodeTypeInner(typeArgs[0])}\{encodeTypeInner(typeArgs[1])}"
+		}
+		var r = "Nr"
+		if modPath.count > 0 {
+			r.append(encodeModulePrefix(modPath))
+		}
+		r.append(encodeLenName(name))
+		r.append("Q\{typeArgs.count}x")
+		for a in typeArgs {
+			r.append(encodeTypeInner(a))
+		}
+		return r
+	}
+
+	func innerDeclName(mangled String) String {
+		if mangled.startsWith("Nr_") {
+			return encodeLenName(mangled.slice(3, mangled.count))
+		}
+		if mangled.startsWith("Nr") {
+			return mangled.slice(2, mangled.count)
+		}
+		return mangled
+	}
+
+	func isStringType(t Type?) Bool {
+		if t == null { return false }
+		if t is ParenType { return isStringType((t as ParenType).inner) }
+		return t is UnitType && (t as UnitType).symbol == "String"
+	}
+
+	func isWeakRefType(t Type?) Bool {
+		if t == null { return false }
+		if t is ParenType { return isWeakRefType((t as ParenType).inner) }
+		if !(t is GenericType) { return false }
+		var gt = t as GenericType
+		return gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "WeakRef"
+	}
+
+	func getArrayTypeInfo(t Type?) (ok Bool, elem Type?) {
+		if t == null { return (ok: false, elem: null) }
+		if t is ParenType { return getArrayTypeInfo((t as ParenType).inner) }
+		if t is ArrayType {
+			return (ok: true, elem: (t as ArrayType).element)
+		}
+		if t is GenericType {
+			var gt = t as GenericType
+			if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "Array" && gt.args.count == 1 {
+				return (ok: true, elem: gt.args[0])
+			}
+		}
+		return (ok: false, elem: null)
+	}
+
+	func isArrayType(t Type?) Bool {
+		return getArrayTypeInfo(t).ok
+	}
+
+	func getHashTableTypeInfo(t Type?) (ok Bool, key Type?, val Type?) {
+		if t == null { return (ok: false, key: null, val: null) }
+		if t is ParenType { return getHashTableTypeInfo((t as ParenType).inner) }
+		if t is HashTableType {
+			var ht = t as HashTableType
+			return (ok: true, key: ht.key, val: ht.value)
+		}
+		if t is GenericType {
+			var gt = t as GenericType
+			if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "HashTable" && gt.args.count == 2 {
+				return (ok: true, key: gt.args[0], val: gt.args[1])
+			}
+		}
+		return (ok: false, key: null, val: null)
+	}
+
+	func isHashTableType(t Type?) Bool {
+		return getHashTableTypeInfo(t).ok
+	}
+
+	func isStrongRefType(t Type?) Bool {
+		if t == null { return false }
+		switch t.kind {
+			case .Closure { return true }
+			case .Optional { return isStrongRefType((t as OptionalType).inner) }
+			case .Paren { return isStrongRefType((t as ParenType).inner) }
+			case .Unit {
+				var s = (t as UnitType).symbol
+				if s == "Error" { return true }
+				if s == "String" { return false }
+				var m = mangleSymbol([], s)
+				return classTable.has(m)
+			}
+			case .Member {
+				var m = "Nr\{encodeTypeInner(t)}"
+				return classTable.has(m)
+			}
+			case .Generic {
+				var m = "Nr\{encodeTypeInner(t)}"
+				if classTable.has(m) { return true }
+				var gt = t as GenericType
+				if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "Box" {
+					return true
+				}
+				return false
+			}
+			case { return false }
+		}
+	}
+
+	func isManagedStructImpl(m String, visited BoolSet) Bool {
+		if visited.has(m) { return false }
+		visited.add(m)
+		if !structTable.has(m) { return false }
+		var e = structTable[m]
+		if !(e.decl is StructDecl) { return false }
+		var st = e.decl as StructDecl
+		if foreignTypeSyms.has(st.name) { return false }
+		for mem in st.members {
+			if mem is DestroyDecl { return true }
+			if mem is Decl {
+				var fd = mem as Decl
+				var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+				if isManagedTypeImpl(ft, visited) { return true }
+			}
+		}
+		return false
+	}
+
+	func isManagedStruct(m String) Bool {
+		return isManagedStructImpl(m, BoolSet())
+	}
+
+	func isManagedTypeImpl(t Type?, visited BoolSet) Bool {
+		if t == null { return false }
+		switch t.kind {
+			case .Paren { return isManagedTypeImpl((t as ParenType).inner, visited) }
+			case .Closure, .Array, .HashTable, .Error { return true }
+			case .Optional { return isManagedTypeImpl((t as OptionalType).inner, visited) }
+			case .Tuple {
+				var tt = t as TupleType
+				for el in tt.elements {
+					if isManagedTypeImpl(el.elemType, visited) { return true }
+				}
+				return false
+			}
+			case .Unit {
+				var s = (t as UnitType).symbol
+				if s == "String" || s == "Error" { return true }
+				var m = mangleSymbol([], s)
+				if classTable.has(m) { return true }
+				if structTable.has(m) { return isManagedStructImpl(m, visited) }
+				return false
+			}
+			case .Member {
+				var m = "Nr\{encodeTypeInner(t)}"
+				if classTable.has(m) { return true }
+				if structTable.has(m) { return isManagedStructImpl(m, visited) }
+				return false
+			}
+			case .Generic {
+				if isWeakRefType(t) || isArrayType(t) || isHashTableType(t) { return true }
+				var m = "Nr\{encodeTypeInner(t)}"
+				if classTable.has(m) { return true }
+				var gt = t as GenericType
+				if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "Box" {
+					return true
+				}
+				if structTable.has(m) { return isManagedStructImpl(m, visited) }
+				return false
+			}
+			case { return false }
+		}
+	}
+
+	func isManagedType(t Type?) Bool {
+		return isManagedTypeImpl(t, BoolSet())
+	}
+
+	func checkCTypeModule(t Type?) (ok Bool, member String) {
+		if t == null || !(t is MemberType) { return (ok: false, member: "") }
+		var mt = t as MemberType
+		if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" {
+			return (ok: true, member: mt.member)
+		}
+		return (ok: false, member: "")
+	}
+
+	func cType(t Type?) String {
+		if t == null { return "void" }
+		switch t.kind {
+			case .Unknown { return "intptr_t" }
+			case .Paren { return cType((t as ParenType).inner) }
+			case .Unit {
+				var s = (t as UnitType).symbol
+				if s == "Void" { return "void" }
+				if s == "String" { return "Nr_String" }
+				if s == "Error" { return "Nr_Error*" }
+				if isCBuiltinScalar(s) { return "Nr_\{s}" }
+				if foreignTypeSyms.has(s) { return s }
+				var m = mangleSymbol([], s)
+				if classTable.has(m) { return "\{m}*" }
+				return m
+			}
+			case .Member {
+				var cm = checkCTypeModule(t)
+				if cm.ok {
+					var cMem = cm.member
+					if cMem == "Bool" { return "bool" }
+					if cMem == "Char" { return "char" }
+					if cMem == "Short" { return "short" }
+					if cMem == "Int" { return "int" }
+					if cMem == "Long" { return "long" }
+					if cMem == "LongLong" { return "long long" }
+					if cMem == "UChar" { return "unsigned char" }
+					if cMem == "UShort" { return "unsigned short" }
+					if cMem == "UInt" { return "unsigned int" }
+					if cMem == "ULong" { return "unsigned long" }
+					if cMem == "ULongLong" { return "unsigned long long" }
+					if cMem == "Float" { return "float" }
+					if cMem == "Double" { return "double" }
+					if cMem == "LongDouble" { return "long double" }
+					if cMem == "AnyPointer" { return "void*" }
+					if cMem == "String" { return "const char*" }
+					if cMem == "Size" { return "size_t" }
+					if cMem == "PointerDiff" { return "ptrdiff_t" }
+					return "void*"
+				}
+				var m = "Nr\{encodeTypeInner(t)}"
+				if classTable.has(m) { return "\{m}*" }
+				return m
+			}
+			case .Generic {
+				var gt = t as GenericType
+				if isWeakRefType(t) { return "Nr_WeakRef" }
+				var arr = getArrayTypeInfo(t)
+				if arr.ok {
+					var m = "Nr\{encodeTypeInner(t)}"
+					ensureArrayType(m, arr.elem)
+					return m
+				}
+				var ht = getHashTableTypeInfo(t)
+				if ht.ok {
+					var m = "Nr\{encodeTypeInner(t)}"
+					ensureHashTableType(m, ht.key, ht.val)
+					return m
+				}
+				if gt.baseType is MemberType {
+					var mt = gt.baseType as MemberType
+					if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" {
+						if mt.member == "Pointer" && gt.args.count >= 1 {
+							return "\{cType(gt.args[0])}*"
+						}
+						if mt.member == "FuncPointer" {
+							return "void*"
+						}
+						if mt.member == "Array" && gt.args.count >= 1 {
+							return "\{cType(gt.args[0])}*"
+						}
+					}
+				}
+				if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "Range" {
+					return "Nr_Range"
+				}
+				var m = "Nr\{encodeTypeInner(t)}"
+				if classTable.has(m) || (gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "Box") {
+					return "\{m}*"
+				}
+				return m
+			}
+			case .Array {
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureArrayType(m, (t as ArrayType).element)
+				return m
+			}
+			case .HashTable {
+				var ht = t as HashTableType
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureHashTableType(m, ht.key, ht.value)
+				return m
+			}
+			case .Optional {
+				var ot = t as OptionalType
+				if isStrongRefType(ot.inner) {
+					return cType(ot.inner)
+				}
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureOptionalStruct(m, t)
+				return m
+			}
+			case .Error {
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureErrorStruct(m, t)
+				return m
+			}
+			case .Tuple {
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureTupleStruct(m, t)
+				return m
+			}
+			case .Closure {
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureClosureSigStruct(m, t)
+				return "\{m}*"
+			}
+			case { return "void*" }
+		}
+	}
+
+	func cDeclVar(t Type?, varName String) String {
+		if t != null && t is GenericType {
+			var gt = t as GenericType
+			if gt.baseType is MemberType {
+				var mt = gt.baseType as MemberType
+				if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" {
+					if mt.member == "Array" && gt.args.count >= 2 && gt.args[1] is ConstIntType {
+						var ci = gt.args[1] as ConstIntType
+						return "\{cType(gt.args[0])} \{varName}[\{ci.value}]"
+					}
+					if mt.member == "FuncPointer" && gt.args.count >= 1 {
+						var r = "\{cType(gt.args[gt.args.count - 1])} (*\{varName})("
+						if gt.args.count == 1 {
+							r.append("void")
+						} else {
+							var i = 0
+							while i < gt.args.count - 1 {
+								if i > 0 { r.append(", ") }
+								r.append(cType(gt.args[i]))
+								i += 1
+							}
+						}
+						r.append(")")
+						return r
+					}
+				}
+			}
+		}
+		return "\{cType(t)} \{varName}"
+	}
+
+	func ensureClosureSigStruct(m String, t Type) {
+		if emittedClosureSigs.has(m) { return }
+		emittedClosureSigs[m] = true
+		closureSigTypes[m] = t
+	}
+
+	func ensureOptionalStruct(m String, t Type) {
+		if emittedOptionalSigs.has(m) { return }
+		emittedOptionalSigs[m] = true
+		optionalSigTypes[m] = t
+	}
+
+	func ensureErrorStruct(m String, t Type) {
+		if emittedErrorSigs.has(m) { return }
+		emittedErrorSigs[m] = true
+		errorSigTypes[m] = t
+	}
+
+	func ensureTupleStruct(m String, t Type) {
+		if emittedTupleSigs.has(m) { return }
+		emittedTupleSigs[m] = true
+		tupleSigTypes[m] = t
+	}
+
+	func ensureArrayType(m String, elemType Type?) {
+		if emittedArraySigs.has(m) { return }
+		emittedArraySigs[m] = true
+		if elemType != null { arrayElemTypes[m] = elemType }
+		cType(elemType)
+	}
+
+	func ensureHashTableType(m String, keyType Type?, valType Type?) {
+		if emittedHashTableSigs.has(m) { return }
+		emittedHashTableSigs[m] = true
+		if keyType != null { hashTableKeyTypes[m] = keyType }
+		if valType != null { hashTableValTypes[m] = valType }
+		cType(keyType)
+		cType(valType)
+	}
+
+	# ---- Pass 1: Discover types & declarations ----
+
+	func discoverAll() {
+		for s in allSources {
+			if s.modulePath.count > 0 {
+				knownModules[s.modulePath[0]] = true
+			}
+		}
+		knownModules["C"] = true
+		knownModules["OS"] = true
+		for s in allSources {
+			var root = s.root
+			if root != null && root is Source {
+				var src = root as Source
+				for st in src.body {
+					discoverStmt(s.modulePath, st, false)
+				}
+			}
+		}
+		buildClassOrder()
+	}
+
+	func discoverStmt(modPath [String], stmt Node?, isForeign Bool) {
+		if stmt == null { return }
+		switch stmt.kind {
+			case .ForeignDecl {
+				var fg = stmt as ForeignDecl
+				for item in fg.body {
+					discoverStmt(modPath, item, true)
+				}
+			}
+			case .ClassDecl {
+				var cl = stmt as ClassDecl
+				if cl.typeParams.count > 0 { return }
+				var mp = if cl.modulePath.count == 0: modPath else: cl.modulePath
+				var mName = mangleDeclType(mp, cl.name, cl.materializedTypeArgs)
+				if !classTable.has(mName) {
+					var tid = nextTypeId
+					nextTypeId += 1
+					var e = TypeRegistryEntry(cl, mp, mName, tid)
+					for mem in cl.members {
+						if mem is CreateDecl {
+							createDeclMap[mName] = mem as CreateDecl
+						} else if mem is FuncDecl {
+							var fn = mem as FuncDecl
+							if fn.typeParams.count == 0 {
+								var fnM = "Nrm\{innerDeclName(mName)}_\{fn.name}"
+								if fn.materializedTypeArgs.count > 0 {
+									fnM.append("Q\{fn.materializedTypeArgs.count}x")
+									for a in fn.materializedTypeArgs {
+										fnM.append(encodeTypeInner(a))
+									}
+								}
+								funcDeclMap[fnM] = fn
+							}
+						}
+					}
+					var bt = cl.baseType
+					if bt != null && bt.type != null {
+						e.baseMangledName = "Nr\{encodeTypeInner(bt.type)}"
+						if bt.type is UnitType {
+							var sym = (bt.type as UnitType).symbol
+							e.baseMangledName = mangleSymbol(mp, sym)
+							if !classTable.has(e.baseMangledName) {
+								var rootM = mangleSymbol([], sym)
+								if classTable.has(rootM) { e.baseMangledName = rootM }
+							}
+						}
+					}
+					classTable[mName] = e
+				}
+			}
+			case .StructDecl {
+				var st = stmt as StructDecl
+				if st.typeParams.count > 0 { return }
+				if st.name == "WeakRef" { return }
+				if st.name == "Array" && st.materializedTypeArgs.count == 1 {
+					var arrM = mangleDeclType([], "Array", st.materializedTypeArgs)
+					ensureArrayType(arrM, st.materializedTypeArgs[0])
+					return
+				}
+				if st.name == "HashTable" && st.materializedTypeArgs.count == 2 {
+					var htM = mangleDeclType([], "HashTable", st.materializedTypeArgs)
+					ensureHashTableType(htM, st.materializedTypeArgs[0], st.materializedTypeArgs[1])
+					return
+				}
+				var mp = if st.modulePath.count == 0: modPath else: st.modulePath
+				var mName = if isForeign: st.name else: mangleDeclType(mp, st.name, st.materializedTypeArgs)
+				if isForeign { foreignTypeSyms[st.name] = true }
+				if !structTable.has(mName) {
+					var e = TypeRegistryEntry(st, mp, mName, 0)
+					structTable[mName] = e
+					for mem in st.members {
+						if mem is CreateDecl {
+							createDeclMap[mName] = mem as CreateDecl
+						} else if mem is FuncDecl {
+							var fn = mem as FuncDecl
+							if fn.typeParams.count == 0 {
+								var fnM = "Nrm\{innerDeclName(mName)}_\{fn.name}"
+								if fn.materializedTypeArgs.count > 0 {
+									fnM.append("Q\{fn.materializedTypeArgs.count}x")
+									for a in fn.materializedTypeArgs {
+										fnM.append(encodeTypeInner(a))
+									}
+								}
+								funcDeclMap[fnM] = fn
+							}
+						}
+					}
+				}
+			}
+			case .UnionDecl {
+				var un = stmt as UnionDecl
+				var mp = if un.modulePath.count == 0: modPath else: un.modulePath
+				var mName = if isForeign: un.name else: mangleSymbol(mp, un.name)
+				if isForeign { foreignTypeSyms[un.name] = true }
+				if !unionTable.has(mName) {
+					unionTable[mName] = TypeRegistryEntry(un, mp, mName, 0)
+				}
+			}
+			case .EnumDecl {
+				var en = stmt as EnumDecl
+				var mName = if isForeign: en.name else: mangleSymbol(modPath, en.name)
+				if isForeign { foreignTypeSyms[en.name] = true }
+				if !enumTable.has(mName) {
+					enumTable[mName] = TypeRegistryEntry(en, modPath, mName, 0)
+					for mem in en.members {
+						var key = "\{mName}::\{mem.name}"
+						var cMem = if isForeign: mem.name else: "\{mName}_\{mem.name}"
+						enumMemberToFull[key] = cMem
+					}
+				}
+			}
+			case .FuncDecl {
+				var fn = stmt as FuncDecl
+				if isForeign {
+					foreignSyms[fn.name] = true
+				} else if fn.typeParams.count == 0 {
+					var mp = if fn.modulePath.count == 0: modPath else: fn.modulePath
+					var fnM = mangleDeclType(mp, fn.name, fn.materializedTypeArgs)
+					topLevelFuncNames[fnM] = true
+					funcDeclMap[fnM] = fn
+				}
+			}
+			case .Decl {
+				var dl = stmt as Decl
+				if isForeign { foreignSyms[dl.symbol] = true }
+			}
+			case {}
+		}
+	}
+
+	func buildClassOrder() {
+		var visited = BoolSet()
+		for k in classTable.keys() {
+			visitClassTopo(k, visited)
+		}
+	}
+
+	func visitClassTopo(mName String, visited BoolSet) {
+		if visited.has(mName) { return }
+		visited.add(mName)
+		if !classTable.has(mName) { return }
+		var e = classTable[mName]
+		var cl = e.decl as ClassDecl
+		var bt = cl.baseType
+		if bt != null && bt.type != null {
+			var bName = resolveClassMangledFromType(bt.type, e.modulePath)
+			e.baseMangledName = bName
+			if bName.count > 0 && classTable.has(bName) {
+				visitClassTopo(bName, visited)
+			}
+		}
+		classOrder.append(mName)
+	}
+
+	func resolveClassMangledFromType(t Type?, contextMod [String]) String {
+		if t == null { return "" }
+		if t is UnitType {
+			var sym = (t as UnitType).symbol
+			if sym == "Error" { return "Nr_Error" }
+			var mMod = mangleSymbol(contextMod, sym)
+			if classTable.has(mMod) { return mMod }
+			var mRoot = mangleSymbol([], sym)
+			if classTable.has(mRoot) { return mRoot }
+			return mRoot
+		}
+		return "Nr\{encodeTypeInner(t)}"
+	}
+
+	func resolveStructMangledFromType(t Type?, contextMod [String]) String {
+		if t == null { return "" }
+		if t is UnitType {
+			var sym = (t as UnitType).symbol
+			if foreignTypeSyms.has(sym) { return sym }
+			var mMod = mangleSymbol(contextMod, sym)
+			if structTable.has(mMod) { return mMod }
+			return mangleSymbol([], sym)
+		}
+		return "Nr\{encodeTypeInner(t)}"
+	}
+
+	# ---- VTable & Retain/Release Helpers ----
+
+	func isClosureClass(cl ClassDecl) Bool {
+		return cl.name.startsWith("__Closure_")
+	}
+
+	func findClosureCallMethod(cl ClassDecl) FuncDecl? {
+		for mem in cl.members {
+			if mem is FuncDecl {
+				var fn = mem as FuncDecl
+				if fn.name == "call" { return fn }
+			}
+		}
+		return null
+	}
+
+	func findRootBaseClass(mName String) String {
+		var cur = mName
+		var guard = 0
+		while guard < 64 {
+			guard += 1
+			if !classTable.has(cur) { return cur }
+			var e = classTable[cur]
+			if e.baseMangledName.count == 0 || !classTable.has(e.baseMangledName) {
+				return cur
+			}
+			cur = e.baseMangledName
+		}
+		return cur
+	}
+
+	func classNeedsVTable(mName String) Bool {
+		var root = findRootBaseClass(mName)
+		if !classTable.has(root) { return false }
+		var cl = classTable[root].decl as ClassDecl
+		if cl.isOpen { return true }
+		for mem in cl.members {
+			if mem is FuncDecl {
+				if (mem as FuncDecl).isOpen { return true }
+			}
+		}
+		return false
+	}
+
+	func collectVTableMethodsImpl(mName String, methods [FuncDecl], owners [String]) (methods [FuncDecl], owners [String]) {
+		if !classTable.has(mName) { return (methods: methods, owners: owners) }
+		var e = classTable[mName]
+		var outMethods = methods
+		var outOwners = owners
+		if e.baseMangledName.count > 0 && classTable.has(e.baseMangledName) {
+			var sub = collectVTableMethodsImpl(e.baseMangledName, outMethods, outOwners)
+			outMethods = sub.methods
+			outOwners = sub.owners
+		}
+		var cl = e.decl as ClassDecl
+		for mem in cl.members {
+			if !(mem is FuncDecl) { continue }
+			var fn = mem as FuncDecl
+			if fn.typeParams.count > 0 { continue }
+			if !fn.isOpen && !fn.isOverride { continue }
+			var found = -1
+			var k = 0
+			while k < outMethods.count {
+				if outMethods[k].name == fn.name {
+					found = k
+					break
+				}
+				k += 1
+			}
+			if found >= 0 {
+				outMethods[found] = fn
+				outOwners[found] = mName
+			} else {
+				outMethods.append(fn)
+				outOwners.append(mName)
+			}
+		}
+		return (methods: outMethods, owners: outOwners)
+	}
+
+	func collectVTableMethods(mName String) (methods [FuncDecl], owners [String]) {
+		var em [FuncDecl] = []
+		var eo [String] = []
+		return collectVTableMethodsImpl(mName, em, eo)
+	}
+
+	func emitRetainExpr(t Type?, expr String) String {
+		if t == null { return expr }
+		if t is ParenType { return emitRetainExpr((t as ParenType).inner, expr) }
+		if isStrongRefType(t) {
+			return "((\{cType(t)})Nr_retain(\{expr}))"
+		}
+		if isStringType(t) {
+			return "Nr_String_retain(\{expr})"
+		}
+		if isWeakRefType(t) {
+			return "Nr_weak_retain(\{expr})"
+		}
+		if isManagedType(t) {
+			var m = cType(t)
+			return "Nrra\{innerDeclName(m)}(\{expr})"
+		}
+		return expr
+	}
+
+	func emitReleaseStmt(t Type?, expr String) String {
+		if t == null { return "" }
+		if t is ParenType { return emitReleaseStmt((t as ParenType).inner, expr) }
+		if isStrongRefType(t) {
+			return "Nr_release(\{expr});"
+		}
+		if isStringType(t) {
+			return "Nr_String_release(\{expr});"
+		}
+		if isWeakRefType(t) {
+			return "Nr_weak_release(\{expr});"
+		}
+		if isManagedType(t) {
+			var m = cType(t)
+			return "Nrrr\{innerDeclName(m)}(\{expr});"
+		}
+		return ""
+	}
+
+	func emitHashKeyCode(buf StringBuf, keyT Type?, varExpr String, depth Int = 0) {
+		if keyT != null && keyT is ParenType {
+			emitHashKeyCode(buf, (keyT as ParenType).inner, varExpr, depth)
+			return
+		}
+		if isStringType(keyT) {
+			var sl = "_sl\{depth}"
+			var sp = "_sp\{depth}"
+			var hi = "_hi\{depth}"
+			buf.append("    { Nr_Int \{sl} = Nr_String_count(\{varExpr}); ")
+			buf.append("const char* \{sp} = Nr_String_data_ptr(&(\{varExpr})); ")
+			buf.append("for (Nr_Int \{hi} = 0; \{hi} < \{sl}; \{hi}++) { ")
+			buf.append("_h ^= (uint8_t)\{sp}[\{hi}]; _h *= 1099511628211ULL; } }\n")
+			return
+		}
+		if keyT != null && keyT is TupleType {
+			var tt = keyT as TupleType
+			var i = 0
+			while i < tt.elements.count {
+				var fn = "Nr_"
+				if tt.elements[i].name.count > 0 {
+					fn.append(tt.elements[i].name)
+				} else {
+					fn.appendByte((('a' as Int) + i) as Byte)
+				}
+				emitHashKeyCode(buf, tt.elements[i].elemType, "(\{varExpr}.\{fn})", depth + i + 1)
+				i += 1
+			}
+			return
+		}
+		if keyT != null && (keyT is UnitType || keyT is MemberType || keyT is GenericType) {
+			var sm = resolveStructMangledFromType(keyT, curModulePath)
+			if structTable.has(sm) {
+				var st = structTable[sm].decl as StructDecl
+				if !foreignTypeSyms.has(st.name) {
+					var i = 0
+					while i < st.members.count {
+						if st.members[i] is Decl {
+							var fd = st.members[i] as Decl
+							var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+							emitHashKeyCode(buf, ft, "(\{varExpr}.Nr_\{fd.symbol})", depth + i + 1)
+						}
+						i += 1
+					}
+					return
+				}
+			}
+		}
+		if keyT != null && keyT is UnitType {
+			var s = (keyT as UnitType).symbol
+			if s == "Float" || s == "Float32" || s == "Float64" {
+				var fv = "_fv\{depth}"
+				var hp = "_hp\{depth}"
+				var hi = "_hi\{depth}"
+				buf.append("    { double \{fv} = (double)(\{varExpr}); if (\{fv} == 0.0) \{fv} = 0.0; ")
+				buf.append("const uint8_t* \{hp} = (const uint8_t*)&\{fv}; ")
+				buf.append("for (size_t \{hi} = 0; \{hi} < sizeof(\{fv}); \{hi}++) { ")
+				buf.append("_h ^= \{hp}[\{hi}]; _h *= 1099511628211ULL; } }\n")
+				return
+			}
+		}
+		var kv = "_kv\{depth}"
+		var hp = "_hp\{depth}"
+		var hi = "_hi\{depth}"
+		buf.append("    { \{cType(keyT)} \{kv} = \{varExpr}; ")
+		buf.append("const uint8_t* \{hp} = (const uint8_t*)&\{kv}; ")
+		buf.append("for (size_t \{hi} = 0; \{hi} < sizeof(\{kv}); \{hi}++) { ")
+		buf.append("_h ^= \{hp}[\{hi}]; _h *= 1099511628211ULL; } }\n")
+	}
+
+	func emitKeyEqExpr(keyT Type?, aExpr String, bExpr String) String {
+		if keyT != null && keyT is ParenType {
+			return emitKeyEqExpr((keyT as ParenType).inner, aExpr, bExpr)
+		}
+		if isStringType(keyT) {
+			return "Nr_String_eq(\{aExpr}, \{bExpr})"
+		}
+		if keyT != null && keyT is TupleType {
+			var tt = keyT as TupleType
+			if tt.elements.count == 0 { return "1" }
+			var res = "("
+			var i = 0
+			while i < tt.elements.count {
+				if i > 0 { res.append(" && ") }
+				var fn = "Nr_"
+				if tt.elements[i].name.count > 0 {
+					fn.append(tt.elements[i].name)
+				} else {
+					fn.appendByte((('a' as Int) + i) as Byte)
+				}
+				res.append(emitKeyEqExpr(tt.elements[i].elemType, "\{aExpr}.\{fn}", "\{bExpr}.\{fn}"))
+				i += 1
+			}
+			res.append(")")
+			return res
+		}
+		if keyT != null && (keyT is UnitType || keyT is MemberType || keyT is GenericType) {
+			var sm = resolveStructMangledFromType(keyT, curModulePath)
+			if structTable.has(sm) {
+				var st = structTable[sm].decl as StructDecl
+				if !foreignTypeSyms.has(st.name) {
+					var res = "("
+					var cnt = 0
+					for m in st.members {
+						if m is Decl {
+							var fd = m as Decl
+							var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+							if cnt > 0 { res.append(" && ") }
+							res.append(emitKeyEqExpr(ft, "\{aExpr}.Nr_\{fd.symbol}", "\{bExpr}.Nr_\{fd.symbol}"))
+							cnt += 1
+						}
+					}
+					if cnt == 0 { res.append("1") }
+					res.append(")")
+					return res
+				}
+			}
+		}
+		var kc = cType(keyT)
+		if isStrongRefType(keyT) || (keyT != null && keyT is UnitType) {
+			return "(\{aExpr} == \{bExpr})"
+		}
+		return "(memcmp(&(\{aExpr}), &(\{bExpr}), sizeof(\{kc})) == 0)"
+	}
+
+	func emitValueTypeTopo(m String, visited BoolSet) {
+		if m.count == 0 || visited.has(m) { return }
+		if !structTable.has(m) && !unionTable.has(m) && !tupleSigTypes.has(m) && !optionalSigTypes.has(m) && !errorSigTypes.has(m) {
+			return
+		}
+		visited.add(m)
+
+		if structTable.has(m) {
+			var e = structTable[m]
+			var st = e.decl as StructDecl
+			var isForeign = foreignTypeSyms.has(st.name)
+			for mem in st.members {
+				if mem is Decl {
+					var fd = mem as Decl
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					emitValueTypeTopo(cType(ft), visited)
+				}
+			}
+			outTypes.append("struct \{e.mangledName} {\n")
+			var fieldCount = 0
+			for mem in st.members {
+				if mem is Decl {
+					var fd = mem as Decl
+					var fn = if isForeign: fd.symbol else: "Nr_\{fd.symbol}"
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					outTypes.append("    \{cDeclVar(ft, fn)};\n")
+					fieldCount += 1
+				}
+			}
+			if fieldCount == 0 { outTypes.append("    char _dummy;\n") }
+			outTypes.append("};\n\n")
+			return
+		}
+
+		if unionTable.has(m) {
+			var e = unionTable[m]
+			var un = e.decl as UnionDecl
+			var isForeign = foreignTypeSyms.has(un.name)
+			for mem in un.members {
+				if mem is Decl {
+					var fd = mem as Decl
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					emitValueTypeTopo(cType(ft), visited)
+				}
+			}
+			outTypes.append("union \{e.mangledName} {\n")
+			var fieldCount = 0
+			for mem in un.members {
+				if mem is Decl {
+					var fd = mem as Decl
+					var fn = if isForeign: fd.symbol else: "Nr_\{fd.symbol}"
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					outTypes.append("    \{cDeclVar(ft, fn)};\n")
+					fieldCount += 1
+				}
+			}
+			if fieldCount == 0 { outTypes.append("    char _dummy;\n") }
+			outTypes.append("};\n\n")
+			return
+		}
+
+		if tupleSigTypes.has(m) {
+			var tt = tupleSigTypes[m] as TupleType
+			for el in tt.elements {
+				emitValueTypeTopo(cType(el.elemType), visited)
+			}
+			outTypes.append("struct \{m} {\n")
+			var i = 0
+			while i < tt.elements.count {
+				var fn = "Nr_"
+				if tt.elements[i].name.count > 0 {
+					fn.append(tt.elements[i].name)
+				} else {
+					fn.appendByte((('a' as Int) + i) as Byte)
+				}
+				outTypes.append("    \{cDeclVar(tt.elements[i].elemType, fn)};\n")
+				i += 1
+			}
+			if tt.elements.count == 0 { outTypes.append("    char _dummy;\n") }
+			outTypes.append("};\n\n")
+			return
+		}
+
+		if optionalSigTypes.has(m) {
+			var ot = optionalSigTypes[m] as OptionalType
+			emitValueTypeTopo(cType(ot.inner), visited)
+			outTypes.append("struct \{m} {\n    Nr_Bool has_value;\n    \{cDeclVar(ot.inner, "value")};\n};\n\n")
+			return
+		}
+
+		if errorSigTypes.has(m) {
+			var et = errorSigTypes[m] as ErrorType
+			var hasVal = et.inner != null && !(et.inner is UnitType && (et.inner as UnitType).symbol == "Void")
+			if hasVal {
+				emitValueTypeTopo(cType(et.inner), visited)
+			}
+			outTypes.append("struct \{m} {\n    Nr_Bool is_error;\n")
+			if hasVal {
+				outTypes.append("    union {\n        \{cDeclVar(et.inner, "value")};\n        Nr_Error* error;\n    };\n")
+			} else {
+				outTypes.append("    Nr_Error* error;\n")
+			}
+			outTypes.append("};\n\n")
+		}
+	}
+
+	func emitEnums() {
+		for ek in enumTable.keys() {
+			var e = enumTable[ek]
+			var en = e.decl as EnumDecl
+			outTypes.append("typedef enum \{e.mangledName} {\n")
+			for mem in en.members {
+				var cMem = if foreignTypeSyms.has(en.name): mem.name else: "\{e.mangledName}_\{mem.name}"
+				outTypes.append("    \{cMem}")
+				if mem.value != null {
+					outTypes.append(" = \{emitExpr(mem.value)}")
+				}
+				outTypes.append(",\n")
+			}
+			outTypes.append("} \{e.mangledName};\n\n")
+		}
+	}
+
+	func emitAllTypeDefs() {
+		# 1. Discover nested types
+		var changed = true
+		while changed {
+			changed = false
+			var prevA = arrayElemTypes.count
+			var prevH = hashTableKeyTypes.count
+			var prevT = tupleSigTypes.count
+			var prevO = optionalSigTypes.count
+			var prevE = errorSigTypes.count
+			var prevC = closureSigTypes.count
+
+			for k in structTable.keys() {
+				var st = structTable[k].decl as StructDecl
+				for mem in st.members {
+					if mem is Decl {
+						var fd = mem as Decl
+						cType(if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null))
+					}
+				}
+			}
+			for m in classOrder {
+				var cl = classTable[m].decl as ClassDecl
+				for mem in cl.members {
+					if mem is Decl {
+						var fd = mem as Decl
+						cType(if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null))
+					}
+				}
+			}
+			for tk in tupleSigTypes.keys() {
+				var tt = tupleSigTypes[tk] as TupleType
+				for el in tt.elements { cType(el.elemType) }
+			}
+			for ok in optionalSigTypes.keys() {
+				cType((optionalSigTypes[ok] as OptionalType).inner)
+			}
+			for ek in errorSigTypes.keys() {
+				var et = errorSigTypes[ek] as ErrorType
+				if et.inner != null { cType(et.inner) }
+			}
+			for ak in arrayElemTypes.keys() {
+				cType(arrayElemTypes[ak])
+			}
+			for hk in hashTableKeyTypes.keys() {
+				cType(hashTableKeyTypes[hk])
+				cType(hashTableValTypes[hk])
+			}
+
+			if arrayElemTypes.count != prevA || hashTableKeyTypes.count != prevH ||
+				tupleSigTypes.count != prevT || optionalSigTypes.count != prevO ||
+				errorSigTypes.count != prevE || closureSigTypes.count != prevC {
+				changed = true
+			}
+		}
+
+		# 2. Forward typedefs
+		for m in classOrder {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in structTable.keys() {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in unionTable.keys() {
+			outTypes.append("typedef union \{m} \{m};\n")
+		}
+		for m in arrayElemTypes.keys() {
+			var heapM = "Nr_Heap\{innerDeclName(m)}"
+			outTypes.append("typedef struct \{heapM} \{heapM};\n")
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in hashTableKeyTypes.keys() {
+			var heapM = "Nr_Heap\{innerDeclName(m)}"
+			outTypes.append("typedef struct \{heapM} \{heapM};\n")
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in tupleSigTypes.keys() {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in optionalSigTypes.keys() {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in errorSigTypes.keys() {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		outTypes.append("\n")
+
+		# 3. RTTI subclass table
+		outTypes.append("static bool Nr_isSubclass(uint32_t child, uint32_t parent) {\n")
+		outTypes.append("    if (child == parent) return true;\n")
+		for m in classOrder {
+			var e = classTable[m]
+			if e.baseMangledName.count > 0 {
+				var curBase = e.baseMangledName
+				var guard = 0
+				while curBase.count > 0 && guard < 64 {
+					guard += 1
+					var bid = if curBase == "Nr_Error": 4 else: (if classTable.has(curBase): classTable[curBase].typeId else: 0)
+					if bid != 0 {
+						outTypes.append("    if (child == \{e.typeId} && parent == \{bid}) return true;\n")
+					}
+					if classTable.has(curBase) { curBase = classTable[curBase].baseMangledName }
+					else { break }
+				}
+			}
+		}
+		outTypes.append("    return false;\n}\n\n")
+
+		# 4. Generic Array<T> and HashTable<K, V> structs
+		for m in arrayElemTypes.keys() {
+			var inner = innerDeclName(m)
+			var heapM = "Nr_Heap\{inner}"
+			var elemC = cType(arrayElemTypes[m])
+			outTypes.append("struct \{heapM} {\n    uint64_t ref_count;\n    uint64_t count;\n    uint64_t capacity;\n    \{elemC}* items;\n};\n\n")
+			outTypes.append("struct \{m} {\n    \{heapM}* heap;\n};\n\n")
+		}
+		for m in hashTableKeyTypes.keys() {
+			var inner = innerDeclName(m)
+			var heapM = "Nr_Heap\{inner}"
+			var keyC = cType(hashTableKeyTypes[m])
+			var valC = cType(hashTableValTypes[m])
+			outTypes.append("struct \{heapM} {\n    uint64_t ref_count;\n    uint64_t count;\n    uint64_t capacity;\n    \{keyC}* keys;\n    \{valC}* vals;\n    uint8_t* used;\n};\n\n")
+			outTypes.append("struct \{m} {\n    \{heapM}* heap;\n};\n\n")
+		}
+
+		# 5. Closure base structs
+		for m in closureSigTypes.keys() {
+			var ct = closureSigTypes[m] as ClosureType
+			outTypes.append("typedef struct \{m} {\n    Nr_Object _base;\n    \{cType(ct.returnType)} (*_call)(void*")
+			for p in ct.params {
+				outTypes.append(", \{cType(p)}")
+			}
+			outTypes.append(");\n} \{m};\n\n")
+		}
+
+		# 6. Topological value structs
+		var topoVisited = BoolSet()
+		for m in structTable.keys() { emitValueTypeTopo(m, topoVisited) }
+		for m in unionTable.keys() { emitValueTypeTopo(m, topoVisited) }
+		for m in tupleSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
+		for m in optionalSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
+		for m in errorSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
+
+		# 7. Class definitions
+		for m in classOrder {
+			var e = classTable[m]
+			var cl = e.decl as ClassDecl
+			outTypes.append("struct \{m} {\n")
+			if e.baseMangledName.count > 0 && (classTable.has(e.baseMangledName) || e.baseMangledName == "Nr_Error") {
+				outTypes.append("    \{e.baseMangledName} _super;\n")
+			} else {
+				outTypes.append("    Nr_Object _base;\n")
+				if isClosureClass(cl) {
+					var callFn = findClosureCallMethod(cl)
+					if callFn != null && callFn.type != null && callFn.type is ClosureType {
+						var ct = callFn.type as ClosureType
+						outTypes.append("    \{cType(ct.returnType)} (*_call)(void*")
+						for p in ct.params {
+							outTypes.append(", \{cType(p)}")
+						}
+						outTypes.append(");\n")
+					}
+				} else if classNeedsVTable(m) {
+					outTypes.append("    const void* _vtable;\n")
+				}
+			}
+			for mem in cl.members {
+				if mem is Decl {
+					var fd = mem as Decl
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					outTypes.append("    \{cDeclVar(ft, "Nr_\{fd.symbol}")};\n")
+				}
+			}
+			outTypes.append("};\n\n")
+		}
+	}
+
+	func emitSpecializedTypesAndHelpers() {
+		# 1. Managed Struct retain/release
+		for m in structTable.keys() {
+			if !isManagedStruct(m) { continue }
+			var inner = innerDeclName(m)
+			var st = structTable[m].decl as StructDecl
+			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+			var rrSig = "void Nrrr\{inner}(\{m} _v)"
+			typeProtos.append("static \{raSig};\n")
+			typeProtos.append("static \{rrSig};\n")
+
+			typeHelpers.append("static \{raSig} {\n")
+			for mem in st.members {
+				if mem is Decl {
+					var fd = mem as Decl
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					if isManagedType(ft) {
+						var fld = "_v.Nr_\{fd.symbol}"
+						typeHelpers.append("    \{fld} = \{emitRetainExpr(ft, fld)};\n")
+					}
+				}
+			}
+			typeHelpers.append("    return _v;\n}\n\n")
+
+			typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
+		}
+
+		# 2. Managed Tuple retain/destroy/release
+		for m in tupleSigTypes.keys() {
+			var tRef = tupleSigTypes[m]
+			var tt = tRef as TupleType
+			if !isManagedType(tRef) { continue }
+			var inner = innerDeclName(m)
+			var dSig = "void Nrd\{inner}(\{m}* _self)"
+			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+			var rrSig = "void Nrrr\{inner}(\{m} _v)"
+			typeProtos.append("static \{dSig};\n")
+			typeProtos.append("static \{raSig};\n")
+			typeProtos.append("static \{rrSig};\n")
+
+			typeHelpers.append("static \{dSig} {\n")
+			var i = tt.elements.count - 1
+			while i >= 0 {
+				if isManagedType(tt.elements[i].elemType) {
+					var fn = "Nr_"
+					if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
+					else { fn.appendByte((('a' as Int) + i) as Byte) }
+					typeHelpers.append("    \{emitReleaseStmt(tt.elements[i].elemType, "_self->\{fn}")}\n")
+				}
+				i -= 1
+			}
+			typeHelpers.append("}\n\n")
+
+			typeHelpers.append("static \{raSig} {\n")
+			i = 0
+			while i < tt.elements.count {
+				if isManagedType(tt.elements[i].elemType) {
+					var fn = "Nr_"
+					if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
+					else { fn.appendByte((('a' as Int) + i) as Byte) }
+					var fld = "_v.\{fn}"
+					typeHelpers.append("    \{fld} = \{emitRetainExpr(tt.elements[i].elemType, fld)};\n")
+				}
+				i += 1
+			}
+			typeHelpers.append("    return _v;\n}\n\n")
+
+			typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
+		}
+
+		# 3. Managed Optional<ValueType>
+		for m in optionalSigTypes.keys() {
+			var ot = optionalSigTypes[m] as OptionalType
+			if !isManagedType(ot.inner) { continue }
+			var inner = innerDeclName(m)
+			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+			var rrSig = "void Nrrr\{inner}(\{m} _v)"
+			typeProtos.append("static \{raSig};\n")
+			typeProtos.append("static \{rrSig};\n")
+
+			typeHelpers.append("static \{raSig} {\n    if (_v.has_value) _v.value = \{emitRetainExpr(ot.inner, "_v.value")};\n    return _v;\n}\n\n")
+			typeHelpers.append("static \{rrSig} {\n    if (_v.has_value) { \{emitReleaseStmt(ot.inner, "_v.value")} }\n}\n\n")
+		}
+
+		# 4. Error<T> retain/release
+		for m in errorSigTypes.keys() {
+			var et = errorSigTypes[m] as ErrorType
+			var hasVal = et.inner != null && !(et.inner is UnitType && (et.inner as UnitType).symbol == "Void")
+			var inner = innerDeclName(m)
+			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+			var rrSig = "void Nrrr\{inner}(\{m} _v)"
+			typeProtos.append("static \{raSig};\n")
+			typeProtos.append("static \{rrSig};\n")
+
+			typeHelpers.append("static \{raSig} {\n")
+			typeHelpers.append("    if (_v.is_error) _v.error = (Nr_Error*)Nr_retain(_v.error);\n")
+			if hasVal && isManagedType(et.inner) {
+				typeHelpers.append("    else _v.value = \{emitRetainExpr(et.inner, "_v.value")};\n")
+			}
+			typeHelpers.append("    return _v;\n}\n\n")
+
+			typeHelpers.append("static \{rrSig} {\n")
+			typeHelpers.append("    if (_v.is_error) Nr_release(_v.error);\n")
+			if hasVal && isManagedType(et.inner) {
+				typeHelpers.append("    else { \{emitReleaseStmt(et.inner, "_v.value")} }\n")
+			}
+			typeHelpers.append("}\n\n")
+		}
+
+		# 5. Specialized Generic Array<T>
+		for m in arrayElemTypes.keys() {
+			var elemT = arrayElemTypes[m]
+			var inner = innerDeclName(m)
+			var heapM = "Nr_Heap\{inner}"
+			var elemC = cType(elemT)
+			var elemManaged = isManagedType(elemT)
+
+			typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
+			typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
+			typeProtos.append("static \{m} Nrra\{inner}(\{m} a);\n")
+			typeProtos.append("static void Nrrr\{inner}(\{m} a);\n")
+			typeProtos.append("static void \{m}_cow(\{m}* a, uint64_t min_cap);\n")
+			typeProtos.append("static Nr_Int \{m}_count(\{m} a);\n")
+			typeProtos.append("static \{elemC} \{m}_first(\{m} a);\n")
+			typeProtos.append("static \{elemC} \{m}_last(\{m} a);\n")
+			typeProtos.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx);\n")
+			typeProtos.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx);\n")
+			typeProtos.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val);\n")
+			typeProtos.append("static void \{m}_append(\{m}* a, \{elemC} val);\n")
+			typeProtos.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val);\n")
+			typeProtos.append("static void \{m}_remove(\{m}* a, Nr_Int idx);\n")
+			typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int end);\n")
+
+			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
+			typeHelpers.append("    if (cap < 4) cap = 4;\n")
+			typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, sizeof(\{heapM}) + (size_t)cap * sizeof(\{elemC}));\n")
+			typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
+			typeHelpers.append("    h->items = (\{elemC}*)(h + 1);\n    return h;\n}\n\n")
+
+			typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
+			if elemManaged {
+				typeHelpers.append("    for (uint64_t i = 0; i < h->count; i++) {\n        \{emitReleaseStmt(elemT, "h->items[i]")}\n    }\n")
+			}
+			typeHelpers.append("    free(h);\n}\n\n")
+
+			typeHelpers.append("static \{m} Nrra\{inner}(\{m} a) {\n    if (a.heap) a.heap->ref_count++;\n    return a;\n}\n\n")
+			typeHelpers.append("static void Nrrr\{inner}(\{m} a) {\n    if (a.heap && --a.heap->ref_count == 0) Nrd\{inner}(a.heap);\n}\n\n")
+
+			typeHelpers.append("static void \{m}_cow(\{m}* a, uint64_t min_cap) {\n")
+			typeHelpers.append("    if (!a->heap) {\n        if (min_cap == 0) return;\n        a->heap = \{heapM}_alloc(min_cap);\n        return;\n    }\n")
+			typeHelpers.append("    if (a->heap->ref_count == 1) {\n        if (min_cap <= a->heap->capacity) return;\n")
+			typeHelpers.append("        uint64_t cap = a->heap->capacity > 0 ? a->heap->capacity * 2 : 4;\n        while (cap < min_cap) cap *= 2;\n")
+			typeHelpers.append("        \{heapM}* nh = (\{heapM}*)realloc(a->heap, sizeof(\{heapM}) + (size_t)cap * sizeof(\{elemC}));\n")
+			typeHelpers.append("        nh->capacity = cap;\n        nh->items = (\{elemC}*)(nh + 1);\n        a->heap = nh;\n        return;\n    }\n")
+			typeHelpers.append("    \{heapM}* old = a->heap;\n")
+			typeHelpers.append("    uint64_t cap = old->capacity > 0 ? old->capacity : 4;\n    while (cap < min_cap) cap *= 2;\n")
+			typeHelpers.append("    \{heapM}* nh = \{heapM}_alloc(cap);\n    nh->count = old->count;\n")
+			if elemManaged {
+				typeHelpers.append("    for (uint64_t i = 0; i < old->count; i++) nh->items[i] = \{emitRetainExpr(elemT, "old->items[i]")};\n")
+			} else {
+				typeHelpers.append("    if (old->count > 0) memcpy(nh->items, old->items, (size_t)old->count * sizeof(\{elemC}));\n")
+			}
+			typeHelpers.append("    old->ref_count--;\n    a->heap = nh;\n}\n\n")
+
+			typeHelpers.append("static Nr_Int \{m}_count(\{m} a) { return a.heap ? (Nr_Int)a.heap->count : 0; }\n")
+			typeHelpers.append("static \{elemC} \{m}_first(\{m} a) { return a.heap->items[0]; }\n")
+			typeHelpers.append("static \{elemC} \{m}_last(\{m} a) { return a.heap->items[a.heap->count - 1]; }\n")
+			typeHelpers.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx) { return a.heap->items[idx]; }\n")
+			typeHelpers.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx) {\n    \{m}_cow(a, a->heap ? a->heap->count : 0);\n    return &a->heap->items[idx];\n}\n")
+			typeHelpers.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val) {\n    \{m}_cow(a, a->heap ? a->heap->count : 0);\n")
+			if elemManaged {
+				typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
+			}
+			typeHelpers.append("    a->heap->items[idx] = val;\n}\n")
+			typeHelpers.append("static void \{m}_append(\{m}* a, \{elemC} val) {\n    uint64_t cnt = a->heap ? a->heap->count : 0;\n    \{m}_cow(a, cnt + 1);\n    a->heap->items[cnt] = \{emitRetainExpr(elemT, "val")};\n    a->heap->count = cnt + 1;\n}\n")
+			typeHelpers.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val) {\n    uint64_t cnt = a->heap ? a->heap->count : 0;\n    if (idx < 0) idx = 0;\n    if ((uint64_t)idx > cnt) idx = (Nr_Int)cnt;\n    \{m}_cow(a, cnt + 1);\n    if ((uint64_t)idx < cnt) memmove(&a->heap->items[idx + 1], &a->heap->items[idx], (size_t)(cnt - (uint64_t)idx) * sizeof(\{elemC}));\n    a->heap->items[idx] = \{emitRetainExpr(elemT, "val")};\n    a->heap->count = cnt + 1;\n}\n")
+			typeHelpers.append("static void \{m}_remove(\{m}* a, Nr_Int idx) {\n    if (!a->heap || idx < 0 || (uint64_t)idx >= a->heap->count) return;\n    \{m}_cow(a, a->heap->count);\n")
+			if elemManaged {
+				typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
+			}
+			typeHelpers.append("    if ((uint64_t)idx + 1 < a->heap->count) memmove(&a->heap->items[idx], &a->heap->items[idx + 1], (size_t)(a->heap->count - (uint64_t)idx - 1) * sizeof(\{elemC}));\n    a->heap->count--;\n}\n")
+			typeHelpers.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int end) {\n    \{m} res = { NULL };\n    if (!a.heap) return res;\n    Nr_Int cnt = (Nr_Int)a.heap->count;\n    if (start < 0) start = 0;\n    if (end > cnt) end = cnt;\n    if (end <= start) return res;\n    Nr_Int n = end - start;\n    res.heap = \{heapM}_alloc((uint64_t)n);\n    res.heap->count = (uint64_t)n;\n")
+			if elemManaged {
+				typeHelpers.append("    for (Nr_Int i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[start + i]")};\n")
+			} else {
+				typeHelpers.append("    memcpy(res.heap->items, a.heap->items + start, (size_t)n * sizeof(\{elemC}));\n")
+			}
+			typeHelpers.append("    return res;\n}\n\n")
+		}
+
+		# 6. Specialized Generic HashTable<K, V>
+		for m in hashTableKeyTypes.keys() {
+			var keyT = hashTableKeyTypes[m]
+			var valT = hashTableValTypes[m]
+			var inner = innerDeclName(m)
+			var heapM = "Nr_Heap\{inner}"
+			var keyC = cType(keyT)
+			var valC = cType(valT)
+			var keyManaged = isManagedType(keyT)
+			var valManaged = isManagedType(valT)
+
+			typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
+			typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
+			typeProtos.append("static \{m} Nrra\{inner}(\{m} h);\n")
+			typeProtos.append("static void Nrrr\{inner}(\{m} h);\n")
+			typeProtos.append("static uint64_t \{m}_hash(\{keyC} k);\n")
+			typeProtos.append("static bool \{m}_keq(\{keyC} a, \{keyC} b);\n")
+			typeProtos.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k);\n")
+			typeProtos.append("static void \{m}_rehash(\{m}* h, uint64_t newCap);\n")
+			typeProtos.append("static void \{m}_cow(\{m}* h, uint64_t need_entries);\n")
+			typeProtos.append("static Nr_Int \{m}_count(\{m} h);\n")
+			typeProtos.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k);\n")
+			typeProtos.append("static \{valC} \{m}_get(\{m} h, \{keyC} k);\n")
+			typeProtos.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k);\n")
+			typeProtos.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK);\n")
+			typeProtos.append("static void \{m}_remove(\{m}* h, \{keyC} k);\n")
+			var keysArrM = "NrA\{encodeTypeInner(keyT)}"
+			if arrayElemTypes.has(keysArrM) {
+				typeProtos.append("static \{keysArrM} \{m}_keys(\{m} h);\n")
+			}
+
+			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
+			typeHelpers.append("    if (cap < 16) cap = 16;\n")
+			typeHelpers.append("    size_t kBytes = ((size_t)cap * sizeof(\{keyC}) + 15ULL) & ~15ULL;\n")
+			typeHelpers.append("    size_t vBytes = ((size_t)cap * sizeof(\{valC}) + 15ULL) & ~15ULL;\n")
+			typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, sizeof(\{heapM}) + kBytes + vBytes + (size_t)cap);\n")
+			typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
+			typeHelpers.append("    h->keys = (\{keyC}*)((uint8_t*)h + sizeof(\{heapM}));\n")
+			typeHelpers.append("    h->vals = (\{valC}*)((uint8_t*)h + sizeof(\{heapM}) + kBytes);\n")
+			typeHelpers.append("    h->used = (uint8_t*)h + sizeof(\{heapM}) + kBytes + vBytes;\n    return h;\n}\n\n")
+
+			typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
+			if keyManaged || valManaged {
+				typeHelpers.append("    for (uint64_t i = 0; i < h->capacity; i++) {\n        if (h->used[i] == 1) {\n")
+				if keyManaged { typeHelpers.append("            \{emitReleaseStmt(keyT, "h->keys[i]")}\n") }
+				if valManaged { typeHelpers.append("            \{emitReleaseStmt(valT, "h->vals[i]")}\n") }
+				typeHelpers.append("        }\n    }\n")
+			}
+			typeHelpers.append("    free(h);\n}\n\n")
+
+			typeHelpers.append("static \{m} Nrra\{inner}(\{m} h) {\n    if (h.heap) h.heap->ref_count++;\n    return h;\n}\n\n")
+			typeHelpers.append("static void Nrrr\{inner}(\{m} h) {\n    if (h.heap && --h.heap->ref_count == 0) Nrd\{inner}(h.heap);\n}\n\n")
+
+			typeHelpers.append("static uint64_t \{m}_hash(\{keyC} k) {\n    uint64_t _h = 14695981039346656037ULL;\n")
+			emitHashKeyCode(typeHelpers, keyT, "k", 0)
+			typeHelpers.append("    return _h;\n}\n\n")
+
+			typeHelpers.append("static bool \{m}_keq(\{keyC} a, \{keyC} b) {\n    return \{emitKeyEqExpr(keyT, "a", "b")};\n}\n\n")
+
+			typeHelpers.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k) {\n    if (!h) return -1;\n    uint64_t idx = \{m}_hash(k) % h->capacity;\n    for (uint64_t step = 0; step < h->capacity; step++) {\n        uint64_t pos = (idx + step) % h->capacity;\n        if (h->used[pos] == 0) return -1;\n        if (h->used[pos] == 1 && \{m}_keq(h->keys[pos], k)) return (Nr_Int)pos;\n    }\n    return -1;\n}\n\n")
+
+			typeHelpers.append("static void \{m}_rehash(\{m}* h, uint64_t newCap) {\n    \{heapM}* old = h->heap;\n    \{heapM}* nh = \{heapM}_alloc(newCap);\n    for (uint64_t i = 0; i < old->capacity; i++) {\n        if (old->used[i] == 1) {\n            uint64_t idx = \{m}_hash(old->keys[i]) % nh->capacity;\n            for (uint64_t step = 0; step < nh->capacity; step++) {\n                uint64_t pos = (idx + step) % nh->capacity;\n                if (nh->used[pos] == 0) {\n                    nh->used[pos] = 1; nh->keys[pos] = old->keys[i]; nh->vals[pos] = old->vals[i]; nh->count++; break;\n                }\n            }\n        }\n    }\n    free(old);\n    h->heap = nh;\n}\n\n")
+
+			typeHelpers.append("static void \{m}_cow(\{m}* h, uint64_t need_entries) {\n    if (!h->heap) { if (need_entries == 0) return; h->heap = \{heapM}_alloc(16); return; }\n    if (h->heap->ref_count == 1) { if (need_entries * 2 >= h->heap->capacity) \{m}_rehash(h, h->heap->capacity * 2); return; }\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    if (need_entries * 2 >= cap) cap *= 2;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    for (uint64_t i = 0; i < old->capacity; i++) {\n        if (old->used[i] == 1) {\n            uint64_t idx = \{m}_hash(old->keys[i]) % nh->capacity;\n            for (uint64_t step = 0; step < nh->capacity; step++) {\n                uint64_t pos = (idx + step) % nh->capacity;\n                if (nh->used[pos] == 0) {\n                    nh->used[pos] = 1; nh->keys[pos] = \{emitRetainExpr(keyT, "old->keys[i]")}; nh->vals[pos] = \{emitRetainExpr(valT, "old->vals[i]")}; nh->count++; break;\n                }\n            }\n        }\n    }\n    old->ref_count--;\n    h->heap = nh;\n}\n\n")
+
+			typeHelpers.append("static Nr_Int \{m}_count(\{m} h) { return h.heap ? (Nr_Int)h.heap->count : 0; }\n")
+			typeHelpers.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k) { return \{m}_find(h.heap, k) >= 0 ? 1 : 0; }\n")
+			typeHelpers.append("static \{valC} \{m}_get(\{m} h, \{keyC} k) {\n    Nr_Int pos = \{m}_find(h.heap, k);\n    if (pos >= 0) return h.heap->vals[pos];\n    \{valC} zero = {0};\n    return zero;\n}\n")
+			typeHelpers.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK) {\n    \{m}_cow(h, (h->heap ? h->heap->count : 0) + 1);\n    uint64_t idx = \{m}_hash(k) % h->heap->capacity;\n    Nr_Int firstTomb = -1;\n    for (uint64_t step = 0; step < h->heap->capacity; step++) {\n        uint64_t pos = (idx + step) % h->heap->capacity;\n        if (h->heap->used[pos] == 0) {\n            uint64_t dst = firstTomb >= 0 ? (uint64_t)firstTomb : pos;\n            h->heap->used[dst] = 1;\n            h->heap->keys[dst] = retainK ? \{emitRetainExpr(keyT, "k")} : k;\n            h->heap->vals[dst] = v;\n            h->heap->count++;\n            return;\n        }\n        if (h->heap->used[pos] == 2 && firstTomb < 0) firstTomb = (Nr_Int)pos;\n        if (h->heap->used[pos] == 1 && \{m}_keq(h->heap->keys[pos], k)) {\n")
+			if keyManaged {
+				typeHelpers.append("            if (!retainK) { \{emitReleaseStmt(keyT, "k")} }\n")
+			}
+			if valManaged {
+				typeHelpers.append("            \{emitReleaseStmt(valT, "h->heap->vals[pos]")}\n")
+			}
+			typeHelpers.append("            h->heap->vals[pos] = v;\n            return;\n        }\n    }\n}\n")
+			typeHelpers.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k) {\n    \{m}_cow(h, (h->heap ? h->heap->count : 0) + 1);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) { \{valC} zero = {0}; \{m}_set_impl(h, k, zero, true); pos = \{m}_find(h->heap, k); }\n    return &h->heap->vals[pos];\n}\n")
+			typeHelpers.append("static void \{m}_remove(\{m}* h, \{keyC} k) {\n    if (!h->heap || \{m}_find(h->heap, k) < 0) return;\n    \{m}_cow(h, h->heap->count);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) return;\n")
+			if keyManaged { typeHelpers.append("    \{emitReleaseStmt(keyT, "h->heap->keys[pos]")}\n") }
+			if valManaged { typeHelpers.append("    \{emitReleaseStmt(valT, "h->heap->vals[pos]")}\n") }
+			typeHelpers.append("    h->heap->used[pos] = 2;\n    h->heap->count--;\n}\n\n")
+			if arrayElemTypes.has(keysArrM) {
+				var keysHeapM = "Nr_Heap\{innerDeclName(keysArrM)}"
+				typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (uint64_t i = 0; i < h.heap->capacity; i++) {\n        if (h.heap->used[i] == 1) {\n            res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->keys[i]")};\n        }\n    }\n    return res;\n}\n\n")
+			}
+		}
+
+		if usedOSModule {
+			typeProtos.append(emitOSProtos())
+			typeHelpers.append(emitOSHelpers())
+		}
+	}
+
+	# ---- Function / Class / Struct Method Emission ----
+
+	func buildFuncReturnCType(fn FuncDecl) String {
+		var rt = fn.returnType
+		if fn.canThrow {
+			if rt != null && rt.type is ErrorType {
+				return cType(rt.type)
+			}
+			var inner Type? = if rt != null: rt.type else: null
+			return cType(ErrorType(inner))
+		}
+		if rt != null && rt.type != null {
+			return cType(rt.type)
+		}
+		if fn.type != null && fn.type is ClosureType {
+			return cType((fn.type as ClosureType).returnType)
+		}
+		return "void"
+	}
+
+	func getFuncReturnType(fn FuncDecl) Type {
+		var rt = fn.returnType
+		if fn.canThrow {
+			if rt != null && rt.type is ErrorType { return rt.type }
+			var inner Type? = if rt != null: rt.type else: null
+			return ErrorType(inner)
+		}
+		if rt != null && rt.type != null { return rt.type }
+		if fn.type != null && fn.type is ClosureType {
+			return (fn.type as ClosureType).returnType
+		}
+		return UnitType("Void")
+	}
+
+	func emitFuncSignature(
+		proto StringBuf,
+		cName String,
+		ownerPtrType String,
+		isClosureCall Bool,
+		fn FuncDecl
+	) {
+		proto.append("\{buildFuncReturnCType(fn)} \{cName}(")
+		var first = true
+		if ownerPtrType.count > 0 {
+			if isClosureCall { proto.append("void* Nr_self") }
+			else { proto.append("\{ownerPtrType}* Nr_self") }
+			first = false
+		}
+		for p in fn.params {
+			if !first { proto.append(", ") }
+			first = false
+			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+			proto.append(cDeclVar(pt, "Nr_\{p.name}"))
+		}
+		if first { proto.append("void") }
+		proto.append(")")
+	}
+
+	func emitAllDeclsAndFuncs() {
+		for m in classOrder {
+			var e = classTable[m]
+			emitClassImpl(m, e, e.decl as ClassDecl)
+		}
+		for k in structTable.keys() {
+			var e = structTable[k]
+			var st = e.decl as StructDecl
+			if !foreignTypeSyms.has(st.name) {
+				emitStructImpl(e.mangledName, e, st)
+			}
+		}
+		for s in allSources {
+			var root = s.root
+			if root != null && root is Source {
+				var src = root as Source
+				curModulePath = s.modulePath
+				for node in src.body {
+					emitTopLevelNode(node)
+				}
+			}
+		}
+	}
+
+	func emitClassImpl(m String, e TypeRegistryEntry, cl ClassDecl) {
+		var inner = innerDeclName(m)
+		curModulePath = e.modulePath
+		curClass = cl
+		curStruct = null
+		curOwnerMangled = m
+		curOwnerType = if cl.type != null: cl.type else: UnitType(cl.name)
+
+		var dName = "Nrd\{inner}"
+		outDecls.append("static void \{dName}(Nr_Object* _obj);\n")
+
+		outFuncs.append("static void \{dName}(Nr_Object* _obj) {\n    \{m}* Nr_self = (\{m}*)_obj;\n    (void)Nr_self;\n")
+		curFuncRetType = UnitType("Void")
+		curCanThrow = false
+		for mem in cl.members {
+			if mem is DestroyDecl {
+				emitBlockContents((mem as DestroyDecl).body, outFuncs, 1)
+			}
+		}
+		if e.baseMangledName.count > 0 {
+			var baseD = if e.baseMangledName == "Nr_Error": "Nrd_Error" else: "Nrd\{innerDeclName(e.baseMangledName)}"
+			outFuncs.append("    \{baseD}(_obj);\n")
+		}
+		outFuncs.append("}\n\n")
+
+		var isClos = isClosureClass(cl)
+		for mem in cl.members {
+			if mem is FuncDecl {
+				var fn = mem as FuncDecl
+				if fn.typeParams.count > 0 { continue }
+				var fnName = "Nrm\{inner}_\{fn.name}"
+				if fn.materializedTypeArgs.count > 0 {
+					fnName.append("Q\{fn.materializedTypeArgs.count}x")
+					for a in fn.materializedTypeArgs {
+						fnName.append(encodeTypeInner(a))
+					}
+				}
+				var sig = StringBuf()
+				emitFuncSignature(sig, fnName, m, isClos && fn.name == "call", fn)
+				outDecls.append("\{sig.s};\n")
+
+				outFuncs.append("\{sig.s} {\n")
+				if isClos && fn.name == "call" {
+					outFuncs.append("    \{m}* _nr_cself = (\{m}*)Nr_self;\n    (void)_nr_cself;\n")
+				}
+				curFuncRetType = getFuncReturnType(fn)
+				curCanThrow = fn.canThrow
+				emitParamRetains(fn.params, outFuncs)
+				if isClos && fn.name == "call" {
+					outFuncs.append("    #define Nr_self _nr_cself\n")
+					emitBlockContents(fn.body, outFuncs, 1)
+					outFuncs.append("    #undef Nr_self\n")
+				} else {
+					emitBlockContents(fn.body, outFuncs, 1)
+				}
+				outFuncs.append("}\n\n")
+
+				if isClos && fn.name == "call" && countClassFields(cl) == 0 {
+					var trampName = "Nr_cfn_\{m}"
+					var tSig = StringBuf()
+					emitFuncSignature(tSig, trampName, "", false, fn)
+					outDecls.append("\{tSig.s};\n")
+					outFuncs.append("\{tSig.s} {\n    ")
+					var rt = getFuncReturnType(fn)
+					var isV = rt is UnitType && (rt as UnitType).symbol == "Void"
+					if !isV { outFuncs.append("return ") }
+					outFuncs.append("\{fnName}(NULL")
+					for p in fn.params {
+						outFuncs.append(", Nr_\{p.name}")
+					}
+					outFuncs.append(");\n}\n\n")
+				}
+			} else if mem is PropertyDecl {
+				emitPropertyImpl(inner, m, true, mem as PropertyDecl)
+			}
+		}
+
+		if classNeedsVTable(m) {
+			var root = findRootBaseClass(m)
+			var vt = collectVTableMethods(m)
+			var vtMethods = vt.methods
+			var vtOwners = vt.owners
+			if m == root {
+				outDecls.append("typedef struct Nr_vt_\{root} {\n")
+				for vfn in vtMethods {
+					outDecls.append("    \{buildFuncReturnCType(vfn)} (*\{vfn.name})(void*")
+					for p in vfn.params {
+						outDecls.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
+					}
+					outDecls.append(");\n")
+				}
+				if vtMethods.count == 0 { outDecls.append("    char _dummy;\n") }
+				outDecls.append("} Nr_vt_\{root};\n\n")
+			}
+			outDecls.append("static const Nr_vt_\{root} Nr_vtable_\{m} = {\n")
+			var k = 0
+			while k < vtMethods.count {
+				var vfn = vtMethods[k]
+				var fnTarget = "Nrm\{innerDeclName(vtOwners[k])}_\{vfn.name}"
+				outDecls.append("    (\{buildFuncReturnCType(vfn)}(*)(void*")
+				for p in vfn.params {
+					outDecls.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
+				}
+				outDecls.append("))\{fnTarget},\n")
+				k += 1
+			}
+			outDecls.append("};\n\n")
+		}
+
+		var cr CreateDecl? = null
+		var inheritedCtorBaseM = ""
+		for mem in cl.members {
+			if mem is CreateDecl {
+				cr = mem as CreateDecl
+				break
+			}
+		}
+		if cr == null && e.baseMangledName.count > 0 {
+			var curB = e.baseMangledName
+			var guard = 0
+			while curB.count > 0 && guard < 64 {
+				guard += 1
+				if createDeclMap.has(curB) {
+					var baseCr = createDeclMap[curB]
+					cr = baseCr
+					inheritedCtorBaseM = curB
+					createDeclMap[m] = baseCr
+					break
+				}
+				if classTable.has(curB) { curB = classTable[curB].baseMangledName }
+				else { break }
+			}
+		}
+		var crThrows = if cr != null: cr.canThrow else: false
+		var errRetType Type? = if crThrows: ErrorType(curOwnerType) else: curOwnerType
+		var retCType = if crThrows: cType(errRetType) else: "\{m}*"
+
+		var cName = "Nrc\{inner}"
+		var nName = "Nrn\{inner}"
+
+		var cHead = if crThrows: cType(ErrorType(null)) else: "void"
+		var cSig = "\{cHead} \{cName}(\{m}* Nr_self"
+		var nSig = "\{retCType} \{nName}("
+		var crRef = cr
+		if crRef != null {
+			var p = 0
+			while p < crRef.params.count {
+				var ptl = crRef.params[p].typeLiteral
+				var pt Type? = if ptl != null: ptl.type else: null
+				cSig.append(", \{cDeclVar(pt, "Nr_\{crRef.params[p].name}")}")
+				if p > 0 { nSig.append(", ") }
+				nSig.append(cDeclVar(pt, "Nr_\{crRef.params[p].name}"))
+				p += 1
+			}
+			if crRef.params.count == 0 { nSig.append("void") }
+		} else {
+			nSig.append("void")
+		}
+		cSig.append(")")
+		nSig.append(")")
+
+		outDecls.append("\{cSig};\n\{nSig};\n\n")
+
+		outFuncs.append("\{cSig} {\n    (void)Nr_self;\n")
+		for mem in cl.members {
+			if mem is Decl {
+				var fd = mem as Decl
+				var fdv = fd.value
+				if fdv != null {
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					var val = emitExprWithPreStmts(fdv, outFuncs, 1)
+					val = wrapAssignValue(ft, fdv, val)
+					outFuncs.append("    Nr_self->Nr_\{fd.symbol} = \{val};\n")
+				}
+			}
+		}
+		if crRef != null && inheritedCtorBaseM.count > 0 {
+			outFuncs.append("    Nrc\{innerDeclName(inheritedCtorBaseM)}((\{inheritedCtorBaseM}*)Nr_self")
+			for p in crRef.params {
+				outFuncs.append(", Nr_\{p.name}")
+			}
+			outFuncs.append(");\n")
+		} else if crRef != null {
+			emitParamRetains(crRef.params, outFuncs)
+			curFuncRetType = if crThrows: ErrorType(null) else: UnitType("Void")
+			curCanThrow = crThrows
+			emitBlockContents(crRef.body, outFuncs, 1)
+		}
+		if crThrows {
+			outFuncs.append("    return (\{cType(ErrorType(null))}){ .is_error = 0, .error = NULL };\n")
+		}
+		outFuncs.append("}\n\n")
+
+		outFuncs.append("\{nSig} {\n    \{m}* _obj = (\{m}*)calloc(1, sizeof(\{m}));\n")
+		outFuncs.append("    ((Nr_Object*)_obj)->strong_count = 1;\n")
+		outFuncs.append("    ((Nr_Object*)_obj)->weak_count = 1;\n")
+		outFuncs.append("    ((Nr_Object*)_obj)->type_id = \{e.typeId};\n")
+		outFuncs.append("    ((Nr_Object*)_obj)->destroy_fn = \{dName};\n")
+		if isClos {
+			outFuncs.append("    _obj->_call = (void*)Nrm\{inner}_call;\n")
+		} else if classNeedsVTable(m) {
+			var root = findRootBaseClass(m)
+			outFuncs.append("    ((\{root}*)_obj)->_vtable = &Nr_vtable_\{m};\n")
+		}
+		if crThrows {
+			outFuncs.append("    \{cType(ErrorType(null))} _cres = \{cName}(_obj")
+			if crRef != null {
+				for p in crRef.params { outFuncs.append(", Nr_\{p.name}") }
+			}
+			outFuncs.append(");\n")
+			outFuncs.append("    if (_cres.is_error) {\n        Nr_release(_obj);\n        return (\{retCType}){ .is_error = 1, .error = _cres.error };\n    }\n")
+			outFuncs.append("    return (\{retCType}){ .is_error = 0, .value = _obj };\n}\n\n")
+		} else {
+			outFuncs.append("    \{cName}(_obj")
+			if crRef != null {
+				for p in crRef.params { outFuncs.append(", Nr_\{p.name}") }
+			}
+			outFuncs.append(");\n    return _obj;\n}\n\n")
+		}
+
+		curClass = null
+	}
+
+	func countClassFields(cl ClassDecl) Int {
+		var n = 0
+		for mem in cl.members {
+			if mem is Decl { n += 1 }
+		}
+		return n
+	}
+
+	func emitParamRetains(params [FuncParam], buf StringBuf) {
+		for p in params {
+			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+			if isManagedType(pt) {
+				var pVar = "Nr_\{p.name}"
+				buf.append("    \{pVar} = \{emitRetainExpr(pt, pVar)};\n")
+			}
+		}
+	}
+
+	func emitStructImpl(m String, e TypeRegistryEntry, st StructDecl) {
+		var inner = innerDeclName(m)
+		curModulePath = e.modulePath
+		curClass = null
+		curStruct = st
+		curOwnerMangled = m
+		curOwnerType = if st.type != null: st.type else: UnitType(st.name)
+
+		if isManagedStruct(m) {
+			var dSig = "void Nrd\{inner}(\{m}* Nr_self)"
+			outDecls.append("static \{dSig};\n")
+			outFuncs.append("static \{dSig} {\n    (void)Nr_self;\n")
+			curFuncRetType = UnitType("Void")
+			curCanThrow = false
+			for mem in st.members {
+				if mem is DestroyDecl {
+					emitBlockContents((mem as DestroyDecl).body, outFuncs, 1)
+				}
+			}
+			outFuncs.append("}\n\n")
+		}
+
+		for mem in st.members {
+			if mem is FuncDecl {
+				var fn = mem as FuncDecl
+				if fn.typeParams.count > 0 { continue }
+				var fnName = "Nrm\{inner}_\{fn.name}"
+				if fn.materializedTypeArgs.count > 0 {
+					fnName.append("Q\{fn.materializedTypeArgs.count}x")
+					for a in fn.materializedTypeArgs {
+						fnName.append(encodeTypeInner(a))
+					}
+				}
+				var sig = StringBuf()
+				emitFuncSignature(sig, fnName, m, false, fn)
+				outDecls.append("\{sig.s};\n")
+				outFuncs.append("\{sig.s} {\n    (void)Nr_self;\n")
+				emitParamRetains(fn.params, outFuncs)
+				curFuncRetType = getFuncReturnType(fn)
+				curCanThrow = fn.canThrow
+				emitBlockContents(fn.body, outFuncs, 1)
+				outFuncs.append("}\n\n")
+			} else if mem is PropertyDecl {
+				emitPropertyImpl(inner, m, false, mem as PropertyDecl)
+			}
+		}
+
+		var cr CreateDecl? = null
+		for mem in st.members {
+			if mem is CreateDecl {
+				cr = mem as CreateDecl
+				break
+			}
+		}
+		var cName = "Nrc\{inner}"
+		var cSig = "\{m} \{cName}("
+		var crRef = cr
+		if crRef != null && crRef.params.count > 0 {
+			var p = 0
+			while p < crRef.params.count {
+				if p > 0 { cSig.append(", ") }
+				var ptl = crRef.params[p].typeLiteral
+				var pt Type? = if ptl != null: ptl.type else: null
+				cSig.append(cDeclVar(pt, "Nr_\{crRef.params[p].name}"))
+				p += 1
+			}
+		} else {
+			cSig.append("void")
+		}
+		cSig.append(")")
+		outDecls.append("\{cSig};\n\n")
+
+		outFuncs.append("\{cSig} {\n    \{m} _val = {0};\n    \{m}* Nr_self = &_val;\n    (void)Nr_self;\n")
+		for mem in st.members {
+			if mem is Decl {
+				var fd = mem as Decl
+				var fdv = fd.value
+				if fdv != null {
+					var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					var val = emitExprWithPreStmts(fdv, outFuncs, 1)
+					val = wrapAssignValue(ft, fdv, val)
+					outFuncs.append("    Nr_self->Nr_\{fd.symbol} = \{val};\n")
+				}
+			}
+		}
+		if crRef != null {
+			emitParamRetains(crRef.params, outFuncs)
+			curFuncRetType = UnitType("Void")
+			curCanThrow = crRef.canThrow
+			emitBlockContents(crRef.body, outFuncs, 1)
+		}
+		outFuncs.append("    return _val;\n}\n\n")
+		curStruct = null
+	}
+
+	func emitPropertyImpl(inner String, ownerMangled String, isClass Bool, prop PropertyDecl) {
+		var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
+		var gb = prop.getterBody
+		if prop.hasGetter && gb != null {
+			var gName = "Nrpg\{inner}_\{prop.symbol}"
+			var retT Type? = if prop.getterCanThrow: ErrorType(pt) else: pt
+			var sig = "\{cType(retT)} \{gName}(\{ownerMangled}* Nr_self)"
+			outDecls.append("\{sig};\n")
+			outFuncs.append("\{sig} {\n    (void)Nr_self;\n")
+			curFuncRetType = retT
+			curCanThrow = prop.getterCanThrow
+			emitBlockContents(gb, outFuncs, 1)
+			outFuncs.append("}\n\n")
+		}
+		var sb = prop.setterBody
+		if prop.hasSetter && sb != null {
+			var sName = "Nrps\{inner}_\{prop.symbol}"
+			var retT Type = if prop.setterCanThrow: ErrorType(null) else: UnitType("Void")
+			var sig = "\{cType(retT)} \{sName}(\{ownerMangled}* Nr_self, \{cDeclVar(pt, "Nr_value")})"
+			outDecls.append("\{sig};\n")
+			outFuncs.append("\{sig} {\n    (void)Nr_self;\n    (void)Nr_value;\n")
+			if isManagedType(pt) {
+				outFuncs.append("    Nr_value = \{emitRetainExpr(pt, "Nr_value")};\n")
+			}
+			curFuncRetType = retT
+			curCanThrow = prop.setterCanThrow
+			emitBlockContents(sb, outFuncs, 1)
+			if prop.setterCanThrow {
+				outFuncs.append("    return (\{cType(retT)}){ .is_error = 0, .error = NULL };\n")
+			}
+			outFuncs.append("}\n\n")
+		}
+	}
+
+	func emitTopLevelNode(node Node?) {
+		if node == null { return }
+		switch node.kind {
+			case .Import, .ClassDecl, .StructDecl, .UnionDecl, .EnumDecl, .TypeAliasDecl {
+				return
+			}
+			case .ForeignDecl {
+				var fg = node as ForeignDecl
+				for m in fg.body {
+					if m is FuncDecl {
+						var fn = m as FuncDecl
+						var sig = StringBuf()
+						sig.append("\{buildFuncReturnCType(fn)} \{fn.name}(")
+						var p = 0
+						while p < fn.params.count {
+							if p > 0 { sig.append(", ") }
+							var ptl = fn.params[p].typeLiteral
+							var pt Type? = if ptl != null: ptl.type else: null
+							sig.append(cDeclVar(pt, fn.params[p].name))
+							p += 1
+						}
+						if fn.params.count == 0 { sig.append("void") }
+						sig.append(")")
+						outDecls.append("extern \{sig.s};\n")
+					} else if m is Decl {
+						var dl = m as Decl
+						var dt Type? = if dl.type != null: dl.type else: (if dl.typeLiteral != null: dl.typeLiteral.type else: null)
+						outDecls.append("extern \{cDeclVar(dt, dl.symbol)};\n")
+					}
+				}
+			}
+			case .FuncDecl {
+				var fn = node as FuncDecl
+				if fn.typeParams.count > 0 { return }
+				var mp = if fn.modulePath.count == 0: curModulePath else: fn.modulePath
+				var fnName = mangleDeclType(mp, fn.name, fn.materializedTypeArgs)
+				var sig = StringBuf()
+				emitFuncSignature(sig, fnName, "", false, fn)
+				outDecls.append("\{sig.s};\n")
+
+				outFuncs.append("\{sig.s} {\n")
+				emitParamRetains(fn.params, outFuncs)
+				curFuncRetType = getFuncReturnType(fn)
+				curCanThrow = fn.canThrow
+				emitBlockContents(fn.body, outFuncs, 1)
+				if fn.canThrow {
+					var rt = getFuncReturnType(fn)
+					if rt is ErrorType && (rt as ErrorType).inner == null {
+						outFuncs.append("    return (\{cType(rt)}){ .is_error = 0, .error = NULL };\n")
+					}
+				}
+				outFuncs.append("}\n\n")
+			}
+			case .Decl {
+				var dl = node as Decl
+				var gName = mangleSymbol(curModulePath, dl.symbol)
+				var dt Type? = if dl.type != null: dl.type else: (if dl.typeLiteral != null: dl.typeLiteral.type else: null)
+				outGlobals.append("static \{cDeclVar(dt, gName)} = {0};\n")
+				var dv = dl.value
+				if dv != null {
+					inTopLevelMain = true
+					curFuncRetType = UnitType("Void")
+					curCanThrow = true
+					var rhs = emitExprWithPreStmts(dv, outMain, 1)
+					rhs = wrapAssignValue(dt, dv, rhs)
+					outMain.append("    \{gName} = \{rhs};\n")
+					inTopLevelMain = false
+				}
+			}
+			case {
+				inTopLevelMain = true
+				curFuncRetType = UnitType("Void")
+				curCanThrow = true
+				emitStmt(node, outMain, 1)
+				inTopLevelMain = false
+			}
+		}
+	}
+
+	# ---- Statements & Expressions ----
+
+	func appendIndent(buf StringBuf, indent Int) {
+		var i = 0
+		while i < indent {
+			buf.append("    ")
+			i += 1
+		}
+	}
+
+	func emitBlockContents(blockNode Node?, buf StringBuf, indent Int) {
+		if blockNode == null { return }
+		if blockNode is Block {
+			var blk = blockNode as Block
+			for s in blk.body {
+				emitStmt(s, buf, indent)
+			}
+		} else {
+			emitStmt(blockNode, buf, indent)
+		}
+	}
+
+	func hoistErrorExprs(expr Node?, buf StringBuf, indent Int) Node? {
+		if expr == null { return null }
+		switch expr.kind {
+			case .ErrorPropagate {
+				var ep = expr as ErrorPropagate
+				var he = hoistErrorExprs(ep.expr, buf, indent)
+				if he != null { ep.expr = he }
+				var eTmp = nextTmp()
+				var errType = ep.expr.type
+				appendIndent(buf, indent)
+				buf.append("\{cType(errType)} \{eTmp} = \{emitExpr(ep.expr)};\n")
+
+				appendIndent(buf, indent)
+				buf.append("if (\{eTmp}.is_error) {\n")
+				appendIndent(buf, indent + 1)
+				if inTopLevelMain {
+					buf.append("fprintf(stderr, \"Uncaught error: %s\\n\", \{eTmp}.error ? Nr_String_cstr(\{eTmp}.error->Nr_message, (char[16]){0}) : \"\");\n")
+					appendIndent(buf, indent + 1)
+					buf.append("Nr_release(\{eTmp}.error);\n")
+					appendIndent(buf, indent + 1)
+					buf.append("return 1;\n")
+				} else {
+					buf.append("return (\{cType(curFuncRetType)}){ .is_error = 1, .error = \{eTmp}.error };\n")
+				}
+				appendIndent(buf, indent)
+				buf.append("}\n")
+
+				if ep.type != null && !(ep.type is UnitType && (ep.type as UnitType).symbol == "Void") {
+					var vTmp = nextTmp()
+					appendIndent(buf, indent)
+					buf.append("\{cDeclVar(ep.type, vTmp)} = \{eTmp}.value;\n")
+					var resId = ID(ep.range, vTmp)
+					resId.type = ep.type
+					rawCTemps[vTmp] = true
+					return resId
+				}
+				return NullLiteral(ep.range)
+			}
+			case .ErrorOr {
+				var eo = expr as ErrorOr
+				var he = hoistErrorExprs(eo.expr, buf, indent)
+				if he != null { eo.expr = he }
+				var eTmp = nextTmp()
+				var errType = eo.expr.type
+				appendIndent(buf, indent)
+				buf.append("\{cType(errType)} \{eTmp} = \{emitExpr(eo.expr)};\n")
+
+				appendIndent(buf, indent)
+				buf.append("if (\{eTmp}.is_error) {\n")
+				appendIndent(buf, indent + 1)
+				buf.append("Nr_Error* Nr_error = \{eTmp}.error;\n")
+				emitBlockContents(eo.handler, buf, indent + 1)
+				appendIndent(buf, indent)
+				buf.append("}\n")
+
+				if eo.type != null && !(eo.type is UnitType && (eo.type as UnitType).symbol == "Void") {
+					var vTmp = nextTmp()
+					appendIndent(buf, indent)
+					buf.append("\{cDeclVar(eo.type, vTmp)} = \{eTmp}.value;\n")
+					var resId = ID(eo.range, vTmp)
+					resId.type = eo.type
+					rawCTemps[vTmp] = true
+					return resId
+				}
+				return NullLiteral(eo.range)
+			}
+			case .Call {
+				var c = expr as Call
+				var hc = hoistErrorExprs(c.callee, buf, indent)
+				if hc != null { c.callee = hc }
+				var i = 0
+				while i < c.args.count {
+					var ha = hoistErrorExprs(c.args[i], buf, indent)
+					if ha != null { c.args[i] = ha }
+					i += 1
+				}
+				return expr
+			}
+			case .BinOp {
+				var bo = expr as BinOp
+				var hl = hoistErrorExprs(bo.left, buf, indent)
+				if hl != null { bo.left = hl }
+				if bo.op != Op.LogicAnd && bo.op != Op.LogicOr {
+					var hr = hoistErrorExprs(bo.right, buf, indent)
+					if hr != null { bo.right = hr }
+				}
+				return expr
+			}
+			case .UnOp {
+				var uo = expr as UnOp
+				var he = hoistErrorExprs(uo.expr, buf, indent)
+				if he != null { uo.expr = he }
+				return expr
+			}
+			case .MemberAccess {
+				var ma = expr as MemberAccess
+				var ht = hoistErrorExprs(ma.target, buf, indent)
+				if ht != null { ma.target = ht }
+				return expr
+			}
+			case .ParenExpr {
+				var pr = expr as ParenExpr
+				var he = hoistErrorExprs(pr.expr, buf, indent)
+				if he != null { pr.expr = he }
+				return expr
+			}
+			case .RefAdd {
+				var ra = expr as RefAdd
+				var he = hoistErrorExprs(ra.expr, buf, indent)
+				if he != null { ra.expr = he }
+				return expr
+			}
+			case { return expr }
+		}
+	}
+
+	func emitExprWithPreStmts(expr Node?, buf StringBuf, indent Int) String {
+		var e = hoistErrorExprs(expr, buf, indent)
+		return emitExpr(e)
+	}
+
+	func emitStmt(stmt Node?, buf StringBuf, indent Int) {
+		if stmt == null { return }
+		switch stmt.kind {
+			case .Block {
+				appendIndent(buf, indent)
+				buf.append("{\n")
+				emitBlockContents(stmt, buf, indent + 1)
+				appendIndent(buf, indent)
+				buf.append("}\n")
+			}
+			case .Decl {
+				var dl = stmt as Decl
+				var dt Type? = if dl.type != null: dl.type else: (if dl.typeLiteral != null: dl.typeLiteral.type else: null)
+				var cVar = "Nr_\{dl.symbol}"
+				var rhs = "{0}"
+				var dv = dl.value
+				if dv != null {
+					rhs = emitExprWithPreStmts(dv, buf, indent)
+					rhs = wrapAssignValue(dt, dv, rhs)
+				}
+				appendIndent(buf, indent)
+				buf.append("\{cDeclVar(dt, cVar)} = \{rhs};\n")
+			}
+			case .Assign {
+				var asgn = stmt as Assign
+				if asgn.target is MemberAccess {
+					var ma = asgn.target as MemberAccess
+					if ma.target.type != null {
+						var ownerM = resolveOwnerMangled(ma.target.type)
+						var ce = if classTable.has(ownerM): classTable[ownerM] else: null
+						var se = if structTable.has(ownerM): structTable[ownerM] else: null
+						var declNode Node? = if ce != null: ce.decl else: (if se != null: se.decl else: null)
+						var propNode = findPropertyMember(declNode, ma.member)
+						if propNode != null {
+							var valNode = asgn.value
+							var isPropagate = false
+							var orHandler Node? = null
+							if propNode.setterCanThrow {
+								if valNode is ErrorPropagate {
+									isPropagate = true
+									valNode = (valNode as ErrorPropagate).expr
+								} else if valNode is ErrorOr {
+									var eo = valNode as ErrorOr
+									orHandler = eo.handler
+									valNode = eo.expr
+								}
+							}
+							var rhs = emitExprWithPreStmts(valNode, buf, indent)
+							var recv = emitExpr(ma.target)
+							var targetIsSelfPtr = curStruct != null && ma.target is ID && (ma.target as ID).symbol == "self"
+							if se != null && !targetIsSelfPtr {
+								if !isAddressableLValue(ma.target) {
+									var tmp = nextTmp()
+									appendIndent(buf, indent)
+									buf.append("\{ownerM} \{tmp} = \{recv};\n")
+									recv = "&\{tmp}"
+								} else {
+									recv = "&(\{recv})"
+								}
+							}
+							var setCall = "Nrps\{innerDeclName(ownerM)}_\{ma.member}(\{recv}, \{rhs})"
+							if propNode.setterCanThrow {
+								var eTmp = nextTmp()
+								var eCType = cType(ErrorType(null))
+								appendIndent(buf, indent)
+								buf.append("\{eCType} \{eTmp} = \{setCall};\n")
+								appendIndent(buf, indent)
+								buf.append("if (\{eTmp}.is_error) {\n")
+								if isPropagate {
+									appendIndent(buf, indent + 1)
+									if inTopLevelMain {
+										buf.append("fprintf(stderr, \"Uncaught error: %s\\n\", \{eTmp}.error ? Nr_String_cstr(\{eTmp}.error->Nr_message, (char[16]){0}) : \"\");\n")
+										appendIndent(buf, indent + 1)
+										buf.append("Nr_release(\{eTmp}.error);\n")
+										appendIndent(buf, indent + 1)
+										buf.append("return 1;\n")
+									} else {
+										buf.append("return (\{cType(curFuncRetType)}){ .is_error = 1, .error = \{eTmp}.error };\n")
+									}
+								} else if orHandler != null {
+									appendIndent(buf, indent + 1)
+									buf.append("Nr_Error* Nr_error = \{eTmp}.error;\n")
+									emitBlockContents(orHandler, buf, indent + 1)
+								}
+								appendIndent(buf, indent)
+								buf.append("}\n")
+							} else {
+								appendIndent(buf, indent)
+								buf.append("\{setCall};\n")
+							}
+							return
+						}
+					}
+				}
+				if asgn.target is Subscript {
+					var sub = asgn.target as Subscript
+					var tt = sub.target.type
+					if isStringType(tt) {
+						var idx = emitExprWithPreStmts(sub.index, buf, indent)
+						var rhs = emitExprWithPreStmts(asgn.value, buf, indent)
+						var tgt = emitMutLValueExpr(sub.target)
+						appendIndent(buf, indent)
+						buf.append("Nr_String_set(&(\{tgt}), \{idx}, \{rhs});\n")
+						return
+					}
+					var arrInfo = getArrayTypeInfo(tt)
+					if arrInfo.ok {
+						var arrM = cType(tt)
+						var idx = emitExprWithPreStmts(sub.index, buf, indent)
+						var rhs = emitExprWithPreStmts(asgn.value, buf, indent)
+						rhs = wrapAssignValue(arrInfo.elem, asgn.value, rhs)
+						var tgt = emitMutLValueExpr(sub.target)
+						appendIndent(buf, indent)
+						buf.append("\{arrM}_set(&(\{tgt}), \{idx}, \{rhs});\n")
+						return
+					}
+					var htInfo = getHashTableTypeInfo(tt)
+					if htInfo.ok {
+						var htM = cType(tt)
+						var key = emitExprWithPreStmts(sub.index, buf, indent)
+						key = wrapAssignValue(htInfo.key, sub.index, key)
+						var rhs = emitExprWithPreStmts(asgn.value, buf, indent)
+						rhs = wrapAssignValue(htInfo.val, asgn.value, rhs)
+						var tgt = emitMutLValueExpr(sub.target)
+						appendIndent(buf, indent)
+						buf.append("\{htM}_set_impl(&(\{tgt}), \{key}, \{rhs}, true);\n")
+						return
+					}
+				}
+				var rhs = emitExprWithPreStmts(asgn.value, buf, indent)
+				rhs = wrapAssignValue(asgn.target.type, asgn.value, rhs)
+				var lhs = if isSubscriptBasedLValue(asgn.target): emitMutLValueExpr(asgn.target) else: emitExpr(asgn.target)
+				if isWeakRefType(asgn.target.type) {
+					var tmp = nextTmp()
+					appendIndent(buf, indent)
+					buf.append("Nr_WeakRef \{tmp} = \{rhs};\n")
+					appendIndent(buf, indent)
+					buf.append("Nr_weak_release(\{lhs});\n")
+					appendIndent(buf, indent)
+					buf.append("\{lhs} = \{tmp};\n")
+					return
+				}
+				appendIndent(buf, indent)
+				buf.append("\{lhs} = \{rhs};\n")
+			}
+			case .Return {
+				var ret = stmt as Return
+				if inTopLevelMain {
+					appendIndent(buf, indent)
+					buf.append("return 0;\n")
+					return
+				}
+				var rv = ret.value
+				if rv == null {
+					appendIndent(buf, indent)
+					if curCanThrow && curFuncRetType != null && curFuncRetType is ErrorType {
+						buf.append("return (\{cType(curFuncRetType)}){ .is_error = 0 };\n")
+					} else {
+						buf.append("return;\n")
+					}
+					return
+				}
+				var val = emitExprWithPreStmts(rv, buf, indent)
+				val = wrapAssignValue(curFuncRetType, rv, val)
+				if curCanThrow && curFuncRetType != null && curFuncRetType is ErrorType {
+					var rCType = cType(curFuncRetType)
+					var valIsErr = rv.type != null && ((rv.type is UnitType && (rv.type as UnitType).symbol == "Error") || isSubclassOfError(rv.type))
+					appendIndent(buf, indent)
+					if valIsErr {
+						buf.append("return (\{rCType}){ .is_error = 1, .error = (Nr_Error*)\{val} };\n")
+					} else {
+						buf.append("return (\{rCType}){ .is_error = 0, .value = \{val} };\n")
+					}
+				} else {
+					appendIndent(buf, indent)
+					buf.append("return \{val};\n")
+				}
+			}
+			case .Break {
+				var brk = stmt as Break
+				var depth = 1
+				var bd = brk.depth
+				if bd != null && bd is IntLiteral {
+					depth = (bd as IntLiteral).value
+				}
+				if depth <= 1 || loopStack.count == 0 {
+					appendIndent(buf, indent)
+					buf.append("break;\n")
+				} else {
+					var targetIdx = loopStack.count - depth
+					if targetIdx < 0 { targetIdx = 0 }
+					loopStack[targetIdx].usedBrk = true
+					appendIndent(buf, indent)
+					buf.append("goto \{loopStack[targetIdx].brkLabel};\n")
+				}
+			}
+			case .Continue {
+				var cont = stmt as Continue
+				var depth = 1
+				var cd = cont.depth
+				if cd != null && cd is IntLiteral {
+					depth = (cd as IntLiteral).value
+				}
+				if depth <= 1 || loopStack.count == 0 {
+					appendIndent(buf, indent)
+					buf.append("continue;\n")
+				} else {
+					var targetIdx = loopStack.count - depth
+					if targetIdx < 0 { targetIdx = 0 }
+					loopStack[targetIdx].usedCont = true
+					appendIndent(buf, indent)
+					buf.append("goto \{loopStack[targetIdx].contLabel};\n")
+				}
+			}
+			case .If {
+				var ifn = stmt as If
+				var cond = emitExprWithPreStmts(ifn.condition, buf, indent)
+				appendIndent(buf, indent)
+				buf.append("if (\{cond}) {\n")
+				emitBlockContents(ifn.thenBranch, buf, indent + 1)
+				appendIndent(buf, indent)
+				if ifn.elseBranch != null {
+					buf.append("} else {\n")
+					emitBlockContents(ifn.elseBranch, buf, indent + 1)
+					appendIndent(buf, indent)
+				}
+				buf.append("}\n")
+			}
+			case .Switch {
+				var sw = stmt as Switch
+				var tgtVal = emitExprWithPreStmts(sw.target, buf, indent)
+				var tgtVar = nextTmp()
+				appendIndent(buf, indent)
+				buf.append("\{cDeclVar(sw.target.type, tgtVar)} = \{tgtVal};\n")
+				var tgtIsStr = isStringType(sw.target.type)
+				var i = 0
+				while i < sw.cases.count {
+					var sc = sw.cases[i]
+					appendIndent(buf, indent)
+					if i > 0 { buf.append("else ") }
+					if sc.patterns.count > 0 {
+						buf.append("if (")
+						var p = 0
+						while p < sc.patterns.count {
+							if p > 0 { buf.append(" || ") }
+							var pat = emitExpr(sc.patterns[p])
+							if tgtIsStr {
+								buf.append("Nr_String_eq(\{tgtVar}, \{pat})")
+							} else {
+								buf.append("(\{tgtVar} == \{pat})")
+							}
+							p += 1
+						}
+						buf.append(") ")
+					}
+					buf.append("{\n")
+					emitBlockContents(sc.body, buf, indent + 1)
+					appendIndent(buf, indent)
+					buf.append("}\n")
+					i += 1
+				}
+			}
+			case .While {
+				var wh = stmt as While
+				var lid = nextLabelId()
+				var lbl = LoopLabels("_nr_brk_\{lid}", "_nr_cont_\{lid}")
+				loopStack.append(lbl)
+
+				appendIndent(buf, indent)
+				buf.append("while (\{emitExpr(wh.condition)}) {\n")
+				emitBlockContents(wh.body, buf, indent + 1)
+				var finalLbl = loopStack[loopStack.count - 1]
+				loopStack.remove(loopStack.count - 1)
+				if finalLbl.usedCont {
+					appendIndent(buf, indent + 1)
+					buf.append("\{finalLbl.contLabel}: ;\n")
+				}
+				appendIndent(buf, indent)
+				buf.append("}\n")
+				if finalLbl.usedBrk {
+					appendIndent(buf, indent)
+					buf.append("\{finalLbl.brkLabel}: ;\n")
+				}
+			}
+			case .For {
+				var fr = stmt as For
+				var itVal = emitExprWithPreStmts(fr.iterable, buf, indent)
+				var lid = nextLabelId()
+				var lbl = LoopLabels("_nr_brk_\{lid}", "_nr_cont_\{lid}")
+				loopStack.append(lbl)
+
+				var arrInfo = getArrayTypeInfo(fr.iterable.type)
+				if arrInfo.ok {
+					var elemT = arrInfo.elem
+					var arrVar = nextTmp()
+					var lenVar = nextTmp()
+					var idxVar = nextTmp()
+					var arrM = cType(fr.iterable.type)
+					appendIndent(buf, indent)
+					buf.append("\{arrM} \{arrVar} = \{itVal};\n")
+					appendIndent(buf, indent)
+					buf.append("Nr_Int \{lenVar} = \{arrM}_count(\{arrVar});\n")
+					appendIndent(buf, indent)
+					buf.append("for (Nr_Int \{idxVar} = 0; \{idxVar} < \{lenVar}; \{idxVar}++) {\n")
+					appendIndent(buf, indent + 1)
+					var elemExpr = "\{arrVar}.heap->items[\{idxVar}]"
+					var valExpr = if isManagedType(elemT): emitRetainExpr(elemT, elemExpr) else: elemExpr
+					buf.append("\{cDeclVar(elemT, "Nr_\{fr.varName}")} = \{valExpr};\n")
+				} else {
+					var rngVar = nextTmp()
+					appendIndent(buf, indent)
+					buf.append("Nr_Range \{rngVar} = \{itVal};\n")
+					appendIndent(buf, indent)
+					var fn = "Nr_\{fr.varName}"
+					buf.append("for (Nr_Int \{fn} = \{rngVar}.start; \{rngVar}.inclusive ? (\{fn} <= \{rngVar}.end) : (\{fn} < \{rngVar}.end); \{fn}++) {\n")
+				}
+				emitBlockContents(fr.body, buf, indent + 1)
+				var finalLbl = loopStack[loopStack.count - 1]
+				loopStack.remove(loopStack.count - 1)
+				if finalLbl.usedCont {
+					appendIndent(buf, indent + 1)
+					buf.append("\{finalLbl.contLabel}: ;\n")
+				}
+				appendIndent(buf, indent)
+				buf.append("}\n")
+				if finalLbl.usedBrk {
+					appendIndent(buf, indent)
+					buf.append("\{finalLbl.brkLabel}: ;\n")
+				}
+			}
+			case .RefRemove {
+				var rr = stmt as RefRemove
+				var t = rr.expr.type
+				var e = if isSubscriptBasedLValue(rr.expr): emitMutLValueExpr(rr.expr) else: emitExpr(rr.expr)
+				var rel = emitReleaseStmt(t, e)
+				if rel.count > 0 {
+					appendIndent(buf, indent)
+					buf.append("\{rel}\n")
+				}
+			}
+			case {
+				var e = emitExprWithPreStmts(stmt, buf, indent)
+				if !(stmt is ErrorPropagate) && !(stmt is ErrorOr) {
+					appendIndent(buf, indent)
+					buf.append("\{e};\n")
+				}
+			}
+		}
+	}
+
+	func isSubclassOfError(t Type?) Bool {
+		if t == null { return false }
+		var m = resolveClassMangledFromType(t, curModulePath)
+		var guard = 0
+		while m.count > 0 && guard < 64 {
+			guard += 1
+			if m == "Nr_Error" { return true }
+			if !classTable.has(m) { break }
+			m = classTable[m].baseMangledName
+		}
+		return false
+	}
+
+	func resolveOwnerMangled(t Type?) String {
+		if t == null { return "" }
+		var cm = resolveClassMangledFromType(t, curModulePath)
+		if classTable.has(cm) { return cm }
+		var sm = resolveStructMangledFromType(t, curModulePath)
+		if structTable.has(sm) { return sm }
+		return cm
+	}
+
+	func hasPropertyMember(declNode Node?, memberName String) Bool {
+		if declNode == null { return false }
+		var members [Node] = []
+		if declNode is ClassDecl { members = (declNode as ClassDecl).members }
+		else if declNode is StructDecl { members = (declNode as StructDecl).members }
+		else { return false }
+		for m in members {
+			if m is PropertyDecl && (m as PropertyDecl).symbol == memberName { return true }
+		}
+		return false
+	}
+
+	func findPropertyMember(declNode Node?, memberName String) PropertyDecl? {
+		if declNode == null { return null }
+		var members [Node] = []
+		if declNode is ClassDecl { members = (declNode as ClassDecl).members }
+		else if declNode is StructDecl { members = (declNode as StructDecl).members }
+		else { return null }
+		for m in members {
+			if m is PropertyDecl {
+				var pd = m as PropertyDecl
+				if pd.symbol == memberName { return pd }
+			}
+		}
+		return null
+	}
+
+	func hasFieldMember(declNode Node?, memberName String) Bool {
+		if declNode == null { return false }
+		var members [Node] = []
+		if declNode is ClassDecl { members = (declNode as ClassDecl).members }
+		else if declNode is StructDecl { members = (declNode as StructDecl).members }
+		else { return false }
+		for m in members {
+			if m is Decl && (m as Decl).symbol == memberName { return true }
+		}
+		return false
+	}
+
+	func isAddressableLValue(n Node?) Bool {
+		if n == null { return false }
+		if n is ID { return true }
+		if n is MemberAccess {
+			var ma = n as MemberAccess
+			var tt = ma.target.type
+			if isStringType(tt) || isArrayType(tt) || isHashTableType(tt) || isWeakRefType(tt) { return false }
+			var ownerM = resolveOwnerMangled(tt)
+			if classTable.has(ownerM) {
+				var curM = ownerM
+				var guard = 0
+				while curM.count > 0 && guard < 64 {
+					guard += 1
+					if !classTable.has(curM) { break }
+					var curE = classTable[curM]
+					if hasPropertyMember(curE.decl, ma.member) { return false }
+					if hasFieldMember(curE.decl, ma.member) { return true }
+					curM = curE.baseMangledName
+				}
+				return false
+			}
+			if structTable.has(ownerM) {
+				if hasPropertyMember(structTable[ownerM].decl, ma.member) { return false }
+				return isAddressableLValue(ma.target)
+			}
+			if tt != null && tt is TupleType {
+				return isAddressableLValue(ma.target)
+			}
+			return true
+		}
+		if n is Subscript {
+			var sub = n as Subscript
+			var tt = sub.target.type
+			if isArrayType(tt) || isHashTableType(tt) {
+				return isAddressableLValue(sub.target)
+			}
+			return true
+		}
+		return false
+	}
+
+	func isSubscriptBasedLValue(n Node?) Bool {
+		if n == null { return false }
+		if n is Subscript {
+			var sub = n as Subscript
+			var tt = sub.target.type
+			return isArrayType(tt) || isHashTableType(tt)
+		}
+		if n is MemberAccess {
+			return isSubscriptBasedLValue((n as MemberAccess).target)
+		}
+		return false
+	}
+
+	func emitMutLValueExpr(n Node?) String {
+		if n == null { return "0" }
+		if n is Subscript {
+			var sub = n as Subscript
+			var tt = sub.target.type
+			if isArrayType(tt) || isHashTableType(tt) {
+				var containerM = cType(tt)
+				var tgt = emitMutLValueExpr(sub.target)
+				var idx = emitExpr(sub.index)
+				return "(*\{containerM}_mut(&(\{tgt}), \{idx}))"
+			}
+			return emitExpr(n)
+		}
+		if n is MemberAccess {
+			var ma = n as MemberAccess
+			if !isSubscriptBasedLValue(ma.target) {
+				return emitExpr(n)
+			}
+			var tt = ma.target.type
+			var tgt = emitMutLValueExpr(ma.target)
+			if tt != null && tt is TupleType {
+				var tp = tt as TupleType
+				var fName = ma.member
+				if ma.member.count == 1 && ma.member[0] >= 'a' && ma.member[0] <= 'z' {
+					var idx = (ma.member[0] as Int) - ('a' as Int)
+					if idx < tp.elements.count && tp.elements[idx].name.count > 0 {
+						fName = tp.elements[idx].name
+					}
+				}
+				return "(\{tgt}.Nr_\{fName})"
+			}
+			var ownerM = resolveOwnerMangled(tt)
+			if classTable.has(ownerM) {
+				var curM = ownerM
+				var guard = 0
+				while curM.count > 0 && guard < 64 {
+					guard += 1
+					if !classTable.has(curM) { break }
+					var curE = classTable[curM]
+					if hasFieldMember(curE.decl, ma.member) {
+						return "((\{curM}*)\{tgt})->Nr_\{ma.member}"
+					}
+					curM = curE.baseMangledName
+				}
+			}
+			if structTable.has(ownerM) {
+				var st = structTable[ownerM].decl as StructDecl
+				var isForeign = foreignTypeSyms.has(st.name)
+				var sep = if isForeign: "." else: ".Nr_"
+				return "(\{tgt}\{sep}\{ma.member})"
+			}
+			return "(\{tgt}.Nr_\{ma.member})"
+		}
+		return emitExpr(n)
+	}
+
+	func wrapAssignValue(targetType Type?, valNode Node?, valExpr String) String {
+		if targetType == null || valNode == null { return valExpr }
+		if targetType is OptionalType && !isStrongRefType((targetType as OptionalType).inner) {
+			if valNode.type == null || !(valNode.type is OptionalType) {
+				var oc = cType(targetType)
+				if valNode is NullLiteral {
+					return "((\{oc}){ .has_value = 0 })"
+				}
+				return "((\{oc}){ .has_value = 1, .value = \{valExpr} })"
+			}
+		}
+		if valNode is NullLiteral && !isStrongRefType(targetType) {
+			var tc = cType(targetType)
+			if tc != "void" {
+				return "((\{tc}){0})"
+			}
+		}
+		if isStrongRefType(targetType) && valNode.type != null && isStrongRefType(valNode.type) {
+			var tc = cType(targetType)
+			var vc = cType(valNode.type)
+			if tc != vc && !(valNode is NullLiteral) {
+				return "((\{tc})\{valExpr})"
+			}
+		}
+		return valExpr
+	}
+
+	func escapeCString(s String) String {
+		var hexDigits = "0123456789ABCDEF"
+		var res = "\""
+		var i = 0
+		while i < s.count {
+			var b = s[i]
+			if b == '\n' { res.append("\\n") }
+			else if b == '\r' { res.append("\\r") }
+			else if b == '\t' { res.append("\\t") }
+			else if b == '\\' { res.append("\\\\") }
+			else if b == '"' { res.append("\\\"") }
+			else if b == '\0' { res.append("\\0") }
+			else if (b as Int) >= 32 && (b as Int) < 127 {
+				res.appendByte(b)
+			} else {
+				var bi = (b as Int) & 255
+				res.append("\\x")
+				res.appendByte(hexDigits[(bi >> 4) & 15])
+				res.appendByte(hexDigits[bi & 15])
+			}
+			i += 1
+		}
+		res.append("\"")
+		return res
+	}
+
+	func emitExprToString(part Node) (code String, owned Bool) {
+		var pt = part.type
+		if pt != null && pt is UnitType {
+			var s = (pt as UnitType).symbol
+			if s == "String" {
+				var o = part is StringLiteral || part is StringInterp
+				return (code: emitExpr(part), owned: o)
+			}
+			if s == "Bool" {
+				return (code: "Nr_String_fromBool(\{emitExpr(part)})", owned: true)
+			}
+			if s == "Null" {
+				return (code: "Nr_String_fromNull(\{emitExpr(part)})", owned: true)
+			}
+			if s == "Float" || s == "Float32" || s == "Float64" {
+				return (code: "Nr_String_fromFloat((Nr_Float)\{emitExpr(part)})", owned: true)
+			}
+		}
+		return (code: "Nr_String_fromInt((Nr_Int)\{emitExpr(part)})", owned: true)
+	}
+
+	func formatFloatLit(v Float) String {
+		var s = "\{v}"
+		var i = 0
+		var hasDotOrExp = false
+		while i < s.count {
+			var c = s[i]
+			if c == '.' || c == 'e' || c == 'E' {
+				hasDotOrExp = true
+				break
+			}
+			i += 1
+		}
+		if !hasDotOrExp { s.append(".0") }
+		return s
+	}
+
+	func emitExpr(expr Node?) String {
+		if expr == null { return "0" }
+		switch expr.kind {
+			case .NullLiteral { return "NULL" }
+			case .BoolLiteral { return if (expr as BoolLiteral).value: "1" else: "0" }
+			case .ByteLiteral { return "\{(expr as ByteLiteral).value as Int}" }
+			case .IntLiteral { return "\{(expr as IntLiteral).value}LL" }
+			case .FloatLiteral { return formatFloatLit((expr as FloatLiteral).value) }
+			case .StringLiteral {
+				var sl = expr as StringLiteral
+				return "Nr_String_const(\{escapeCString(sl.value)}, \{sl.value.count}ULL)"
+			}
+			case .StringInterp {
+				var si = expr as StringInterp
+				if si.parts.count == 0 { return "Nr_String_const(\"\", 0ULL)" }
+				var p0 = emitExprToString(si.parts[0])
+				var cur = p0.code
+				if !p0.owned {
+					cur = "Nr_String_concat2(\{cur}, Nr_String_const(\"\", 0ULL), false, false)"
+				}
+				var i = 1
+				while i < si.parts.count {
+					var pi = emitExprToString(si.parts[i])
+					var ownStr = if pi.owned: "true" else: "false"
+					cur = "Nr_String_concat2(\{cur}, \{pi.code}, true, \{ownStr})"
+					i += 1
+				}
+				return cur
+			}
+			case .ListLiteral {
+				var ll = expr as ListLiteral
+				var arrInfo = getArrayTypeInfo(ll.type)
+				var elemT = arrInfo.elem
+				var arrM = cType(ll.type)
+				if ll.items.count == 0 {
+					return "((\{arrM}){ .heap = NULL })"
+				}
+				var heapM = "Nr_Heap\{innerDeclName(arrM)}"
+				var hName = "Nr_mkarr_\{nextTmp()}"
+				var proto = "static \{arrM} \{hName}("
+				var i = 0
+				while i < ll.items.count {
+					if i > 0 { proto.append(", ") }
+					proto.append(cDeclVar(elemT, "a\{i}"))
+					i += 1
+				}
+				proto.append(")")
+				extraProtos.append("\{proto};\n")
+
+				var helper = "\{proto} {\n    \{heapM}* h = \{heapM}_alloc(\{ll.items.count});\n    h->count = \{ll.items.count};\n"
+				i = 0
+				while i < ll.items.count {
+					helper.append("    h->items[\{i}] = a\{i};\n")
+					i += 1
+				}
+				helper.append("    return (\{arrM}){ .heap = h };\n}\n\n")
+				extraHelpers.append(helper)
+
+				var call = "\{hName}("
+				i = 0
+				while i < ll.items.count {
+					if i > 0 { call.append(", ") }
+					var itemExpr = emitExpr(ll.items[i])
+					call.append(wrapAssignValue(elemT, ll.items[i], itemExpr))
+					i += 1
+				}
+				call.append(")")
+				return call
+			}
+			case .HashTableLiteral {
+				var ht = expr as HashTableLiteral
+				var htInfo = getHashTableTypeInfo(ht.type)
+				var keyT = htInfo.key
+				var valT = htInfo.val
+				var htM = cType(ht.type)
+				if ht.entries.count == 0 {
+					return "((\{htM}){ .heap = NULL })"
+				}
+				var hName = "Nr_mkht_\{nextTmp()}"
+				var proto = "static \{htM} \{hName}("
+				var i = 0
+				while i < ht.entries.count {
+					if i > 0 { proto.append(", ") }
+					proto.append(cDeclVar(keyT, "k\{i}"))
+					proto.append(", ")
+					proto.append(cDeclVar(valT, "v\{i}"))
+					i += 1
+				}
+				proto.append(")")
+				extraProtos.append("\{proto};\n")
+
+				extraHelpers.append("\{proto} {\n    \{htM} h = { NULL };\n")
+				i = 0
+				while i < ht.entries.count {
+					extraHelpers.append("    \{htM}_set_impl(&h, k\{i}, v\{i}, false);\n")
+					i += 1
+				}
+				extraHelpers.append("    return h;\n}\n\n")
+
+				var call = "\{hName}("
+				i = 0
+				while i < ht.entries.count {
+					if i > 0 { call.append(", ") }
+					var ke = emitExpr(ht.entries[i].key)
+					var ve = emitExpr(ht.entries[i].value)
+					call.append(wrapAssignValue(keyT, ht.entries[i].key, ke))
+					call.append(", ")
+					call.append(wrapAssignValue(valT, ht.entries[i].value, ve))
+					i += 1
+				}
+				call.append(")")
+				return call
+			}
+			case .TupleLiteral {
+				var tp = expr as TupleLiteral
+				var tc = cType(tp.type)
+				var res = "(\{tc}){ "
+				var i = 0
+				while i < tp.entries.count {
+					if i > 0 { res.append(", ") }
+					if tp.entries[i].name.count > 0 {
+						res.append(".Nr_\{tp.entries[i].name} = ")
+					}
+					res.append(emitExpr(tp.entries[i].value))
+					i += 1
+				}
+				res.append(" }")
+				return res
+			}
+			case .ParenExpr {
+				return "(\{emitExpr((expr as ParenExpr).expr)})"
+			}
+			case .ID {
+				var sym = (expr as ID).symbol
+				if rawCTemps.has(sym) || foreignSyms.has(sym) { return sym }
+				return "Nr_\{sym}"
+			}
+			case .RefAdd {
+				var ra = expr as RefAdd
+				var t Type? = if ra.type != null: ra.type else: ra.expr.type
+				return emitRetainExpr(t, emitExpr(ra.expr))
+			}
+			case .TypeCheck {
+				var tc = expr as TypeCheck
+				var targetT = tc.typeLiteral.type
+				var targetM = resolveClassMangledFromType(targetT, curModulePath)
+				var tid = if classTable.has(targetM): classTable[targetM].typeId else: (if targetM == "Nr_Error": 4 else: 0)
+				if tid == 0 || !isStrongRefType(tc.expr.type) {
+					var lhsK = if tc.expr.type != null: encodeTypeInner(tc.expr.type) else: ""
+					var rhsK = if targetT != null: encodeTypeInner(targetT) else: ""
+					return if lhsK == rhsK && lhsK.count > 0: "1" else: "0"
+				}
+				var objE = emitExpr(tc.expr)
+				return "(\{objE} != NULL && Nr_isSubclass(((Nr_Object*)\{objE})->type_id, \{tid}))"
+			}
+			case .TypeCast {
+				var tc = expr as TypeCast
+				return "((\{cType(tc.type)})\{emitExpr(tc.expr)})"
+			}
+			case .UnOp {
+				var uo = expr as UnOp
+				var opStr = "-"
+				if uo.op == Op.Not { opStr = "~" }
+				else if uo.op == Op.LogicNot { opStr = "!" }
+				return "(\{opStr}\{emitExpr(uo.expr)})"
+			}
+			case .BinOp {
+				var bo = expr as BinOp
+				if bo.op == Op.RangeExclusive || bo.op == Op.RangeInclusive {
+					var incFlag = if bo.op == Op.RangeInclusive: "1" else: "0"
+					return "((Nr_Range){ .start = (Nr_Int)(\{emitExpr(bo.left)}), .end = (Nr_Int)(\{emitExpr(bo.right)}), .inclusive = \{incFlag} })"
+				}
+				if (bo.op == Op.Equal || bo.op == Op.NotEqual) && isStringType(bo.left.type) && isStringType(bo.right.type) {
+					var eq = "Nr_String_eq(\{emitExpr(bo.left)}, \{emitExpr(bo.right)})"
+					return if bo.op == Op.NotEqual: "(!\{eq})" else: eq
+				}
+				if bo.op == Op.Equal || bo.op == Op.NotEqual {
+					var optNode Node? = null
+					if bo.right is NullLiteral && bo.left.type != null &&
+						bo.left.type is OptionalType && !isStrongRefType((bo.left.type as OptionalType).inner) {
+						optNode = bo.left
+					} else if bo.left is NullLiteral && bo.right.type != null &&
+						bo.right.type is OptionalType && !isStrongRefType((bo.right.type as OptionalType).inner) {
+						optNode = bo.right
+					}
+					if optNode != null {
+						var hv = "(\{emitExpr(optNode)}.has_value)"
+						return if bo.op == Op.Equal: "(!\{hv})" else: hv
+					}
+				}
+				var opStr = "+"
+				switch bo.op {
+					case .Add { opStr = "+" }
+					case .Substract { opStr = "-" }
+					case .Multiply { opStr = "*" }
+					case .Divide { opStr = "/" }
+					case .Modulo { opStr = "%" }
+					case .ShiftLeft { opStr = "<<" }
+					case .ShiftRight { opStr = ">>" }
+					case .And { opStr = "&" }
+					case .Xor { opStr = "^" }
+					case .Or { opStr = "|" }
+					case .Less { opStr = "<" }
+					case .LessEqual { opStr = "<=" }
+					case .Greater { opStr = ">" }
+					case .GreaterEqual { opStr = ">=" }
+					case .Equal { opStr = "==" }
+					case .NotEqual { opStr = "!=" }
+					case .LogicAnd { opStr = "&&" }
+					case .LogicOr { opStr = "||" }
+					case {}
+				}
+				return "(\{emitExpr(bo.left)} \{opStr} \{emitExpr(bo.right)})"
+			}
+			case .MemberAccess {
+				var ma = expr as MemberAccess
+				var mc = tryExtractModuleChain(ma.target)
+				if mc.ok {
+					return mangleSymbol(mc.items, ma.member)
+				}
+				if ma.target.type != null {
+					var mtBase = ma.target.type
+					if mtBase is MemberType {
+						var emModKey = "Nr\{encodeTypeInner(mtBase)}::\{ma.member}"
+						if enumMemberToFull.has(emModKey) { return enumMemberToFull[emModKey] }
+						var mt = mtBase as MemberType
+						var shortKey = "\{mt.member}::\{ma.member}"
+						if enumMemberToFull.has(shortKey) { return enumMemberToFull[shortKey] }
+					}
+					if ma.target is ID && mtBase is UnitType {
+						var tName = (mtBase as UnitType).symbol
+						if tName == "Int" {
+							if ma.member == "minValue" { return "INT64_MIN" }
+							if ma.member == "maxValue" { return "INT64_MAX" }
+						}
+						if tName == "Float" {
+							if ma.member == "infinity" { return "INFINITY" }
+							if ma.member == "nan" { return "NAN" }
+							if ma.member == "epsilon" { return "DBL_EPSILON" }
+							if ma.member == "minValue" { return "DBL_MIN" }
+							if ma.member == "maxValue" { return "DBL_MAX" }
+							if ma.member == "minSafeIntValue" { return "(-9007199254740991.0)" }
+							if ma.member == "maxSafeIntValue" { return "9007199254740991.0" }
+						}
+						var emKey = "\{mangleSymbol([], tName)}::\{ma.member}"
+						if enumMemberToFull.has(emKey) { return enumMemberToFull[emKey] }
+						var sKey = "\{tName}::\{ma.member}"
+						if enumMemberToFull.has(sKey) { return enumMemberToFull[sKey] }
+					}
+				}
+				var tt = ma.target.type
+				if isStringType(tt) && ma.member == "count" {
+					return "Nr_String_count(\{emitExpr(ma.target)})"
+				}
+				if isArrayType(tt) {
+					var arrM = cType(tt)
+					if ma.member == "count" { return "\{arrM}_count(\{emitExpr(ma.target)})" }
+					if ma.member == "first" { return "\{arrM}_first(\{emitExpr(ma.target)})" }
+					if ma.member == "last" { return "\{arrM}_last(\{emitExpr(ma.target)})" }
+				}
+				if isHashTableType(tt) && ma.member == "count" {
+					var htM = cType(tt)
+					return "\{htM}_count(\{emitExpr(ma.target)})"
+				}
+				if isWeakRefType(tt) && ma.member == "value" {
+					return "((\{cType(ma.type)})Nr_weak_lock(\{emitExpr(ma.target)}))"
+				}
+				if tt != null && tt is GenericType {
+					var gt = tt as GenericType
+					if gt.baseType is MemberType {
+						var mt = gt.baseType as MemberType
+						if mt.baseType is UnitType && (mt.baseType as UnitType).symbol == "C" &&
+							mt.member == "Pointer" && ma.member == "value" {
+							return "(*(\{emitExpr(ma.target)}))"
+						}
+					}
+				}
+				if tt != null && tt is TupleType {
+					var tp = tt as TupleType
+					var fName = ma.member
+					if ma.member.count == 1 && ma.member[0] >= 'a' && ma.member[0] <= 'z' {
+						var idx = (ma.member[0] as Int) - ('a' as Int)
+						if idx < tp.elements.count && tp.elements[idx].name.count > 0 {
+							fName = tp.elements[idx].name
+						}
+					}
+					return "(\{emitExpr(ma.target)}.Nr_\{fName})"
+				}
+				var ownerM = resolveOwnerMangled(tt)
+				if classTable.has(ownerM) {
+					var curM = ownerM
+					var guard = 0
+					while curM.count > 0 && guard < 64 {
+						guard += 1
+						if !classTable.has(curM) { break }
+						var curE = classTable[curM]
+						if hasPropertyMember(curE.decl, ma.member) {
+							return "Nrpg\{innerDeclName(curM)}_\{ma.member}((\{curM}*)\{emitExpr(ma.target)})"
+						}
+						if hasFieldMember(curE.decl, ma.member) {
+							return "((\{curM}*)\{emitExpr(ma.target)})->Nr_\{ma.member}"
+						}
+						curM = curE.baseMangledName
+					}
+				}
+				if structTable.has(ownerM) {
+					var se = structTable[ownerM]
+					var isForeign = foreignTypeSyms.has((se.decl as StructDecl).name)
+					var targetIsSelfPtr = curStruct != null && ma.target is ID && (ma.target as ID).symbol == "self"
+					if hasPropertyMember(se.decl, ma.member) {
+						var recvArg = if targetIsSelfPtr: emitExpr(ma.target) else: "&(\{emitExpr(ma.target)})"
+						return "Nrpg\{innerDeclName(ownerM)}_\{ma.member}(\{recvArg})"
+					}
+					if targetIsSelfPtr {
+						return "(Nr_self->Nr_\{ma.member})"
+					}
+					var sep = if isForeign: "." else: ".Nr_"
+					return "(\{emitExpr(ma.target)}\{sep}\{ma.member})"
+				}
+				return "(\{emitExpr(ma.target)}->Nr_\{ma.member})"
+			}
+			case .Call { return emitCall(expr as Call) }
+			case .Subscript {
+				var sub = expr as Subscript
+				var tt = sub.target.type
+				if isArrayType(tt) {
+					return "\{cType(tt)}_get(\{emitExpr(sub.target)}, \{emitExpr(sub.index)})"
+				}
+				if isStringType(tt) {
+					return "Nr_String_get(\{emitExpr(sub.target)}, \{emitExpr(sub.index)})"
+				}
+				if isHashTableType(tt) {
+					return "\{cType(tt)}_get(\{emitExpr(sub.target)}, \{emitExpr(sub.index)})"
+				}
+				return "(\{emitExpr(sub.target)}[\{emitExpr(sub.index)}])"
+			}
+			case .If {
+				var ifn = expr as If
+				return "(\{emitExpr(ifn.condition)} ? (\{emitExpr(ifn.thenBranch)}) : (\{emitExpr(ifn.elseBranch)}))"
+			}
+			case .Switch {
+				var sw = expr as Switch
+				var hName = "Nr_sw_\{nextTmp()}"
+				var retC = cType(sw.type)
+				var tgtC = cType(sw.target.type)
+				var tgtIsStr = isStringType(sw.target.type)
+				extraProtos.append("static \{retC} \{hName}(\{tgtC} _tgt);\n")
+				extraHelpers.append("static \{retC} \{hName}(\{tgtC} _tgt) {\n")
+				var i = 0
+				while i < sw.cases.count {
+					var sc = sw.cases[i]
+					extraHelpers.append("    ")
+					if i > 0 { extraHelpers.append("else ") }
+					if sc.patterns.count > 0 {
+						extraHelpers.append("if (")
+						var p = 0
+						while p < sc.patterns.count {
+							if p > 0 { extraHelpers.append(" || ") }
+							var pat = emitExpr(sc.patterns[p])
+							if tgtIsStr { extraHelpers.append("Nr_String_eq(_tgt, \{pat})") }
+							else { extraHelpers.append("(_tgt == \{pat})") }
+							p += 1
+						}
+						extraHelpers.append(") ")
+					}
+					extraHelpers.append("{ return \{emitExpr(sc.body)}; }\n")
+					i += 1
+				}
+				extraHelpers.append("    \{retC} _def = {0}; return _def;\n}\n\n")
+				return "\{hName}(\{emitExpr(sw.target)})"
+			}
+			case { return "0" }
+		}
+	}
+
+	func tryExtractModuleChainImpl(n Node?, path [String]) (ok Bool, items [String]) {
+		if n == null { return (ok: false, items: path) }
+		var curPath [String] = path
+		if n is ID && (n.type == null || n.type.kind == TypeKind.Unknown) {
+			var sym = (n as ID).symbol
+			if knownModules.has(sym) || n.type == null {
+				curPath.append(sym)
+				return (ok: true, items: curPath)
+			}
+		}
+		if n is MemberAccess && (n.type == null || n.type.kind == TypeKind.Unknown) {
+			var ma = n as MemberAccess
+			var sub = tryExtractModuleChainImpl(ma.target, curPath)
+			if sub.ok {
+				var outP [String] = sub.items
+				outP.append(ma.member)
+				return (ok: true, items: outP)
+			}
+		}
+		return (ok: false, items: curPath)
+	}
+
+	func tryExtractModuleChain(n Node?) (ok Bool, items [String]) {
+		var emptyP [String] = []
+		return tryExtractModuleChainImpl(n, emptyP)
+	}
+
+	func emitCallArgsList(args [Node], leadingComma Bool, params [FuncParam] = [], hasParams Bool = false) String {
+		var res = ""
+		var total = if hasParams && params.count > args.count: params.count else: args.count
+		var i = 0
+		while i < total {
+			if leadingComma || i > 0 { res.append(", ") }
+			var argNode Node? = if i < args.count: args[i] else: params[i].defaultValue
+			var exprStr = emitExpr(argNode)
+			if hasParams && i < params.count {
+				var ptl = params[i].typeLiteral
+				if ptl != null {
+					exprStr = wrapAssignValue(ptl.type, argNode, exprStr)
+				}
+			}
+			res.append(exprStr)
+			i += 1
+		}
+		return res
+	}
+
+	func emitArrMutHelper(arrM String, target Node, tt Type?, fnSuffix String, extraParamsDecl String, extraArgsPass String, callArgs String) String {
+		if isSubscriptBasedLValue(target) {
+			return "\{arrM}\{fnSuffix}(&(\{emitMutLValueExpr(target)}), \{callArgs})"
+		}
+		if isAddressableLValue(target) {
+			return "\{arrM}\{fnSuffix}(&(\{emitExpr(target)}), \{callArgs})"
+		}
+		var hName = "Nr_arr\{nextTmp()}"
+		var sig = "static void \{hName}(\{arrM} a\{extraParamsDecl})"
+		extraProtos.append("\{sig};\n")
+		extraHelpers.append("\{sig} { \{arrM}\{fnSuffix}(&a, \{extraArgsPass}); ")
+		var rel = emitReleaseStmt(tt, "a")
+		if rel.count > 0 { extraHelpers.append(rel) }
+		extraHelpers.append(" }\n\n")
+		return "\{hName}(\{emitExpr(target)}, \{callArgs})"
+	}
+
+	func emitCall(c Call) String {
+		# 1. Builtin print(...)
+		if c.callee is ID && (c.callee as ID).symbol == "print" {
+			if c.args.count == 1 {
+				return "Nr_print(\{emitExpr(c.args[0])})"
+			}
+			return "Nr_print(Nr_String_const(\"\", 0ULL))"
+		}
+		# 2. base(...) constructor call
+		if c.callee is ID && (c.callee as ID).symbol == "base" && curClass != null {
+			var baseM = if classTable.has(curOwnerMangled): classTable[curOwnerMangled].baseMangledName else: ""
+			if baseM.count > 0 {
+				return "Nrc\{innerDeclName(baseM)}((\{baseM}*)Nr_self\{emitCallArgsList(c.args, true)})"
+			}
+		}
+		# 3. C.addressOf(x)
+		if c.callee is MemberAccess {
+			var ma = c.callee as MemberAccess
+			if ma.target is ID && (ma.target as ID).symbol == "C" && ma.member == "addressOf" && c.args.count == 1 {
+				return "(&(\{emitExpr(c.args[0])}))"
+			}
+		}
+
+		# 4. Generic / Class / Struct constructors
+		var baseCallee = c.callee
+		var gArgs [Type] = []
+		if baseCallee is GenericArgs {
+			var ga = baseCallee as GenericArgs
+			baseCallee = ga.target
+			for a in ga.args {
+				var at = a.type
+				if at != null { gArgs.append(at) }
+			}
+		}
+		if baseCallee is ID {
+			var sym = (baseCallee as ID).symbol
+			if sym == "Error" {
+				return "Nrn_Error(\{emitCallArgsList(c.args, false)})"
+			}
+			if sym == "WeakRef" {
+				if c.args.count == 0 { return "((Nr_WeakRef){NULL})" }
+				return "Nr_weak_create((void*)(\{emitExpr(c.args[0])}))"
+			}
+			if (sym == "Array" && gArgs.count == 1) || (sym == "HashTable" && gArgs.count == 2) {
+				var instM = mangleDeclType([], sym, gArgs)
+				return "((\{instM}){ .heap = NULL })"
+			}
+			var candM = mangleDeclType([], sym, gArgs)
+			var resolvedClassM = candM
+			if !classTable.has(resolvedClassM) && curModulePath.count > 0 {
+				var modM = mangleDeclType(curModulePath, sym, gArgs)
+				if classTable.has(modM) { resolvedClassM = modM }
+			}
+			if !classTable.has(resolvedClassM) {
+				var hintT Type? = if baseCallee.type != null && baseCallee.type.kind != TypeKind.Unknown && !(baseCallee.type is ClosureType): baseCallee.type else: (if gArgs.count > 0 && c.callee.type != null && !(c.callee.type is ClosureType): c.callee.type else: null)
+				if hintT != null {
+					var typeM = resolveClassMangledFromType(hintT, curModulePath)
+					if classTable.has(typeM) { resolvedClassM = typeM }
+				}
+			}
+			if classTable.has(resolvedClassM) {
+				var hasCd = createDeclMap.has(resolvedClassM)
+				var ps [FuncParam] = if hasCd: createDeclMap[resolvedClassM].params else: []
+				var res = "Nrn\{innerDeclName(resolvedClassM)}(\{emitCallArgsList(c.args, false, ps, hasCd)})"
+				if c.type != null && c.type is ClosureType {
+					return "((\{cType(c.type)})\{res})"
+				}
+				return res
+			}
+
+			var resolvedStructM = candM
+			if !structTable.has(resolvedStructM) && curModulePath.count > 0 {
+				var modM = mangleDeclType(curModulePath, sym, gArgs)
+				if structTable.has(modM) { resolvedStructM = modM }
+			}
+			if !structTable.has(resolvedStructM) {
+				var hintT Type? = if baseCallee.type != null && baseCallee.type.kind != TypeKind.Unknown && !(baseCallee.type is ClosureType): baseCallee.type else: (if gArgs.count > 0 && c.callee.type != null && !(c.callee.type is ClosureType): c.callee.type else: null)
+				if hintT != null {
+					var typeM = resolveStructMangledFromType(hintT, curModulePath)
+					if structTable.has(typeM) { resolvedStructM = typeM }
+				}
+			}
+			if structTable.has(resolvedStructM) {
+				if foreignTypeSyms.has(resolvedStructM) {
+					if c.args.count == 0 { return "((\{resolvedStructM}){0})" }
+					var fArgs = ""
+					var i = 0
+					while i < c.args.count {
+						if i > 0 { fArgs.append(", ") }
+						fArgs.append(emitArgForC(c.args[i], true))
+						i += 1
+					}
+					return "((\{resolvedStructM}){ \{fArgs} })"
+				}
+				var hasCd = createDeclMap.has(resolvedStructM)
+				var ps [FuncParam] = if hasCd: createDeclMap[resolvedStructM].params else: []
+				return "Nrc\{innerDeclName(resolvedStructM)}(\{emitCallArgsList(c.args, false, ps, hasCd)})"
+			}
+
+			if gArgs.count > 0 {
+				var fnM = mangleDeclType([], sym, gArgs)
+				if !topLevelFuncNames.has(fnM) && curModulePath.count > 0 {
+					fnM = mangleDeclType(curModulePath, sym, gArgs)
+				}
+				var hasFd = funcDeclMap.has(fnM)
+				var ps [FuncParam] = if hasFd: funcDeclMap[fnM].params else: []
+				return "\{fnM}(\{emitCallArgsList(c.args, false, ps, hasFd)})"
+			}
+
+			var isForFn = foreignSyms.has(sym)
+			var fnM = if isForFn: sym else: mangleSymbol([], sym)
+			if !isForFn && !topLevelFuncNames.has(fnM) && curModulePath.count > 0 {
+				var modFnM = mangleSymbol(curModulePath, sym)
+				if topLevelFuncNames.has(modFnM) { fnM = modFnM }
+			}
+			var fd FuncDecl? = if !isForFn && funcDeclMap.has(fnM): funcDeclMap[fnM] else: null
+			var argsStr = ""
+			var fdRef = fd
+			var totalArgs = if fdRef != null && fdRef.params.count > c.args.count: fdRef.params.count else: c.args.count
+			var i = 0
+			while i < totalArgs {
+				if i > 0 { argsStr.append(", ") }
+				var argNode Node? = if i < c.args.count: c.args[i] else: (if fdRef != null: fdRef.params[i].defaultValue else: null)
+				var argStr = emitArgForC(argNode, isForFn)
+				if fdRef != null && i < fdRef.params.count {
+					var ptl = fdRef.params[i].typeLiteral
+					if ptl != null {
+						argStr = wrapAssignValue(ptl.type, argNode, argStr)
+					}
+				}
+				argsStr.append(argStr)
+				i += 1
+			}
+			return "\{fnM}(\{argsStr})"
+		}
+
+		# 5. MemberAccess calls
+		if baseCallee is MemberAccess {
+			var ma = baseCallee as MemberAccess
+			var mc = tryExtractModuleChain(ma.target)
+			if mc.ok {
+				if mc.items.count == 1 && mc.items[0] == "OS" {
+					usedOSModule = true
+					ensureArrayType("NrA6String", UnitType("String"))
+					ensureArrayType("NrA4Byte", UnitType("Byte"))
+				}
+				var fnM = mangleDeclType(mc.items, ma.member, gArgs)
+				if classTable.has(fnM) {
+					var hasCd = createDeclMap.has(fnM)
+					var ps [FuncParam] = if hasCd: createDeclMap[fnM].params else: []
+					return "Nrn\{innerDeclName(fnM)}(\{emitCallArgsList(c.args, false, ps, hasCd)})"
+				}
+				if structTable.has(fnM) {
+					var hasCd = createDeclMap.has(fnM)
+					var ps [FuncParam] = if hasCd: createDeclMap[fnM].params else: []
+					return "Nrc\{innerDeclName(fnM)}(\{emitCallArgsList(c.args, false, ps, hasCd)})"
+				}
+				var hasFd = funcDeclMap.has(fnM)
+				var ps [FuncParam] = if hasFd: funcDeclMap[fnM].params else: []
+				return "\{fnM}(\{emitCallArgsList(c.args, false, ps, hasFd)})"
+			}
+
+			var tt = ma.target.type
+			if tt != null && tt is ClosureType && ma.member == "call" {
+				cType(tt)
+				var recv = emitExpr(ma.target)
+				if ma.target is ID {
+					return "\{recv}->_call((void*)\{recv}\{emitCallArgsList(c.args, true)})"
+				}
+				var ct = tt as ClosureType
+				var hName = "Nr_clcall_\{nextTmp()}"
+				var sig = "\{cType(ct.returnType)} \{hName}(\{cType(tt)} _cl"
+				var i = 0
+				while i < ct.params.count {
+					sig.append(", \{cDeclVar(ct.params[i], "a\{i}")}")
+					i += 1
+				}
+				sig.append(")")
+				extraProtos.append("static \{sig};\n")
+				extraHelpers.append("static \{sig} {\n    ")
+				if !(ct.returnType is UnitType && (ct.returnType as UnitType).symbol == "Void") {
+					extraHelpers.append("return ")
+				}
+				extraHelpers.append("_cl->_call((void*)_cl")
+				i = 0
+				while i < ct.params.count {
+					extraHelpers.append(", a\{i}")
+					i += 1
+				}
+				extraHelpers.append(");\n}\n\n")
+				return "\{hName}(\{recv}\{emitCallArgsList(c.args, true)})"
+			}
+
+			if isStringType(tt) {
+				if ma.member == "append" && c.args.count == 1 {
+					if isSubscriptBasedLValue(ma.target) {
+						return "Nr_String_append(&(\{emitMutLValueExpr(ma.target)}), \{emitExpr(c.args[0])})"
+					}
+					if isAddressableLValue(ma.target) {
+						return "Nr_String_append(&(\{emitExpr(ma.target)}), \{emitExpr(c.args[0])})"
+					}
+					var hName = "Nr_strapp_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_String other);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_String other) { Nr_String_append(&s, other); Nr_String_release(s); }\n\n")
+					return "\{hName}(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])})"
+				}
+				if ma.member == "appendByte" && c.args.count == 1 {
+					if isSubscriptBasedLValue(ma.target) {
+						return "Nr_String_append_byte(&(\{emitMutLValueExpr(ma.target)}), \{emitExpr(c.args[0])})"
+					}
+					if isAddressableLValue(ma.target) {
+						return "Nr_String_append_byte(&(\{emitExpr(ma.target)}), \{emitExpr(c.args[0])})"
+					}
+					var hName = "Nr_strappb_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_Byte b);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_Byte b) { Nr_String_append_byte(&s, b); Nr_String_release(s); }\n\n")
+					return "\{hName}(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])})"
+				}
+				if ma.member == "slice" && c.args.count == 2 {
+					return "Nr_String_slice(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+				}
+				if ma.member == "startsWith" && c.args.count == 1 {
+					return "Nr_String_startsWith(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])})"
+				}
+				if ma.member == "endsWith" && c.args.count == 1 {
+					return "Nr_String_endsWith(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])})"
+				}
+				if ma.member == "compare" && c.args.count == 1 {
+					return "Nr_String_compare(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])})"
+				}
+			}
+
+			var arrInfo = getArrayTypeInfo(tt)
+			if arrInfo.ok {
+				var elT = arrInfo.elem
+				var arrM = cType(tt)
+				if ma.member == "append" && c.args.count == 1 {
+					var valExpr = wrapAssignValue(elT, c.args[0], emitExpr(c.args[0]))
+					return emitArrMutHelper(arrM, ma.target, tt, "_append", ", \{cDeclVar(elT, "v")}", "v", valExpr)
+				}
+				if ma.member == "insert" && c.args.count == 2 {
+					var valExpr = wrapAssignValue(elT, c.args[1], emitExpr(c.args[1]))
+					return emitArrMutHelper(arrM, ma.target, tt, "_insert", ", Nr_Int idx, \{cDeclVar(elT, "v")}", "idx, v", "\{emitExpr(c.args[0])}, \{valExpr}")
+				}
+				if ma.member == "remove" && c.args.count == 1 {
+					return emitArrMutHelper(arrM, ma.target, tt, "_remove", ", Nr_Int idx", "idx", emitExpr(c.args[0]))
+				}
+				if ma.member == "slice" && c.args.count == 2 {
+					return "\{arrM}_slice(\{emitExpr(ma.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+				}
+			}
+
+			var htInfo = getHashTableTypeInfo(tt)
+			if htInfo.ok {
+				var keyT = htInfo.key
+				var htM = cType(tt)
+				if ma.member == "has" && c.args.count == 1 {
+					return "\{htM}_has(\{emitExpr(ma.target)}, \{wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))})"
+				}
+				if ma.member == "keys" && c.args.count == 0 {
+					return "\{htM}_keys(\{emitExpr(ma.target)})"
+				}
+				if ma.member == "remove" && c.args.count == 1 {
+					var kExpr = wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))
+					if isSubscriptBasedLValue(ma.target) {
+						return "\{htM}_remove(&(\{emitMutLValueExpr(ma.target)}), \{kExpr})"
+					}
+					if isAddressableLValue(ma.target) {
+						return "\{htM}_remove(&(\{emitExpr(ma.target)}), \{kExpr})"
+					}
+					var hName = "Nr_htrem_\{nextTmp()}"
+					var kDecl = cDeclVar(keyT, "k")
+					extraProtos.append("static void \{hName}(\{htM} h, \{kDecl});\n")
+					extraHelpers.append("static void \{hName}(\{htM} h, \{kDecl}) { \{htM}_remove(&h, k); ")
+					var rel = emitReleaseStmt(tt, "h")
+					if rel.count > 0 { extraHelpers.append(rel) }
+					extraHelpers.append(" }\n\n")
+					return "\{hName}(\{emitExpr(ma.target)}, \{kExpr})"
+				}
+			}
+
+			var ownerM = resolveOwnerMangled(tt)
+			if classTable.has(ownerM) {
+				if gArgs.count == 0 && classNeedsVTable(ownerM) && isMethodVirtual(ownerM, ma.member) {
+					var root = findRootBaseClass(ownerM)
+					var defM = findMethodOwnerInChain(ownerM, ma.member)
+					if defM.count == 0 { defM = ownerM }
+					var defFn = "Nrm\{innerDeclName(defM)}_\{ma.member}"
+					var hasFd = funcDeclMap.has(defFn)
+					var ps [FuncParam] = if hasFd: funcDeclMap[defFn].params else: []
+					var recv = emitExpr(ma.target)
+					return "((const Nr_vt_\{root}*)(((\{root}*)\{recv})->_vtable))->\{ma.member}((void*)\{recv}\{emitCallArgsList(c.args, true, ps, hasFd)})"
+				}
+				var defM = findMethodOwnerInChain(ownerM, ma.member)
+				if defM.count == 0 { defM = ownerM }
+				var fnName = "Nrm\{innerDeclName(defM)}_\{ma.member}"
+				if gArgs.count > 0 {
+					fnName.append("Q\{gArgs.count}x")
+					for a in gArgs { fnName.append(encodeTypeInner(a)) }
+				}
+				var hasFd = funcDeclMap.has(fnName)
+				var ps [FuncParam] = if hasFd: funcDeclMap[fnName].params else: []
+				return "\{fnName}((\{defM}*)\{emitExpr(ma.target)}\{emitCallArgsList(c.args, true, ps, hasFd)})"
+			}
+			if structTable.has(ownerM) {
+				var fnName = "Nrm\{innerDeclName(ownerM)}_\{ma.member}"
+				if gArgs.count > 0 {
+					fnName.append("Q\{gArgs.count}x")
+					for a in gArgs { fnName.append(encodeTypeInner(a)) }
+				}
+				var targetIsSelfPtr = curStruct != null && ma.target is ID && (ma.target as ID).symbol == "self"
+				var hasFd = funcDeclMap.has(fnName)
+				var ps [FuncParam] = if hasFd: funcDeclMap[fnName].params else: []
+				if targetIsSelfPtr {
+					return "\{fnName}(\{emitExpr(ma.target)}\{emitCallArgsList(c.args, true, ps, hasFd)})"
+				}
+				if isSubscriptBasedLValue(ma.target) {
+					return "\{fnName}(&(\{emitMutLValueExpr(ma.target)})\{emitCallArgsList(c.args, true, ps, hasFd)})"
+				}
+				if isAddressableLValue(ma.target) {
+					return "\{fnName}(&(\{emitExpr(ma.target)})\{emitCallArgsList(c.args, true, ps, hasFd)})"
+				}
+				var recv = emitExpr(ma.target)
+				var hName = "Nr_stcall_\{nextTmp()}"
+				var sig = "\{cType(c.type)} \{hName}(\{ownerM} _s"
+				var i = 0
+				while i < c.args.count {
+					sig.append(", \{cDeclVar(c.args[i].type, "a\{i}")}")
+					i += 1
+				}
+				sig.append(")")
+				extraProtos.append("static \{sig};\n")
+				extraHelpers.append("static \{sig} {\n    ")
+				if !(c.type != null && c.type is UnitType && (c.type as UnitType).symbol == "Void") {
+					extraHelpers.append("return ")
+				}
+				extraHelpers.append("\{fnName}(&_s")
+				i = 0
+				while i < c.args.count {
+					extraHelpers.append(", a\{i}")
+					i += 1
+				}
+				extraHelpers.append(");\n}\n\n")
+				return "\{hName}(\{recv}\{emitCallArgsList(c.args, true)})"
+			}
+		}
+
+		return "\{emitExpr(c.callee)}(\{emitCallArgsList(c.args, false)})"
+	}
+
+	func emitArgForC(arg Node?, isForeignCall Bool) String {
+		if arg == null { return "0" }
+		if isForeignCall && arg.type != null {
+			if isStringType(arg.type) {
+				var s = emitExpr(arg)
+				return "Nr_String_cstr(\{s}, (char[16]){0})"
+			}
+			if arg.type is ClosureType && arg is Call {
+				var ac = arg as Call
+				if ac.callee is ID {
+					var cname = (ac.callee as ID).symbol
+					var cm = mangleSymbol([], cname)
+					if classTable.has(cm) {
+						return "Nr_cfn_\{cm}"
+					}
+				}
+			}
+		}
+		return emitExpr(arg)
+	}
+
+	func isMethodVirtual(mName String, method String) Bool {
+		var cur = mName
+		var guard = 0
+		while cur.count > 0 && guard < 64 {
+			guard += 1
+			if !classTable.has(cur) { break }
+			var e = classTable[cur]
+			var cl = e.decl as ClassDecl
+			for mem in cl.members {
+				if mem is FuncDecl {
+					var fn = mem as FuncDecl
+					if fn.name == method && (fn.isOpen || fn.isOverride) { return true }
+				}
+			}
+			cur = e.baseMangledName
+		}
+		return false
+	}
+
+	func findMethodOwnerInChain(mName String, method String) String {
+		var cur = mName
+		var guard = 0
+		while cur.count > 0 && guard < 64 {
+			guard += 1
+			if !classTable.has(cur) { break }
+			var e = classTable[cur]
+			var cl = e.decl as ClassDecl
+			for mem in cl.members {
+				if mem is FuncDecl && (mem as FuncDecl).name == method {
+					return cur
+				}
+			}
+			cur = e.baseMangledName
+		}
+		return ""
+	}
+
+	func generate() String {
+		discoverAll()
+		var preamble = emitCPreamble()
+		emitEnums()
+		emitAllDeclsAndFuncs()
+		emitAllTypeDefs()
+		emitSpecializedTypesAndHelpers()
+
+		var full = ""
+		full.append("// Generated by Nira C Code Generator\n")
+		full.append(preamble)
+		full.append(outTypes.s)
+		full.append(typeProtos.s)
+		full.append(outDecls.s)
+		full.append(extraProtos.s)
+		full.append("\n")
+		full.append(outGlobals.s)
+		full.append("\n")
+		full.append(typeHelpers.s)
+		full.append(extraHelpers.s)
+		full.append(outFuncs.s)
+		full.append("int main(int argc, char** argv) {\n    Nr_cli_argc = argc; Nr_cli_argv = argv;\n")
+		full.append(outMain.s)
+		full.append("    return 0;\n}\n")
+		return full
+	}
+}
+
+func generateCCode(files [ModuleSourceInput], importedFiles [ModuleSourceInput]) String {
+	var gen = CGen()
+	for im in importedFiles {
+		gen.allSources.append(im)
+	}
+	for f in files {
+		gen.allSources.append(f)
+	}
+	return gen.generate()
+}
+
+func generateCCodeSingle(root Node?, importedFiles [ModuleSourceInput]) String {
+	var files [ModuleSourceInput] = [ModuleSourceInput("", root, [])]
+	return generateCCode(files, importedFiles)
+}

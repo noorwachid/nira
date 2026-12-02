@@ -1,0 +1,119 @@
+class TypeWriter {
+	var buffer String = ""
+
+	create() {
+	}
+
+	func build(t Type?) {
+		if t == null {
+			return
+		}
+		if t is UnitType {
+			var u = t as UnitType
+			buffer.append(u.symbol)
+			return
+		}
+		if t is MemberType {
+			var m = t as MemberType
+			build(m.baseType)
+			buffer.append(".")
+			buffer.append(m.member)
+			return
+		}
+		if t is GenericType {
+			var g = t as GenericType
+			build(g.baseType)
+			buffer.append("<")
+			var i = 0
+			while i < g.args.count {
+				if i > 0 { buffer.append(", ") }
+				build(g.args[i])
+				i += 1
+			}
+			buffer.append(">")
+			return
+		}
+		if t is OptionalType {
+			var o = t as OptionalType
+			build(o.inner)
+			buffer.append("?")
+			return
+		}
+		if t is ErrorType {
+			var e = t as ErrorType
+			if e.inner != null {
+				build(e.inner)
+			}
+			buffer.append("!")
+			return
+		}
+		if t is ArrayType {
+			var a = t as ArrayType
+			buffer.append("[")
+			build(a.element)
+			buffer.append("]")
+			return
+		}
+		if t is HashTableType {
+			var h = t as HashTableType
+			buffer.append("[")
+			build(h.key)
+			buffer.append(": ")
+			build(h.value)
+			buffer.append("]")
+			return
+		}
+		if t is ParenType {
+			var p = t as ParenType
+			buffer.append("(")
+			build(p.inner)
+			buffer.append(")")
+			return
+		}
+		if t is TupleType {
+			var tp = t as TupleType
+			buffer.append("(")
+			var i = 0
+			while i < tp.elements.count {
+				if i > 0 { buffer.append(", ") }
+				var el = tp.elements[i]
+				if el.name.count > 0 {
+					buffer.append(el.name)
+					buffer.append(" ")
+				}
+				build(el.elemType)
+				if el.defaultValue != null {
+					buffer.append(" = ...")
+				}
+				i += 1
+			}
+			buffer.append(")")
+			return
+		}
+		if t is ClosureType {
+			var cl = t as ClosureType
+			buffer.append("(")
+			var i = 0
+			while i < cl.params.count {
+				if i > 0 { buffer.append(", ") }
+				build(cl.params[i])
+				i += 1
+			}
+			buffer.append(") -> ")
+			build(cl.returnType)
+			return
+		}
+		if t is ConstIntType {
+			var ci = t as ConstIntType
+			buffer.append("\{ci.value}")
+			return
+		}
+		buffer.append("<Unknown>")
+	}
+}
+
+func typeToString(t Type?) String {
+	var writer = TypeWriter()
+	writer.build(t)
+	return writer.buffer
+}

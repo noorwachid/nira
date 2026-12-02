@@ -28,8 +28,8 @@
 # 
 # the rest of type is match exacly nira type e.g. int32_t -> Int32, uint32_t -> UInt32
 
-# all c standard library can be accessed in the module C.Library
-import C.StandardLibrary
+# all c standard library can be accessed in the module C.Standard
+import C.Standard
 
 foreign C {
 	# enum Enum {

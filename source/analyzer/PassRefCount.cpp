@@ -341,6 +341,16 @@ struct RefCountImpl {
 		if (!isManaged(expr->type)) {
 			return hoistChildren(expr, preStmts, tempVars);
 		}
+		if (expr->kind == NodeKind::ParenExpr) {
+			auto* pe = static_cast<ParenExpr*>(expr.ptr());
+			pe->expr = makeOwnedValue(pe->expr, preStmts, tempVars);
+			return expr;
+		}
+		if (expr->kind == NodeKind::TypeCast) {
+			auto* tc = static_cast<TypeCast*>(expr.ptr());
+			tc->expr = makeOwnedValue(tc->expr, preStmts, tempVars);
+			return expr;
+		}
 		if (expr->kind == NodeKind::If) {
 			auto* ifn = static_cast<If*>(expr.ptr());
 			ifn->condition = hoistOwnedSubexpr(ifn->condition, preStmts, tempVars);
@@ -372,6 +382,16 @@ struct RefCountImpl {
 		if (branch == nullptr) return nullptr;
 		if (branch->kind == NodeKind::Block) {
 			return processBlock(branch, false, false);
+		}
+		if (branch->kind == NodeKind::ParenExpr) {
+			auto* pe = static_cast<ParenExpr*>(branch.ptr());
+			pe->expr = makeOwnedBranch(pe->expr);
+			return branch;
+		}
+		if (branch->kind == NodeKind::TypeCast) {
+			auto* tc = static_cast<TypeCast*>(branch.ptr());
+			tc->expr = makeOwnedBranch(tc->expr);
+			return branch;
 		}
 		if (branch->kind == NodeKind::If) {
 			auto* ifn = static_cast<If*>(branch.ptr());

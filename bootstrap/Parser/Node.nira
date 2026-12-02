@@ -1,0 +1,843 @@
+enum NodeKind {
+	Unknown,
+	Source,
+	Block,
+	Import,
+
+	NullLiteral,
+	BoolLiteral,
+	ByteLiteral,
+	IntLiteral,
+	FloatLiteral,
+	StringLiteral,
+	StringInterp,
+	ListLiteral,
+	HashTableLiteral,
+	TupleLiteral,
+	ParenExpr,
+	ClosureLiteral,
+	TypeLiteral,
+
+	ID,
+	ImplicitMember,
+
+	BinOp,
+	UnOp,
+	TypeCheck,
+	TypeCast,
+	MemberAccess,
+	GenericArgs,
+	Call,
+	Subscript,
+	ErrorPropagate,
+	ErrorOr,
+
+	Decl,
+	Assign,
+	AssignSelf,
+	Return,
+	Break,
+	Continue,
+	If,
+	Switch,
+	While,
+	For,
+
+	FuncDecl,
+	CreateDecl,
+	DestroyDecl,
+	PropertyDecl,
+	StructDecl,
+	UnionDecl,
+	ClassDecl,
+	EnumDecl,
+	TypeAliasDecl,
+	ForeignDecl,
+
+	RefAdd,
+	RefRemove,
+}
+
+enum Op {
+	Negate,
+	Not,
+	LogicNot,
+
+	Multiply,
+	Divide,
+	Modulo,
+
+	Add,
+	Substract,
+
+	ShiftLeft,
+	ShiftRight,
+
+	And,
+
+	Xor,
+
+	Or,
+
+	RangeExclusive,
+	RangeInclusive,
+
+	Less,
+	LessEqual,
+	Greater,
+	GreaterEqual,
+
+	Equal,
+	NotEqual,
+
+	LogicAnd,
+
+	LogicOr,
+}
+
+func nodeKindName(kind NodeKind) String {
+	switch kind {
+		case .Unknown { return "Unknown" }
+		case .Source { return "Source" }
+		case .Block { return "Block" }
+		case .Import { return "Import" }
+		case .NullLiteral { return "NullLiteral" }
+		case .BoolLiteral { return "BoolLiteral" }
+		case .ByteLiteral { return "ByteLiteral" }
+		case .IntLiteral { return "IntLiteral" }
+		case .FloatLiteral { return "FloatLiteral" }
+		case .StringLiteral { return "StringLiteral" }
+		case .StringInterp { return "StringInterp" }
+		case .ListLiteral { return "ListLiteral" }
+		case .HashTableLiteral { return "HashTableLiteral" }
+		case .TupleLiteral { return "TupleLiteral" }
+		case .ParenExpr { return "ParenExpr" }
+		case .ClosureLiteral { return "ClosureLiteral" }
+		case .TypeLiteral { return "TypeLiteral" }
+		case .ID { return "ID" }
+		case .ImplicitMember { return "ImplicitMember" }
+		case .BinOp { return "BinOp" }
+		case .UnOp { return "UnOp" }
+		case .TypeCheck { return "TypeCheck" }
+		case .TypeCast { return "TypeCast" }
+		case .MemberAccess { return "MemberAccess" }
+		case .GenericArgs { return "GenericArgs" }
+		case .Call { return "Call" }
+		case .Subscript { return "Subscript" }
+		case .ErrorPropagate { return "ErrorPropagate" }
+		case .ErrorOr { return "ErrorOr" }
+		case .Decl { return "Decl" }
+		case .Assign { return "Assign" }
+		case .AssignSelf { return "AssignSelf" }
+		case .Return { return "Return" }
+		case .Break { return "Break" }
+		case .Continue { return "Continue" }
+		case .If { return "If" }
+		case .Switch { return "Switch" }
+		case .While { return "While" }
+		case .For { return "For" }
+		case .FuncDecl { return "FuncDecl" }
+		case .CreateDecl { return "CreateDecl" }
+		case .DestroyDecl { return "DestroyDecl" }
+		case .PropertyDecl { return "PropertyDecl" }
+		case .StructDecl { return "StructDecl" }
+		case .UnionDecl { return "UnionDecl" }
+		case .ClassDecl { return "ClassDecl" }
+		case .EnumDecl { return "EnumDecl" }
+		case .TypeAliasDecl { return "TypeAliasDecl" }
+		case .ForeignDecl { return "ForeignDecl" }
+		case .RefAdd { return "RefAdd" }
+		case .RefRemove { return "RefRemove" }
+	}
+	return "Unknown"
+}
+
+func opName(op Op) String {
+	switch op {
+		case .Negate { return "Negate" }
+		case .Not { return "Not" }
+		case .LogicNot { return "LogicNot" }
+		case .Multiply { return "Multiply" }
+		case .Divide { return "Divide" }
+		case .Modulo { return "Modulo" }
+		case .Add { return "Add" }
+		case .Substract { return "Substract" }
+		case .ShiftLeft { return "ShiftLeft" }
+		case .ShiftRight { return "ShiftRight" }
+		case .And { return "And" }
+		case .Xor { return "Xor" }
+		case .Or { return "Or" }
+		case .RangeExclusive { return "RangeExclusive" }
+		case .RangeInclusive { return "RangeInclusive" }
+		case .Less { return "Less" }
+		case .LessEqual { return "LessEqual" }
+		case .Greater { return "Greater" }
+		case .GreaterEqual { return "GreaterEqual" }
+		case .Equal { return "Equal" }
+		case .NotEqual { return "NotEqual" }
+		case .LogicAnd { return "LogicAnd" }
+		case .LogicOr { return "LogicOr" }
+	}
+	return "Add"
+}
+
+open class Node {
+	var kind NodeKind
+	var range Range
+	var type Type? = null
+
+	create(kind NodeKind, range Range) {
+		self.kind = kind
+		self.range = range
+	}
+}
+
+class Source : Node {
+	var body [Node]
+
+	create(range Range, body [Node]) {
+		base(NodeKind.Source, range)
+		self.body = body
+	}
+}
+
+class Block : Node {
+	var body [Node]
+
+	create(range Range, body [Node]) {
+		base(NodeKind.Block, range)
+		self.body = body
+	}
+}
+
+class Import : Node {
+	var path [String]
+
+	create(range Range, path [String]) {
+		base(NodeKind.Import, range)
+		self.path = path
+	}
+}
+
+class NullLiteral : Node {
+	create(range Range) {
+		base(NodeKind.NullLiteral, range)
+	}
+}
+
+class BoolLiteral : Node {
+	var value Bool
+
+	create(range Range, value Bool) {
+		base(NodeKind.BoolLiteral, range)
+		self.value = value
+	}
+}
+
+class ByteLiteral : Node {
+	var value Byte
+
+	create(range Range, value Byte) {
+		base(NodeKind.ByteLiteral, range)
+		self.value = value
+	}
+}
+
+class IntLiteral : Node {
+	var value Int
+
+	create(range Range, value Int) {
+		base(NodeKind.IntLiteral, range)
+		self.value = value
+	}
+}
+
+class FloatLiteral : Node {
+	var value Float
+
+	create(range Range, value Float) {
+		base(NodeKind.FloatLiteral, range)
+		self.value = value
+	}
+}
+
+class StringLiteral : Node {
+	var value String
+
+	create(range Range, value String) {
+		base(NodeKind.StringLiteral, range)
+		self.value = value
+	}
+}
+
+class StringInterp : Node {
+	var parts [Node]
+
+	create(range Range, parts [Node]) {
+		base(NodeKind.StringInterp, range)
+		self.parts = parts
+	}
+}
+
+class ListLiteral : Node {
+	var items [Node]
+
+	create(range Range, items [Node]) {
+		base(NodeKind.ListLiteral, range)
+		self.items = items
+	}
+}
+
+class HashTableEntry {
+	var key Node
+	var value Node
+
+	create(key Node, value Node) {
+		self.key = key
+		self.value = value
+	}
+}
+
+class HashTableLiteral : Node {
+	var entries [HashTableEntry]
+
+	create(range Range, entries [HashTableEntry]) {
+		base(NodeKind.HashTableLiteral, range)
+		self.entries = entries
+	}
+}
+
+class TupleEntry {
+	var name String
+	var value Node
+
+	create(name String, value Node) {
+		self.name = name
+		self.value = value
+	}
+}
+
+class TupleLiteral : Node {
+	var entries [TupleEntry]
+
+	create(range Range, entries [TupleEntry]) {
+		base(NodeKind.TupleLiteral, range)
+		self.entries = entries
+	}
+}
+
+class ParenExpr : Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(NodeKind.ParenExpr, range)
+		self.expr = expr
+	}
+}
+
+class TypeLiteral : Node {
+	create(range Range, type Type?) {
+		base(NodeKind.TypeLiteral, range)
+		self.type = type
+	}
+}
+
+class ClosureParam {
+	var range Range
+	var name String
+	var typeLiteral TypeLiteral?
+
+	create(range Range, name String, typeLiteral TypeLiteral?) {
+		self.range = range
+		self.name = name
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class ClosureLiteral : Node {
+	var params [ClosureParam]
+	var returnType TypeLiteral?
+	var body Node
+
+	create(range Range, params [ClosureParam], returnType TypeLiteral?, body Node) {
+		base(NodeKind.ClosureLiteral, range)
+		self.params = params
+		self.returnType = returnType
+		self.body = body
+	}
+}
+
+class ID : Node {
+	var symbol String
+
+	create(range Range, symbol String) {
+		base(NodeKind.ID, range)
+		self.symbol = symbol
+	}
+}
+
+class ImplicitMember : Node {
+	var symbol String
+
+	create(range Range, symbol String) {
+		base(NodeKind.ImplicitMember, range)
+		self.symbol = symbol
+	}
+}
+
+class BinOp : Node {
+	var op Op
+	var left Node
+	var right Node
+
+	create(range Range, op Op, left Node, right Node) {
+		base(NodeKind.BinOp, range)
+		self.op = op
+		self.left = left
+		self.right = right
+	}
+}
+
+class UnOp : Node {
+	var op Op
+	var expr Node
+
+	create(range Range, op Op, expr Node) {
+		base(NodeKind.UnOp, range)
+		self.op = op
+		self.expr = expr
+	}
+}
+
+class TypeCheck : Node {
+	var expr Node
+	var typeLiteral TypeLiteral
+
+	create(range Range, expr Node, typeLiteral TypeLiteral) {
+		base(NodeKind.TypeCheck, range)
+		self.expr = expr
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class TypeCast : Node {
+	var expr Node
+	var typeLiteral TypeLiteral
+
+	create(range Range, expr Node, typeLiteral TypeLiteral) {
+		base(NodeKind.TypeCast, range)
+		self.expr = expr
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class MemberAccess : Node {
+	var target Node
+	var member String
+
+	create(range Range, target Node, member String) {
+		base(NodeKind.MemberAccess, range)
+		self.target = target
+		self.member = member
+	}
+}
+
+class GenericArgs : Node {
+	var target Node
+	var args [TypeLiteral]
+
+	create(range Range, target Node, args [TypeLiteral]) {
+		base(NodeKind.GenericArgs, range)
+		self.target = target
+		self.args = args
+	}
+}
+
+class Call : Node {
+	var callee Node
+	var args [Node]
+
+	create(range Range, callee Node, args [Node]) {
+		base(NodeKind.Call, range)
+		self.callee = callee
+		self.args = args
+	}
+}
+
+class Subscript : Node {
+	var target Node
+	var index Node
+
+	create(range Range, target Node, index Node) {
+		base(NodeKind.Subscript, range)
+		self.target = target
+		self.index = index
+	}
+}
+
+class ErrorPropagate : Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(NodeKind.ErrorPropagate, range)
+		self.expr = expr
+	}
+}
+
+class ErrorOr : Node {
+	var expr Node
+	var handler Node
+
+	create(range Range, expr Node, handler Node) {
+		base(NodeKind.ErrorOr, range)
+		self.expr = expr
+		self.handler = handler
+	}
+}
+
+class Decl : Node {
+	var symbol String
+	var typeLiteral TypeLiteral?
+	var value Node?
+
+	create(range Range, symbol String, typeLiteral TypeLiteral?, value Node?) {
+		base(NodeKind.Decl, range)
+		self.symbol = symbol
+		self.typeLiteral = typeLiteral
+		self.value = value
+	}
+}
+
+class Assign : Node {
+	var target Node
+	var value Node
+
+	create(range Range, target Node, value Node) {
+		base(NodeKind.Assign, range)
+		self.target = target
+		self.value = value
+	}
+}
+
+class AssignSelf : Node {
+	var op Op
+	var target Node
+	var value Node
+
+	create(range Range, op Op, target Node, value Node) {
+		base(NodeKind.AssignSelf, range)
+		self.op = op
+		self.target = target
+		self.value = value
+	}
+}
+
+class Return : Node {
+	var value Node?
+
+	create(range Range, value Node?) {
+		base(NodeKind.Return, range)
+		self.value = value
+	}
+}
+
+class Break : Node {
+	var depth Node?
+
+	create(range Range, depth Node?) {
+		base(NodeKind.Break, range)
+		self.depth = depth
+	}
+}
+
+class Continue : Node {
+	var depth Node?
+
+	create(range Range, depth Node?) {
+		base(NodeKind.Continue, range)
+		self.depth = depth
+	}
+}
+
+class If : Node {
+	var condition Node
+	var thenBranch Node
+	var elseBranch Node?
+
+	create(range Range, condition Node, thenBranch Node, elseBranch Node?) {
+		base(NodeKind.If, range)
+		self.condition = condition
+		self.thenBranch = thenBranch
+		self.elseBranch = elseBranch
+	}
+}
+
+class SwitchCase {
+	var range Range
+	var patterns [Node]
+	var body Node
+
+	create(range Range, patterns [Node], body Node) {
+		self.range = range
+		self.patterns = patterns
+		self.body = body
+	}
+}
+
+class Switch : Node {
+	var target Node
+	var cases [SwitchCase]
+
+	create(range Range, target Node, cases [SwitchCase]) {
+		base(NodeKind.Switch, range)
+		self.target = target
+		self.cases = cases
+	}
+}
+
+class While : Node {
+	var condition Node
+	var body Node
+
+	create(range Range, condition Node, body Node) {
+		base(NodeKind.While, range)
+		self.condition = condition
+		self.body = body
+	}
+}
+
+class For : Node {
+	var varName String
+	var iterable Node
+	var body Node
+
+	create(range Range, varName String, iterable Node, body Node) {
+		base(NodeKind.For, range)
+		self.varName = varName
+		self.iterable = iterable
+		self.body = body
+	}
+}
+
+class FuncParam {
+	var range Range
+	var name String
+	var typeLiteral TypeLiteral?
+	var defaultValue Node?
+
+	create(range Range, name String, typeLiteral TypeLiteral?, defaultValue Node? = null) {
+		self.range = range
+		self.name = name
+		self.typeLiteral = typeLiteral
+		self.defaultValue = defaultValue
+	}
+}
+
+class FuncDecl : Node {
+	var name String
+	var typeParams [String]
+	var materializedTypeArgs [Type] = []
+	var modulePath [String] = []
+	var params [FuncParam]
+	var returnType TypeLiteral?
+	var canThrow Bool
+	var isOpen Bool
+	var isOverride Bool
+	var body Node
+
+	create(
+		range Range,
+		name String,
+		typeParams [String],
+		params [FuncParam],
+		returnType TypeLiteral?,
+		canThrow Bool,
+		isOpen Bool,
+		isOverride Bool,
+		body Node
+	) {
+		base(NodeKind.FuncDecl, range)
+		self.name = name
+		self.typeParams = typeParams
+		self.params = params
+		self.returnType = returnType
+		self.canThrow = canThrow
+		self.isOpen = isOpen
+		self.isOverride = isOverride
+		self.body = body
+	}
+}
+
+class CreateDecl : Node {
+	var params [FuncParam]
+	var canThrow Bool
+	var body Node
+
+	create(range Range, params [FuncParam], canThrow Bool, body Node) {
+		base(NodeKind.CreateDecl, range)
+		self.params = params
+		self.canThrow = canThrow
+		self.body = body
+	}
+}
+
+class DestroyDecl : Node {
+	var body Node
+
+	create(range Range, body Node) {
+		base(NodeKind.DestroyDecl, range)
+		self.body = body
+	}
+}
+
+class PropertyDecl : Node {
+	var symbol String
+	var typeLiteral TypeLiteral?
+	var hasGetter Bool
+	var getterCanThrow Bool
+	var getterBody Node?
+	var hasSetter Bool
+	var setterCanThrow Bool
+	var setterBody Node?
+
+	create(
+		range Range,
+		symbol String,
+		typeLiteral TypeLiteral?,
+		hasGetter Bool,
+		getterCanThrow Bool,
+		getterBody Node?,
+		hasSetter Bool,
+		setterCanThrow Bool,
+		setterBody Node?
+	) {
+		base(NodeKind.PropertyDecl, range)
+		self.symbol = symbol
+		self.typeLiteral = typeLiteral
+		self.hasGetter = hasGetter
+		self.getterCanThrow = getterCanThrow
+		self.getterBody = getterBody
+		self.hasSetter = hasSetter
+		self.setterCanThrow = setterCanThrow
+		self.setterBody = setterBody
+	}
+}
+
+class StructDecl : Node {
+	var name String
+	var typeParams [String]
+	var materializedTypeArgs [Type] = []
+	var modulePath [String] = []
+	var members [Node]
+
+	create(range Range, name String, typeParams [String], members [Node]) {
+		base(NodeKind.StructDecl, range)
+		self.name = name
+		self.typeParams = typeParams
+		self.members = members
+	}
+}
+
+class UnionDecl : Node {
+	var name String
+	var modulePath [String] = []
+	var members [Node]
+
+	create(range Range, name String, members [Node]) {
+		base(NodeKind.UnionDecl, range)
+		self.name = name
+		self.members = members
+	}
+}
+
+class ClassDecl : Node {
+	var name String
+	var typeParams [String]
+	var materializedTypeArgs [Type] = []
+	var modulePath [String] = []
+	var isOpen Bool
+	var baseType TypeLiteral?
+	var members [Node]
+
+	create(
+		range Range,
+		name String,
+		typeParams [String],
+		isOpen Bool,
+		baseType TypeLiteral?,
+		members [Node]
+	) {
+		base(NodeKind.ClassDecl, range)
+		self.name = name
+		self.typeParams = typeParams
+		self.isOpen = isOpen
+		self.baseType = baseType
+		self.members = members
+	}
+}
+
+class EnumMember {
+	var range Range
+	var name String
+	var value Node?
+
+	create(range Range, name String, value Node? = null) {
+		self.range = range
+		self.name = name
+		self.value = value
+	}
+}
+
+class EnumDecl : Node {
+	var name String
+	var members [EnumMember]
+
+	create(range Range, name String, members [EnumMember]) {
+		base(NodeKind.EnumDecl, range)
+		self.name = name
+		self.members = members
+	}
+}
+
+class TypeAliasDecl : Node {
+	var name String
+	var typeParams [String]
+	var typeLiteral TypeLiteral
+
+	create(range Range, name String, typeParams [String], typeLiteral TypeLiteral) {
+		base(NodeKind.TypeAliasDecl, range)
+		self.name = name
+		self.typeParams = typeParams
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class ForeignDecl : Node {
+	var abi String
+	var body [Node]
+
+	create(range Range, abi String, body [Node]) {
+		base(NodeKind.ForeignDecl, range)
+		self.abi = abi
+		self.body = body
+	}
+}
+
+class RefAdd : Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(NodeKind.RefAdd, range)
+		self.expr = expr
+		self.type = expr.type
+	}
+}
+
+class RefRemove : Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(NodeKind.RefRemove, range)
+		self.expr = expr
+	}
+}
