@@ -14,3 +14,6 @@ animals[1] = "horse"
 
 print(animals[1])
 
+for animal in animals {
+	print(animal)
+}

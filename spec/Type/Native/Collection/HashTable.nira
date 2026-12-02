@@ -14,3 +14,6 @@ x["four"] = 4
 
 print("\{x["four"]}")
 
+for entry in x {
+	print("key: \{entry.key}, value: \{entry.value}")
+}
