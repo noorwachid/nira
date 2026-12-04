@@ -844,6 +844,7 @@ class LowerClosureImpl {
 		var boxCall = makeBoxCall(r, b.type, initId)
 		var boxDecl = Decl(r, b.boxVarName, TypeLiteral(r, boxType), boxCall)
 		boxDecl.type = boxType
+		boxDecl.isGenerated = true
 		blk.body.insert(0, boxDecl)
 	}
 
@@ -860,6 +861,7 @@ class LowerClosureImpl {
 						var boxType = makeBoxType(b.type)
 						var boxId = ID(r, b.boxVarName)
 						boxId.type = boxType
+						boxId.isGenerated = b.isParamOrForVar
 						idToBinding[ptrKey(boxId)] = b
 						var ma = MemberAccess(r, boxId, "value")
 						ma.type = b.type
@@ -1050,6 +1052,7 @@ class LowerClosureImpl {
 						selfId.type = closureClassType
 						var ma = MemberAccess(r, selfId, captureFieldName(b))
 						ma.type = captureFieldType(b)
+						ma.isGenerated = b.isSelf || (b.isValueType && b.isParamOrForVar)
 						return ma
 					}
 				}
@@ -1446,19 +1449,25 @@ class LowerClosureImpl {
 					var fName = captureFieldName(b)
 					var fType = captureFieldType(b)
 					var fTL = TypeLiteral(r, fType)
+					var isGenField = b.isSelf || (b.isValueType && b.isParamOrForVar)
 
 					var fieldDecl = Decl(r, fName, fTL, null)
 					fieldDecl.type = fType
+					fieldDecl.isGenerated = isGenField
 					members.append(fieldDecl)
 
-					ctorParams.append(FuncParam(r, fName, fTL, null))
+					var cp = FuncParam(r, fName, fTL, null)
+					cp.isGenerated = isGenField
+					ctorParams.append(cp)
 
 					var selfId = ID(r, "self")
 					selfId.type = classUnitType
 					var lhs = MemberAccess(r, selfId, fName)
 					lhs.type = fType
+					lhs.isGenerated = isGenField
 					var rhs = ID(r, fName)
 					rhs.type = fType
+					rhs.isGenerated = isGenField
 					var asgn = Assign(r, lhs, rhs)
 					asgn.type = fType
 					ctorAssigns.append(asgn)
@@ -1466,6 +1475,9 @@ class LowerClosureImpl {
 					var argSym = if b.isSelf: "self" else: (if b.isValueType: b.boxVarName else: b.name)
 					var argId = ID(r, argSym)
 					argId.type = fType
+					if !b.isSelf && b.isValueType && b.isParamOrForVar {
+						argId.isGenerated = true
+					}
 					idToBinding[ptrKey(argId)] = b
 					ctorArgs.append(argId)
 				}

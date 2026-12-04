@@ -1,0 +1,11 @@
+# Any is special type it can hold any type
+
+var value Any = 10
+
+value = "hello world"
+
+# under the hood, Any is 2 WORD
+#   1 WORD for the tag
+#   1 WORD for the payload
+# if the payload is less than equal 1 WORD it inlined to the variable e.g. Object, Int, Float, Byte
+# other payload will be stored in heap, unlike box copying any will duplicate value type

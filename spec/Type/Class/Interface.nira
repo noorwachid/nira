@@ -1,0 +1,33 @@
+interface Readable {
+	func read()
+}
+
+interface Writeable {
+	func write()
+}
+
+class Console: Readable, Writeable {
+	create () {
+	}
+	func read() {
+		print("read")
+	}
+	func write() {
+		print("write")
+	}
+}
+
+var console = Console()
+
+func read(readable Readable) {
+	readable.read()
+}
+
+func write(writeable Writeable) {
+	writable.write()
+}
+
+# under the hood, Any is 2 WORD
+#   1 WORD for the self
+#   1 WORD for the vtable pointer
+

@@ -185,6 +185,7 @@ open class Node {
 	var kind NodeKind
 	var range Range
 	var type Type? = null
+	var isGenerated Bool = false
 
 	create(kind NodeKind, range Range) {
 		self.kind = kind
@@ -624,6 +625,7 @@ class FuncParam {
 	var name String
 	var typeLiteral TypeLiteral?
 	var defaultValue Node?
+	var isGenerated Bool = false
 
 	create(range Range, name String, typeLiteral TypeLiteral?, defaultValue Node? = null) {
 		self.range = range

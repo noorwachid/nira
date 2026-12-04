@@ -1,0 +1,11 @@
+# InOut is non null pointer in C with
+
+func change(x InOut<Int>) {
+	x.value = 10
+}
+
+var x = 0
+change(InOut(x))
+
+print("x = \{x}") # x is now 10
+

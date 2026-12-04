@@ -3,10 +3,12 @@ import Parser
 class RcVar {
 	var name String
 	var type Type?
+	var isGenerated Bool
 
-	create(name String, type Type?) {
+	create(name String, type Type?, isGenerated Bool = false) {
 		self.name = name
 		self.type = type
+		self.isGenerated = isGenerated
 	}
 }
 
@@ -95,17 +97,33 @@ class RefCountImpl {
 		return rr
 	}
 
+	func makeTempDecl(r Range, name String, t Type?, val Node?) Decl {
+		var d = Decl(r, name, TypeLiteral(r, t), val)
+		d.type = t
+		d.isGenerated = true
+		return d
+	}
+
+	func makeTempId(r Range, name String, t Type?) ID {
+		var id = ID(r, name)
+		id.type = t
+		id.isGenerated = true
+		return id
+	}
+
 	func cloneLValue(node Node) Node {
 		switch node.kind {
 			case .ID {
 				var id = ID(node.range, (node as ID).symbol)
 				id.type = node.type
+				id.isGenerated = node.isGenerated
 				return id
 			}
 			case .MemberAccess {
 				var ma = node as MemberAccess
 				var copy = MemberAccess(ma.range, cloneLValue(ma.target), ma.member)
 				copy.type = ma.type
+				copy.isGenerated = ma.isGenerated
 				return copy
 			}
 			case .Subscript {
@@ -152,6 +170,7 @@ class RefCountImpl {
 		while i >= 0 {
 			var id = ID(r, sc.vars[i].name)
 			id.type = sc.vars[i].type
+			id.isGenerated = sc.vars[i].isGenerated
 			state.stmts.append(makeRelease(id))
 			i -= 1
 		}
@@ -188,16 +207,12 @@ class RefCountImpl {
 			var inner = hoistChildren(expr, state)
 			if inner != null {
 				var tmpName = nextTempName()
-				var tmpDecl = Decl(inner.range, tmpName, TypeLiteral(inner.range, inner.type), inner)
-				tmpDecl.type = inner.type
-				state.stmts.append(tmpDecl)
-				state.tempVars.append(RcVar(tmpName, inner.type))
+				state.stmts.append(makeTempDecl(inner.range, tmpName, inner.type, inner))
+				state.tempVars.append(RcVar(tmpName, inner.type, true))
 				if scopeStack.count > 0 {
-					scopeStack[scopeStack.count - 1].vars.append(RcVar(tmpName, inner.type))
+					scopeStack[scopeStack.count - 1].vars.append(RcVar(tmpName, inner.type, true))
 				}
-				var tmpId = ID(inner.range, tmpName)
-				tmpId.type = inner.type
-				return tmpId
+				return makeTempId(inner.range, tmpName, inner.type)
 			}
 		}
 		return hoistChildren(expr, state)
@@ -372,6 +387,7 @@ class RefCountImpl {
 		while i >= 0 {
 			var id = ID(r, state.tempVars[i].name)
 			id.type = state.tempVars[i].type
+			id.isGenerated = state.tempVars[i].isGenerated
 			state.stmts.append(makeRelease(id))
 			i -= 1
 		}
@@ -507,7 +523,7 @@ class RefCountImpl {
 					state.stmts.append(s)
 					popTempVars(state, s.range)
 					if isManaged(dl.type) && scopeStack.count > 0 {
-						scopeStack[scopeStack.count - 1].vars.append(RcVar(dl.symbol, dl.type))
+						scopeStack[scopeStack.count - 1].vars.append(RcVar(dl.symbol, dl.type, dl.isGenerated))
 					}
 				}
 				case .Assign {
@@ -534,13 +550,9 @@ class RefCountImpl {
 						} else {
 							var ownedVal = makeOwnedValue(asgn.value, state)
 							var tmpValName = nextTempName()
-							var tmpValDecl = Decl(s.range, tmpValName, TypeLiteral(s.range, asgn.target.type), ownedVal)
-							tmpValDecl.type = asgn.target.type
-							state.stmts.append(tmpValDecl)
+							state.stmts.append(makeTempDecl(s.range, tmpValName, asgn.target.type, ownedVal))
 							state.stmts.append(makeRelease(cloneLValue(asgn.target)))
-							var tmpValId = ID(s.range, tmpValName)
-							tmpValId.type = asgn.target.type
-							asgn.value = tmpValId
+							asgn.value = makeTempId(s.range, tmpValName, asgn.target.type)
 							state.stmts.append(s)
 							popTempVars(state, s.range)
 						}
@@ -570,9 +582,7 @@ class RefCountImpl {
 							if (needExitReleases || state.tempVars.count > 0) && !trivialLit {
 								var rt = if rval.type != null: rval.type else: ctx.typeUnknown
 								var retName = nextTempName()
-								var retDecl = Decl(s.range, retName, TypeLiteral(s.range, rt), rval)
-								retDecl.type = rt
-								state.stmts.append(retDecl)
+								state.stmts.append(makeTempDecl(s.range, retName, rt, rval))
 								emitFuncExitReleases(state, s.range)
 								if scopeStack.count > 0 {
 									var sc = scopeStack[scopeStack.count - 1]
@@ -580,9 +590,7 @@ class RefCountImpl {
 										if sc.vars.count > 0 { sc.vars.remove(sc.vars.count - 1) }
 									}
 								}
-								var retId = ID(s.range, retName)
-								retId.type = rt
-								ret.value = retId
+								ret.value = makeTempId(s.range, retName, rt)
 								state.stmts.append(s)
 								terminated = true
 								emittedReturnTemp = true
@@ -660,41 +668,27 @@ class RefCountImpl {
 				case .For {
 					var fr = s as For
 					var elemType Type? = null
-					if ctx.isArrayType(fr.iterable.type) {
-						elemType = ctx.getArrayElement(fr.iterable.type)
-						var ownedIter = makeOwnedValue(fr.iterable, state)
-						var arrTmpName = nextTempName()
-						var arrTmpDecl = Decl(fr.iterable.range, arrTmpName, TypeLiteral(fr.iterable.range, fr.iterable.type), ownedIter)
-						arrTmpDecl.type = fr.iterable.type
-						state.stmts.append(arrTmpDecl)
-						state.tempVars.append(RcVar(arrTmpName, fr.iterable.type))
-						if scopeStack.count > 0 {
-							scopeStack[scopeStack.count - 1].vars.append(RcVar(arrTmpName, fr.iterable.type))
-						}
-						var arrTmpId = ID(fr.iterable.range, arrTmpName)
-						arrTmpId.type = fr.iterable.type
-						fr.iterable = arrTmpId
-					} else if ctx.isHashTableType(fr.iterable.type) {
-						var hk = ctx.getHashTableKey(fr.iterable.type)
-						var hv = ctx.getHashTableValue(fr.iterable.type)
-						if hk != null && hv != null {
-							elemType = TupleType([
-								TupleTypeElement("key", hk, null),
-								TupleTypeElement("value", hv, null)
-							])
+					if ctx.isArrayType(fr.iterable.type) || ctx.isHashTableType(fr.iterable.type) {
+						if ctx.isArrayType(fr.iterable.type) {
+							elemType = ctx.getArrayElement(fr.iterable.type)
+						} else {
+							var hk = ctx.getHashTableKey(fr.iterable.type)
+							var hv = ctx.getHashTableValue(fr.iterable.type)
+							if hk != null && hv != null {
+								elemType = TupleType([
+									TupleTypeElement("key", hk, null),
+									TupleTypeElement("value", hv, null)
+								])
+							}
 						}
 						var ownedIter = makeOwnedValue(fr.iterable, state)
-						var htTmpName = nextTempName()
-						var htTmpDecl = Decl(fr.iterable.range, htTmpName, TypeLiteral(fr.iterable.range, fr.iterable.type), ownedIter)
-						htTmpDecl.type = fr.iterable.type
-						state.stmts.append(htTmpDecl)
-						state.tempVars.append(RcVar(htTmpName, fr.iterable.type))
+						var colTmpName = nextTempName()
+						state.stmts.append(makeTempDecl(fr.iterable.range, colTmpName, fr.iterable.type, ownedIter))
+						state.tempVars.append(RcVar(colTmpName, fr.iterable.type, true))
 						if scopeStack.count > 0 {
-							scopeStack[scopeStack.count - 1].vars.append(RcVar(htTmpName, fr.iterable.type))
+							scopeStack[scopeStack.count - 1].vars.append(RcVar(colTmpName, fr.iterable.type, true))
 						}
-						var htTmpId = ID(fr.iterable.range, htTmpName)
-						htTmpId.type = fr.iterable.type
-						fr.iterable = htTmpId
+						fr.iterable = makeTempId(fr.iterable.range, colTmpName, fr.iterable.type)
 					} else {
 						var hi = hoistOwnedSubexpr(fr.iterable, state)
 						if hi != null { fr.iterable = hi }
@@ -713,12 +707,8 @@ class RefCountImpl {
 						var inner = hoistChildren(s, state)
 						if inner != null {
 							var tmpName = nextTempName()
-							var tmpDecl = Decl(s.range, tmpName, TypeLiteral(s.range, inner.type), inner)
-							tmpDecl.type = inner.type
-							state.stmts.append(tmpDecl)
-							var tmpId = ID(s.range, tmpName)
-							tmpId.type = inner.type
-							state.stmts.append(makeRelease(tmpId))
+							state.stmts.append(makeTempDecl(s.range, tmpName, inner.type, inner))
+							state.stmts.append(makeRelease(makeTempId(s.range, tmpName, inner.type)))
 						}
 						popTempVars(state, s.range)
 					} else {
@@ -776,7 +766,7 @@ class RefCountImpl {
 		for p in params {
 			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
 			if isManaged(pt) {
-				vars.append(RcVar(p.name, pt))
+				vars.append(RcVar(p.name, pt, p.isGenerated))
 			}
 		}
 		return vars
@@ -821,6 +811,7 @@ class RefCountImpl {
 					selfId.type = ownerType
 					var ma = MemberAccess(fd.range, selfId, fd.symbol)
 					ma.type = fd.type
+					ma.isGenerated = fd.isGenerated
 					dblk.body.append(makeRelease(ma))
 					i -= 1
 				}
