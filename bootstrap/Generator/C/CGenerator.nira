@@ -224,6 +224,9 @@ class CGen {
 				var tt = t as TupleType
 				var r = "T\{tt.elements.count}x"
 				for el in tt.elements {
+					if el.name.count > 0 {
+						r.append("N\{encodeLenName(el.name)}")
+					}
 					r.append(encodeTypeInner(el.elemType))
 				}
 				return r
@@ -1289,7 +1292,10 @@ class CGen {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		for m in hashTableKeyTypes.keys() {
-			var heapM = "Nr_Heap\{innerDeclName(m)}"
+			var inner = innerDeclName(m)
+			var bucketM = "Nr_Bucket\{inner}"
+			var heapM = "Nr_Heap\{inner}"
+			outTypes.append("typedef struct \{bucketM} \{bucketM};\n")
 			outTypes.append("typedef struct \{heapM} \{heapM};\n")
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
@@ -1300,6 +1306,9 @@ class CGen {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		for m in errorSigTypes.keys() {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in closureSigTypes.keys() {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		outTypes.append("\n")
@@ -1335,21 +1344,20 @@ class CGen {
 		}
 		for m in hashTableKeyTypes.keys() {
 			var inner = innerDeclName(m)
+			var bucketM = "Nr_Bucket\{inner}"
 			var heapM = "Nr_Heap\{inner}"
-			var keyC = cType(hashTableKeyTypes[m])
-			var valC = cType(hashTableValTypes[m])
-			outTypes.append("struct \{heapM} {\n    uint64_t ref_count;\n    uint64_t count;\n    uint64_t capacity;\n    \{keyC}* keys;\n    \{valC}* vals;\n    uint8_t* used;\n};\n\n")
+			outTypes.append("struct \{heapM} {\n    uint64_t ref_count;\n    uint64_t count;\n    uint64_t capacity;\n    Nr_Int first_index;\n    Nr_Int last_index;\n    \{bucketM}* buckets;\n};\n\n")
 			outTypes.append("struct \{m} {\n    \{heapM}* heap;\n};\n\n")
 		}
 
 		# 5. Closure base structs
 		for m in closureSigTypes.keys() {
 			var ct = closureSigTypes[m] as ClosureType
-			outTypes.append("typedef struct \{m} {\n    Nr_Object _base;\n    \{cType(ct.returnType)} (*_call)(void*")
+			outTypes.append("struct \{m} {\n    Nr_Object _base;\n    \{cType(ct.returnType)} (*_call)(void*")
 			for p in ct.params {
 				outTypes.append(", \{cType(p)}")
 			}
-			outTypes.append(");\n} \{m};\n\n")
+			outTypes.append(");\n};\n\n")
 		}
 
 		# 6. Topological value structs
@@ -1391,6 +1399,15 @@ class CGen {
 				}
 			}
 			outTypes.append("};\n\n")
+		}
+
+		# 8. HashTable bucket definitions (after all value types are defined)
+		for m in hashTableKeyTypes.keys() {
+			var inner = innerDeclName(m)
+			var bucketM = "Nr_Bucket\{inner}"
+			var keyC = cType(hashTableKeyTypes[m])
+			var valC = cType(hashTableValTypes[m])
+			outTypes.append("struct \{bucketM} {\n    \{keyC} key;\n    \{valC} val;\n    uint64_t hash;\n    Nr_Int prev_idx;\n    Nr_Int next_idx;\n    uint8_t used;\n};\n\n")
 		}
 	}
 
@@ -1589,6 +1606,7 @@ class CGen {
 			var keyT = hashTableKeyTypes[m]
 			var valT = hashTableValTypes[m]
 			var inner = innerDeclName(m)
+			var bucketM = "Nr_Bucket\{inner}"
 			var heapM = "Nr_Heap\{inner}"
 			var keyC = cType(keyT)
 			var valC = cType(valT)
@@ -1602,6 +1620,7 @@ class CGen {
 			typeProtos.append("static uint64_t \{m}_hash(\{keyC} k);\n")
 			typeProtos.append("static bool \{m}_keq(\{keyC} a, \{keyC} b);\n")
 			typeProtos.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k);\n")
+			typeProtos.append("static void \{m}_repair(\{heapM}* h, Nr_Int hole);\n")
 			typeProtos.append("static void \{m}_rehash(\{m}* h, uint64_t newCap);\n")
 			typeProtos.append("static void \{m}_cow(\{m}* h, uint64_t need_entries);\n")
 			typeProtos.append("static Nr_Int \{m}_count(\{m} h);\n")
@@ -1616,21 +1635,21 @@ class CGen {
 			}
 
 			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
-			typeHelpers.append("    if (cap < 16) cap = 16;\n")
-			typeHelpers.append("    size_t kBytes = ((size_t)cap * sizeof(\{keyC}) + 15ULL) & ~15ULL;\n")
-			typeHelpers.append("    size_t vBytes = ((size_t)cap * sizeof(\{valC}) + 15ULL) & ~15ULL;\n")
-			typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, sizeof(\{heapM}) + kBytes + vBytes + (size_t)cap);\n")
+			typeHelpers.append("    uint64_t p2 = 16;\n    while (p2 < cap) p2 *= 2;\n    cap = p2;\n")
+			typeHelpers.append("    size_t hdrBytes = (sizeof(\{heapM}) + 15ULL) & ~15ULL;\n")
+			typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, hdrBytes + (size_t)cap * sizeof(\{bucketM}));\n")
 			typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
-			typeHelpers.append("    h->keys = (\{keyC}*)((uint8_t*)h + sizeof(\{heapM}));\n")
-			typeHelpers.append("    h->vals = (\{valC}*)((uint8_t*)h + sizeof(\{heapM}) + kBytes);\n")
-			typeHelpers.append("    h->used = (uint8_t*)h + sizeof(\{heapM}) + kBytes + vBytes;\n    return h;\n}\n\n")
+			typeHelpers.append("    h->first_index = -1;\n    h->last_index = -1;\n")
+			typeHelpers.append("    h->buckets = (\{bucketM}*)((uint8_t*)h + hdrBytes);\n")
+			typeHelpers.append("    for (uint64_t i = 0; i < cap; i++) {\n        h->buckets[i].prev_idx = -1;\n        h->buckets[i].next_idx = -1;\n    }\n")
+			typeHelpers.append("    return h;\n}\n\n")
 
 			typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
 			if keyManaged || valManaged {
-				typeHelpers.append("    for (uint64_t i = 0; i < h->capacity; i++) {\n        if (h->used[i] == 1) {\n")
-				if keyManaged { typeHelpers.append("            \{emitReleaseStmt(keyT, "h->keys[i]")}\n") }
-				if valManaged { typeHelpers.append("            \{emitReleaseStmt(valT, "h->vals[i]")}\n") }
-				typeHelpers.append("        }\n    }\n")
+				typeHelpers.append("    for (Nr_Int i = h->first_index; i != -1; i = h->buckets[i].next_idx) {\n")
+				if keyManaged { typeHelpers.append("        \{emitReleaseStmt(keyT, "h->buckets[i].key")}\n") }
+				if valManaged { typeHelpers.append("        \{emitReleaseStmt(valT, "h->buckets[i].val")}\n") }
+				typeHelpers.append("    }\n")
 			}
 			typeHelpers.append("    free(h);\n}\n\n")
 
@@ -1643,31 +1662,33 @@ class CGen {
 
 			typeHelpers.append("static bool \{m}_keq(\{keyC} a, \{keyC} b) {\n    return \{emitKeyEqExpr(keyT, "a", "b")};\n}\n\n")
 
-			typeHelpers.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k) {\n    if (!h) return -1;\n    uint64_t idx = \{m}_hash(k) % h->capacity;\n    for (uint64_t step = 0; step < h->capacity; step++) {\n        uint64_t pos = (idx + step) % h->capacity;\n        if (h->used[pos] == 0) return -1;\n        if (h->used[pos] == 1 && \{m}_keq(h->keys[pos], k)) return (Nr_Int)pos;\n    }\n    return -1;\n}\n\n")
+			typeHelpers.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k) {\n    if (!h || h->capacity == 0) return -1;\n    uint64_t mask = h->capacity - 1;\n    uint64_t idx = \{m}_hash(k) & mask;\n    for (uint64_t step = 0; step < h->capacity; step++) {\n        uint64_t pos = (idx + step) & mask;\n        if (!h->buckets[pos].used) return -1;\n        if (\{m}_keq(h->buckets[pos].key, k)) return (Nr_Int)pos;\n    }\n    return -1;\n}\n\n")
 
-			typeHelpers.append("static void \{m}_rehash(\{m}* h, uint64_t newCap) {\n    \{heapM}* old = h->heap;\n    \{heapM}* nh = \{heapM}_alloc(newCap);\n    for (uint64_t i = 0; i < old->capacity; i++) {\n        if (old->used[i] == 1) {\n            uint64_t idx = \{m}_hash(old->keys[i]) % nh->capacity;\n            for (uint64_t step = 0; step < nh->capacity; step++) {\n                uint64_t pos = (idx + step) % nh->capacity;\n                if (nh->used[pos] == 0) {\n                    nh->used[pos] = 1; nh->keys[pos] = old->keys[i]; nh->vals[pos] = old->vals[i]; nh->count++; break;\n                }\n            }\n        }\n    }\n    free(old);\n    h->heap = nh;\n}\n\n")
+			typeHelpers.append("static void \{m}_repair(\{heapM}* h, Nr_Int hole) {\n    uint64_t cap = h->capacity;\n    uint64_t mask = cap - 1;\n    Nr_Int cur = (Nr_Int)(((uint64_t)hole + 1) & mask);\n    while (h->buckets[cur].used) {\n        \{bucketM}* cb = &h->buckets[cur];\n        Nr_Int home = (Nr_Int)(cb->hash & mask);\n        Nr_Int dHole = hole >= home ? (hole - home) : ((Nr_Int)cap - home + hole);\n        Nr_Int dCur = cur >= home ? (cur - home) : ((Nr_Int)cap - home + cur);\n        if (dHole < dCur) {\n            Nr_Int pIdx = cb->prev_idx;\n            Nr_Int nIdx = cb->next_idx;\n            h->buckets[hole] = *cb;\n            if (pIdx != -1) { h->buckets[pIdx].next_idx = hole; } else { h->first_index = hole; }\n            if (nIdx != -1) { h->buckets[nIdx].prev_idx = hole; } else { h->last_index = hole; }\n            memset(cb, 0, sizeof(\{bucketM}));\n            cb->prev_idx = -1;\n            cb->next_idx = -1;\n            hole = cur;\n        }\n        cur = (Nr_Int)(((uint64_t)cur + 1) & mask);\n    }\n}\n\n")
 
-			typeHelpers.append("static void \{m}_cow(\{m}* h, uint64_t need_entries) {\n    if (!h->heap) { if (need_entries == 0) return; h->heap = \{heapM}_alloc(16); return; }\n    if (h->heap->ref_count == 1) { if (need_entries * 2 >= h->heap->capacity) \{m}_rehash(h, h->heap->capacity * 2); return; }\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    if (need_entries * 2 >= cap) cap *= 2;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    for (uint64_t i = 0; i < old->capacity; i++) {\n        if (old->used[i] == 1) {\n            uint64_t idx = \{m}_hash(old->keys[i]) % nh->capacity;\n            for (uint64_t step = 0; step < nh->capacity; step++) {\n                uint64_t pos = (idx + step) % nh->capacity;\n                if (nh->used[pos] == 0) {\n                    nh->used[pos] = 1; nh->keys[pos] = \{emitRetainExpr(keyT, "old->keys[i]")}; nh->vals[pos] = \{emitRetainExpr(valT, "old->vals[i]")}; nh->count++; break;\n                }\n            }\n        }\n    }\n    old->ref_count--;\n    h->heap = nh;\n}\n\n")
+			typeHelpers.append("static void \{m}_rehash(\{m}* h, uint64_t newCap) {\n    \{heapM}* old = h->heap;\n    \{heapM}* nh = \{heapM}_alloc(newCap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = ob->key;\n                nb->val = ob->val;\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    free(old);\n    h->heap = nh;\n}\n\n")
+
+			typeHelpers.append("static void \{m}_cow(\{m}* h, uint64_t need_entries) {\n    if (!h->heap) { if (need_entries == 0) return; uint64_t cap = 16; while (need_entries * 10 > cap * 7) cap *= 2; h->heap = \{heapM}_alloc(cap); return; }\n    if (h->heap->ref_count == 1) { if (need_entries * 10 > h->heap->capacity * 7) { uint64_t cap = h->heap->capacity * 2; while (need_entries * 10 > cap * 7) cap *= 2; \{m}_rehash(h, cap); } return; }\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    while (need_entries * 10 > cap * 7) cap *= 2;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = \{emitRetainExpr(keyT, "ob->key")};\n                nb->val = \{emitRetainExpr(valT, "ob->val")};\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    old->ref_count--;\n    h->heap = nh;\n}\n\n")
 
 			typeHelpers.append("static Nr_Int \{m}_count(\{m} h) { return h.heap ? (Nr_Int)h.heap->count : 0; }\n")
 			typeHelpers.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k) { return \{m}_find(h.heap, k) >= 0 ? 1 : 0; }\n")
-			typeHelpers.append("static \{valC} \{m}_get(\{m} h, \{keyC} k) {\n    Nr_Int pos = \{m}_find(h.heap, k);\n    if (pos >= 0) return h.heap->vals[pos];\n    \{valC} zero = {0};\n    return zero;\n}\n")
-			typeHelpers.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK) {\n    \{m}_cow(h, (h->heap ? h->heap->count : 0) + 1);\n    uint64_t idx = \{m}_hash(k) % h->heap->capacity;\n    Nr_Int firstTomb = -1;\n    for (uint64_t step = 0; step < h->heap->capacity; step++) {\n        uint64_t pos = (idx + step) % h->heap->capacity;\n        if (h->heap->used[pos] == 0) {\n            uint64_t dst = firstTomb >= 0 ? (uint64_t)firstTomb : pos;\n            h->heap->used[dst] = 1;\n            h->heap->keys[dst] = retainK ? \{emitRetainExpr(keyT, "k")} : k;\n            h->heap->vals[dst] = v;\n            h->heap->count++;\n            return;\n        }\n        if (h->heap->used[pos] == 2 && firstTomb < 0) firstTomb = (Nr_Int)pos;\n        if (h->heap->used[pos] == 1 && \{m}_keq(h->heap->keys[pos], k)) {\n")
+			typeHelpers.append("static \{valC} \{m}_get(\{m} h, \{keyC} k) {\n    Nr_Int pos = \{m}_find(h.heap, k);\n    if (pos >= 0) return h.heap->buckets[pos].val;\n    \{valC} zero = {0};\n    return zero;\n}\n")
+			typeHelpers.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK) {\n    \{m}_cow(h, (h->heap ? h->heap->count : 0) + 1);\n    uint64_t hash = \{m}_hash(k);\n    uint64_t mask = h->heap->capacity - 1;\n    uint64_t idx = hash & mask;\n    for (uint64_t step = 0; step < h->heap->capacity; step++) {\n        uint64_t pos = (idx + step) & mask;\n        \{bucketM}* b = &h->heap->buckets[pos];\n        if (!b->used) {\n            b->used = 1;\n            b->hash = hash;\n            b->key = retainK ? \{emitRetainExpr(keyT, "k")} : k;\n            b->val = v;\n            b->prev_idx = -1;\n            b->next_idx = -1;\n            h->heap->count++;\n            if (h->heap->first_index == -1) {\n                h->heap->first_index = (Nr_Int)pos;\n                h->heap->last_index = (Nr_Int)pos;\n            } else {\n                h->heap->buckets[h->heap->last_index].next_idx = (Nr_Int)pos;\n                b->prev_idx = h->heap->last_index;\n                h->heap->last_index = (Nr_Int)pos;\n            }\n            return;\n        }\n        if (\{m}_keq(b->key, k)) {\n")
 			if keyManaged {
 				typeHelpers.append("            if (!retainK) { \{emitReleaseStmt(keyT, "k")} }\n")
 			}
 			if valManaged {
-				typeHelpers.append("            \{emitReleaseStmt(valT, "h->heap->vals[pos]")}\n")
+				typeHelpers.append("            \{emitReleaseStmt(valT, "b->val")}\n")
 			}
-			typeHelpers.append("            h->heap->vals[pos] = v;\n            return;\n        }\n    }\n}\n")
-			typeHelpers.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k) {\n    \{m}_cow(h, (h->heap ? h->heap->count : 0) + 1);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) { \{valC} zero = {0}; \{m}_set_impl(h, k, zero, true); pos = \{m}_find(h->heap, k); }\n    return &h->heap->vals[pos];\n}\n")
-			typeHelpers.append("static void \{m}_remove(\{m}* h, \{keyC} k) {\n    if (!h->heap || \{m}_find(h->heap, k) < 0) return;\n    \{m}_cow(h, h->heap->count);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) return;\n")
-			if keyManaged { typeHelpers.append("    \{emitReleaseStmt(keyT, "h->heap->keys[pos]")}\n") }
-			if valManaged { typeHelpers.append("    \{emitReleaseStmt(valT, "h->heap->vals[pos]")}\n") }
-			typeHelpers.append("    h->heap->used[pos] = 2;\n    h->heap->count--;\n}\n\n")
+			typeHelpers.append("            b->val = v;\n            return;\n        }\n    }\n}\n")
+			typeHelpers.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k) {\n    \{m}_cow(h, (h->heap ? h->heap->count : 0) + 1);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) { \{valC} zero = {0}; \{m}_set_impl(h, k, zero, true); pos = \{m}_find(h->heap, k); }\n    return &h->heap->buckets[pos].val;\n}\n")
+			typeHelpers.append("static void \{m}_remove(\{m}* h, \{keyC} k) {\n    if (!h->heap || \{m}_find(h->heap, k) < 0) return;\n    \{m}_cow(h, h->heap->count);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) return;\n    \{bucketM}* b = &h->heap->buckets[pos];\n    if (pos == h->heap->first_index) h->heap->first_index = b->next_idx;\n    if (pos == h->heap->last_index) h->heap->last_index = b->prev_idx;\n    if (b->prev_idx != -1) h->heap->buckets[b->prev_idx].next_idx = b->next_idx;\n    if (b->next_idx != -1) h->heap->buckets[b->next_idx].prev_idx = b->prev_idx;\n")
+			if keyManaged { typeHelpers.append("    \{emitReleaseStmt(keyT, "b->key")}\n") }
+			if valManaged { typeHelpers.append("    \{emitReleaseStmt(valT, "b->val")}\n") }
+			typeHelpers.append("    memset(b, 0, sizeof(\{bucketM}));\n    b->prev_idx = -1;\n    b->next_idx = -1;\n    h->heap->count--;\n    \{m}_repair(h->heap, pos);\n}\n\n")
 			if arrayElemTypes.has(keysArrM) {
 				var keysHeapM = "Nr_Heap\{innerDeclName(keysArrM)}"
-				typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (uint64_t i = 0; i < h.heap->capacity; i++) {\n        if (h.heap->used[i] == 1) {\n            res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->keys[i]")};\n        }\n    }\n    return res;\n}\n\n")
+				typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->buckets[i].key")};\n    }\n    return res;\n}\n\n")
 			}
 		}
 
@@ -2660,12 +2681,38 @@ class CGen {
 					var valExpr = if isManagedType(elemT): emitRetainExpr(elemT, elemExpr) else: elemExpr
 					buf.append("\{cDeclVar(elemT, "Nr_\{fr.varName}")} = \{valExpr};\n")
 				} else {
-					var rngVar = nextTmp()
-					appendIndent(buf, indent)
-					buf.append("Nr_Range \{rngVar} = \{itVal};\n")
-					appendIndent(buf, indent)
-					var fn = "Nr_\{fr.varName}"
-					buf.append("for (Nr_Int \{fn} = \{rngVar}.start; \{rngVar}.inclusive ? (\{fn} <= \{rngVar}.end) : (\{fn} < \{rngVar}.end); \{fn}++) {\n")
+					var htInfo = getHashTableTypeInfo(fr.iterable.type)
+					var htKeyT = htInfo.key
+					var htValT = htInfo.val
+					if htInfo.ok && htKeyT != null && htValT != null {
+						var entryT = TupleType([
+							TupleTypeElement("key", htKeyT, null),
+							TupleTypeElement("value", htValT, null)
+						])
+						var entryM = cType(entryT)
+						var htVar = nextTmp()
+						var idxVar = nextTmp()
+						var htM = cType(fr.iterable.type)
+						appendIndent(buf, indent)
+						buf.append("\{htM} \{htVar} = \{itVal};\n")
+						appendIndent(buf, indent)
+						buf.append("for (Nr_Int \{idxVar} = (\{htVar}.heap ? \{htVar}.heap->first_index : -1); \{idxVar} != -1; \{idxVar} = \{htVar}.heap->buckets[\{idxVar}].next_idx) {\n")
+						var kExpr = "\{htVar}.heap->buckets[\{idxVar}].key"
+						var vExpr = "\{htVar}.heap->buckets[\{idxVar}].val"
+						appendIndent(buf, indent + 1)
+						buf.append("\{entryM} Nr_\{fr.varName};\n")
+						appendIndent(buf, indent + 1)
+						buf.append("Nr_\{fr.varName}.Nr_key = \{if isManagedType(htKeyT): emitRetainExpr(htKeyT, kExpr) else: kExpr};\n")
+						appendIndent(buf, indent + 1)
+						buf.append("Nr_\{fr.varName}.Nr_value = \{if isManagedType(htValT): emitRetainExpr(htValT, vExpr) else: vExpr};\n")
+					} else {
+						var rngVar = nextTmp()
+						appendIndent(buf, indent)
+						buf.append("Nr_Range \{rngVar} = \{itVal};\n")
+						appendIndent(buf, indent)
+						var fn = "Nr_\{fr.varName}"
+						buf.append("for (Nr_Int \{fn} = \{rngVar}.start; \{rngVar}.inclusive ? (\{fn} <= \{rngVar}.end) : (\{fn} < \{rngVar}.end); \{fn}++) {\n")
+					}
 				}
 				emitBlockContents(fr.body, buf, indent + 1)
 				var finalLbl = loopStack[loopStack.count - 1]

@@ -674,6 +674,27 @@ class RefCountImpl {
 						var arrTmpId = ID(fr.iterable.range, arrTmpName)
 						arrTmpId.type = fr.iterable.type
 						fr.iterable = arrTmpId
+					} else if ctx.isHashTableType(fr.iterable.type) {
+						var hk = ctx.getHashTableKey(fr.iterable.type)
+						var hv = ctx.getHashTableValue(fr.iterable.type)
+						if hk != null && hv != null {
+							elemType = TupleType([
+								TupleTypeElement("key", hk, null),
+								TupleTypeElement("value", hv, null)
+							])
+						}
+						var ownedIter = makeOwnedValue(fr.iterable, state)
+						var htTmpName = nextTempName()
+						var htTmpDecl = Decl(fr.iterable.range, htTmpName, TypeLiteral(fr.iterable.range, fr.iterable.type), ownedIter)
+						htTmpDecl.type = fr.iterable.type
+						state.stmts.append(htTmpDecl)
+						state.tempVars.append(RcVar(htTmpName, fr.iterable.type))
+						if scopeStack.count > 0 {
+							scopeStack[scopeStack.count - 1].vars.append(RcVar(htTmpName, fr.iterable.type))
+						}
+						var htTmpId = ID(fr.iterable.range, htTmpName)
+						htTmpId.type = fr.iterable.type
+						fr.iterable = htTmpId
 					} else {
 						var hi = hoistOwnedSubexpr(fr.iterable, state)
 						if hi != null { fr.iterable = hi }

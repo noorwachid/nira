@@ -1,14 +1,12 @@
 var x [String: Int] = [:]
 
+x = [:]
+x = ["one": 1]
 x = [
 	"one": 1,
 	"two": 2,
 	"three": 3,
 ]
-
-x = ["one": 1]
-
-x = [:]
 
 x["four"] = 4
 

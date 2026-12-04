@@ -337,8 +337,18 @@ class LowerClosureImpl {
 				if fr.iterable.type != null {
 					var it = ctx.canonicalizeType(fr.iterable.type)
 					if it != null {
-						if it is ArrayType {
-							elemType = (it as ArrayType).element
+						if ctx.isArrayType(it) {
+							var ae = ctx.getArrayElement(it)
+							if ae != null { elemType = ae }
+						} else if ctx.isHashTableType(it) {
+							var hk = ctx.getHashTableKey(it)
+							var hv = ctx.getHashTableValue(it)
+							if hk != null && hv != null {
+								elemType = TupleType([
+									TupleTypeElement("key", hk, null),
+									TupleTypeElement("value", hv, null)
+								])
+							}
 						} else if it is GenericType {
 							var gt = it as GenericType
 							if gt.args.count > 0 { elemType = gt.args[0] }
