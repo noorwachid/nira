@@ -1,0 +1,16 @@
+class Base {
+	create() {
+	}
+}
+
+class Derived: Base {
+	create() {
+	}
+}
+
+func accept(b Base) {
+	# the program will crash if casting is failed
+	var d = b as Derived
+}
+
+accept(Derived())

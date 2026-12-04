@@ -9,3 +9,10 @@ value = "hello world"
 #   1 WORD for the payload
 # if the payload is less than equal 1 WORD it inlined to the variable e.g. Object, Int, Float, Byte
 # other payload will be stored in heap, unlike box copying any will duplicate value type
+
+if value is Int {
+	print("Int: \{value + 1}")
+}
+if value is String {
+	print("String: \{value}")
+}
