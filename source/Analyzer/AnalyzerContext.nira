@@ -433,6 +433,7 @@ class AnalyzerContext {
 		addModuleBuiltinFunc(osScope, osPath, "getEnv", [typeString], typeString)
 		addModuleBuiltinFunc(osScope, osPath, "isExecutable", [typeString], typeBool)
 		addModuleBuiltinFunc(osScope, osPath, "compileC", [typeString, typeString, typeString, strArrT], typeBool)
+		addModuleBuiltinFunc(osScope, osPath, "compileCWithFlags", [typeString, typeString, typeString, strArrT, strArrT], typeBool)
 		addModuleBuiltinFunc(osScope, osPath, "eprintln", [typeString], typeVoid)
 		addModuleBuiltinFunc(osScope, osPath, "writeStdout", [typeString], typeVoid)
 		addModuleBuiltinFunc(osScope, osPath, "exit", [typeInt], typeVoid)

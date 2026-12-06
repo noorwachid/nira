@@ -9,6 +9,7 @@ class BuildOptions {
 	var emitAst Bool = false
 	var astStage AstStage = AstStage.RefCount
 	var emitC Bool = false
+	var release Bool = false
 	var linkLibs [String] = []
 
 	create() {
@@ -49,13 +50,18 @@ func parseAstStage(name String) (ok Bool, stage AstStage) {
 	return (ok: false, stage: AstStage.RefCount)
 }
 
-func compileCWithExecv(cCode String, outBinPath String, linkLibs [String]) Bool {
-	var compiler = findCCompiler()
+func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool) Bool {
+	var compiler = findCCompiler(release)
 	if compiler.count == 0 {
-		OS.eprintln("error: no C compiler found (tried tcc, gcc, clang)")
+		if release {
+			OS.eprintln("error: no optimizing C compiler found (tried gcc, clang)")
+		} else {
+			OS.eprintln("error: no C compiler found (tried tcc, gcc, clang)")
+		}
 		return false
 	}
-	return OS.compileC(compiler, cCode, outBinPath, linkLibs)
+	var cFlags [String] = if release: ["-O2"] else: ["-O0"]
+	return OS.compileCWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
 }
 
 func dumpAstFiles(opts BuildOptions, stageName String, files [ModuleSourceInput]) {
@@ -90,7 +96,7 @@ func emitOutput(
 	if compileBinary {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
-		return if compileCWithExecv(cCode, binOut, opts.linkLibs): 0 else: 1
+		return if compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release): 0 else: 1
 	}
 	return 0
 }
@@ -158,6 +164,7 @@ func printUsage() {
 	print("Usage: nira [options] <file_or_dir>")
 	print("Options:")
 	print("  -o <path>                 Output binary (default: a.out) or C file with --c")
+	print("  -r, --release             Build with optimizing C compiler (gcc/clang) and -O2")
 	print("  -l <lib>, --c-library <lib>  Link system C library (e.g. raylib)")
 	print("  --c, --emit-c             Emit C source code instead of compiling binary")
 	print("  --ast, --emit-ast[=STAGE] Dump AST at stage: parse, resolve, typecheck, closure, refcount, all")
@@ -174,6 +181,8 @@ func mainEntry() Int {
 			return 0
 		} else if arg == "--c" || arg == "--emit-c" {
 			opts.emitC = true
+		} else if arg == "-r" || arg == "--release" {
+			opts.release = true
 		} else if arg == "--ast" || arg == "--emit-ast" {
 			opts.emitAst = true
 			opts.astStage = AstStage.RefCount

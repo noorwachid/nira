@@ -119,8 +119,8 @@ func findExecutableInPath(name String) String {
 	return ""
 }
 
-func findCCompiler() String {
-	var candidates = ["tcc", "gcc", "clang"]
+func findCCompiler(release Bool = false) String {
+	var candidates = if release: ["gcc", "clang"] else: ["tcc", "gcc", "clang"]
 	for c in candidates {
 		var found = findExecutableInPath(c)
 		if found.count > 0 {
