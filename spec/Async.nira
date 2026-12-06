@@ -1,0 +1,25 @@
+class FileReader: PromiseManager {
+	func build() Promise<String> {
+		IO.open(path, result -> {
+			if result.error != null {
+				return reject(result.error)
+			}
+
+			var info = result.descriptor.getInfo()
+			var content = String.fill(info.size, 0)
+			var readCount = result.descriptor.read(content.count, C.addressOf(content))
+			if readCount < 0 {
+				return reject("failed to read")
+			}
+
+			resolve(content)
+		})
+	})
+}
+
+var content = await FileReader(".env") or {
+	print("error: \{error.message}")
+}
+print(content)
+
+

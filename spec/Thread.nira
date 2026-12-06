@@ -1,0 +1,16 @@
+var count = Atomic<Int32>(0)
+
+var t1 = Thread(() -> {
+	for i in 0 ..< 1'000'000 {
+		count.add(1)
+	}
+})
+var t2 = Thread(() -> {
+	for i in 0 ..< 1'000'000 {
+		count.add(1)
+	}
+})
+
+Thread.joinAll([t1, t2])
+
+print("count: \{count.value}")

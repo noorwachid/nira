@@ -12,6 +12,7 @@ class BuildOptions {
 	var release Bool
 	var debug Bool
 	var linkLibs [String]
+	var repositoryDirs [String]
 
 	create() {
 		self.path = ""
@@ -22,6 +23,7 @@ class BuildOptions {
 		self.release = false
 		self.debug = false
 		self.linkLibs = []
+		self.repositoryDirs = []
 	}
 }
 
@@ -149,7 +151,7 @@ func runBuild(opts BuildOptions) Int {
 		}
 		if inputs.count == 0 { return 1 }
 
-		var res = analyzeModuleWithDiagnostics(inputs, dirPath, stopStage, stageCb)
+		var res = analyzeModuleWithDiagnostics(inputs, dirPath, stopStage, stageCb, opts.repositoryDirs)
 		if res.errors.count > 0 {
 			printSemanticErrors(res.errors)
 			return 1
@@ -161,7 +163,7 @@ func runBuild(opts BuildOptions) Int {
 	if content.count == 0 { return 1 }
 
 	var node = parse(content, false)
-	var res = analyzeWithDiagnostics(node, path, stopStage, stageCb)
+	var res = analyzeWithDiagnostics(node, path, stopStage, stageCb, opts.repositoryDirs)
 
 	if res.errors.count > 0 {
 		printSemanticErrors(res.errors, path)
@@ -179,6 +181,7 @@ func printUsage() {
 	print("  -g, --debug               Include debug symbols (-g)")
 	print("  -r, --release             Build with optimizing C compiler (gcc/clang) and -O2")
 	print("  -l <lib>, --c-library <lib>  Link system C library (e.g. raylib)")
+	print("  --repository <dir>        Add module search directory (can be repeated)")
 	print("  --c, --emit-c             Emit C source code instead of compiling binary")
 	print("  --ast, --emit-ast[=STAGE] Dump AST at stage: parse, resolve, typecheck, closure, refcount, all")
 }
@@ -225,6 +228,17 @@ func mainEntry() Int {
 			opts.linkLibs.append(arg.slice(2, arg.count))
 		} else if arg.startsWith("--c-library=") {
 			opts.linkLibs.append(arg.slice(12, arg.count))
+		} else if arg == "--repository" && i + 1 < argv.count {
+			i += 1
+			var repoDir = stripTrailingSlashes(argv[i])
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if arg.startsWith("--repository=") {
+			var repoDir = stripTrailingSlashes(arg.slice(13, arg.count))
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
 		} else if arg == "-o" && i + 1 < argv.count {
 			i += 1
 			opts.outPath = argv[i]

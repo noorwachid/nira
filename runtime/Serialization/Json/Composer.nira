@@ -1,0 +1,141 @@
+class JsonComposer {
+	var pretty Bool
+	var indentSize Int
+
+	create(pretty Bool = false, indentSize Int = 2) {
+		self.pretty = pretty
+		self.indentSize = indentSize
+	}
+
+	func appendIndent(buf String, depth Int) String {
+		var spaces = depth * self.indentSize
+		var i = 0
+		while i < spaces {
+			buf.appendByte(' ')
+			i += 1
+		}
+		return buf
+	}
+
+	func escapeString(s String) String {
+		var out = "\""
+		var hex = "0123456789abcdef"
+		var i = 0
+		while i < s.count {
+			var b = s[i]
+			if b == '"' {
+				out.append("\\\"")
+			} else if b == '\\' {
+				out.append("\\\\")
+			} else if (b as Int) == 8 {
+				out.append("\\b")
+			} else if (b as Int) == 12 {
+				out.append("\\f")
+			} else if b == '\n' {
+				out.append("\\n")
+			} else if b == '\r' {
+				out.append("\\r")
+			} else if b == '\t' {
+				out.append("\\t")
+			} else if (b as Int) < 32 {
+				var code = b as Int
+				out.append("\\u00")
+				out.appendByte(hex[(code >> 4) & 15])
+				out.appendByte(hex[code & 15])
+			} else {
+				out.appendByte(b)
+			}
+			i += 1
+		}
+		out.appendByte('"')
+		return out
+	}
+
+	func compose(value Any) String! {
+		return self.composeValue(value, 0)!
+	}
+
+	func composeValue(value Any, depth Int) String! {
+		if value is Null {
+			return "null"
+		}
+		if value is Bool {
+			return if value: "true" else: "false"
+		}
+		if value is Int {
+			return "\{value}"
+		}
+		if value is Float {
+			return "\{value}"
+		}
+		if value is String {
+			return self.escapeString(value)
+		}
+		if value is [Any] {
+			if value.count == 0 {
+				return "[]"
+			}
+			var out = "["
+			if self.pretty { out.appendByte('\n') }
+			var i = 0
+			while i < value.count {
+				if i > 0 {
+					out.appendByte(',')
+					if self.pretty { out.appendByte('\n') }
+				}
+				if self.pretty {
+					out = self.appendIndent(out, depth + 1)
+				}
+				var itemStr = self.composeValue(value[i], depth + 1)!
+				out.append(itemStr)
+				i += 1
+			}
+			if self.pretty {
+				out.appendByte('\n')
+				out = self.appendIndent(out, depth)
+			}
+			out.appendByte(']')
+			return out
+		}
+		if value is [String: Any] {
+			var keys = value.keys()
+			if keys.count == 0 {
+				return "{}"
+			}
+			var out = "{"
+			if self.pretty { out.appendByte('\n') }
+			var i = 0
+			while i < keys.count {
+				var k = keys[i]
+				if i > 0 {
+					out.appendByte(',')
+					if self.pretty { out.appendByte('\n') }
+				}
+				if self.pretty {
+					out = self.appendIndent(out, depth + 1)
+				}
+				out.append(self.escapeString(k))
+				if self.pretty {
+					out.append(": ")
+				} else {
+					out.appendByte(':')
+				}
+				var valStr = self.composeValue(value[k], depth + 1)!
+				out.append(valStr)
+				i += 1
+			}
+			if self.pretty {
+				out.appendByte('\n')
+				out = self.appendIndent(out, depth)
+			}
+			out.appendByte('}')
+			return out
+		}
+		return JsonError("cannot compose non-JSON value")
+	}
+}
+
+func compose(value Any, pretty Bool = false) String! {
+	var composer = JsonComposer(pretty)
+	return composer.compose(value)!
+}

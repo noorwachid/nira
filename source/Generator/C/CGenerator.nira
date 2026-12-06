@@ -2445,7 +2445,7 @@ class CGen {
 			if ep.type != null && !(ep.type is UnitType && ep.type.symbol == "Void") {
 				var vTmp = nextTmp()
 				appendIndent(buf, indent)
-				buf.append("\{cDeclVar(ep.type, vTmp)} = \{eTmp}.value;\n")
+				buf.append("\{cDeclVar(ep.type, vTmp)} = \{emitRetainExpr(ep.type, "\{eTmp}.value")};\n")
 				var resId = ID(ep.range, vTmp)
 				resId.type = ep.type
 				rawCTemps[vTmp] = true
@@ -2464,7 +2464,7 @@ class CGen {
 			appendIndent(buf, indent)
 			buf.append("if (\{eTmp}.is_error) {\n")
 			appendIndent(buf, indent + 1)
-			buf.append("Nr_Error* Nr_error = \{eTmp}.error;\n")
+			buf.append("Nr_Error* Nr_error = (Nr_Error*)NrxRetain(\{eTmp}.error);\n")
 			emitBlockContents(eo.handler, buf, indent + 1)
 			appendIndent(buf, indent)
 			buf.append("}\n")
@@ -2472,7 +2472,7 @@ class CGen {
 			if eo.type != null && !(eo.type is UnitType && eo.type.symbol == "Void") {
 				var vTmp = nextTmp()
 				appendIndent(buf, indent)
-				buf.append("\{cDeclVar(eo.type, vTmp)} = \{eTmp}.value;\n")
+				buf.append("\{cDeclVar(eo.type, vTmp)} = \{emitRetainExpr(eo.type, "\{eTmp}.value")};\n")
 				var resId = ID(eo.range, vTmp)
 				resId.type = eo.type
 				rawCTemps[vTmp] = true
@@ -2635,7 +2635,7 @@ class CGen {
 								}
 							} else if orHandler != null {
 								appendIndent(buf, indent + 1)
-								buf.append("Nr_Error* Nr_error = \{eTmp}.error;\n")
+								buf.append("Nr_Error* Nr_error = (Nr_Error*)NrxRetain(\{eTmp}.error);\n")
 								emitBlockContents(orHandler, buf, indent + 1)
 							}
 							appendIndent(buf, indent)
@@ -3031,6 +3031,7 @@ class CGen {
 				var guard = 0
 				while curM.count > 0 && guard < 64 {
 					guard += 1
+					if curM == "Nr_Error" && n.member == "message" { return true }
 					if !classTable.has(curM) { break }
 					var curE = classTable[curM]
 					if hasPropertyMember(curE.decl, n.member) { return false }
@@ -3511,6 +3512,9 @@ class CGen {
 				var guard = 0
 				while curM.count > 0 && guard < 64 {
 					guard += 1
+					if curM == "Nr_Error" && expr.member == "message" {
+						return "((Nr_Error*)\{emitExpr(expr.target)})->Nr_message"
+					}
 					if !classTable.has(curM) { break }
 					var curE = classTable[curM]
 					var propDecl = findPropertyMember(curE.decl, expr.member)
