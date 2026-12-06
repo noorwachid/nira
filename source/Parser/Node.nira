@@ -68,6 +68,7 @@ open class Node {
 	var range Range
 	var type Type? = null
 	var isGenerated Bool = false
+	var astId Int = 0
 
 	create(range Range) {
 		self.range = range

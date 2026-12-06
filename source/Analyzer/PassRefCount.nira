@@ -29,7 +29,7 @@ class RcHoistState {
 	var tempVars [RcVar] = []
 }
 
-class RefCountImpl {
+class PassRefCount {
 	var ctx AnalyzerContext
 	var tempCounter Int = 0
 	var scopeStack [RcScope] = []
@@ -822,25 +822,21 @@ class RefCountImpl {
 		src.body = processStmtList(src.body, true, src.range)
 		scopeStack.remove(scopeStack.count - 1)
 	}
-}
-
-class PassRefCount {
-	var ctx AnalyzerContext
-
-	create(ctx AnalyzerContext) {
-		self.ctx = ctx
-	}
 
 	func runFiles(roots [Node]) {
-		var impl = RefCountImpl(ctx)
+		tempCounter = 0
+		scopeStack = []
 		for r in roots {
-			impl.runOnSource(r)
+			runOnSource(r)
 		}
+		scopeStack = []
 	}
 
 	func run(root Node?) Node? {
-		var impl = RefCountImpl(ctx)
-		impl.runOnSource(root)
+		tempCounter = 0
+		scopeStack = []
+		runOnSource(root)
+		scopeStack = []
 		return root
 	}
 }

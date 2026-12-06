@@ -55,45 +55,40 @@ class LexScope {
 	}
 }
 
-class LowerClosureImpl {
+class PassLowerClosure {
 	var ctx AnalyzerContext
-	var pass PassLowerClosure
+	var nextClosureId Int = 0
+	var nextNodeId Int = 0
+	var hasAnyCapture Bool = false
 
-	var idToBinding [String: VarBinding] = [:]
-	var declToBinding [String: VarBinding] = [:]
-	var forToBinding [String: VarBinding] = [:]
-	var funcParamToBinding [String: VarBinding] = [:]
-	var closureSelfToBinding [String: VarBinding] = [:]
-	var errorOrToBinding [String: VarBinding] = [:]
-	var propSetterValToBinding [String: VarBinding] = [:]
-	var closureMap [String: ClosureInfo] = [:]
-	var directFuncCallNodes [String: Bool] = [:]
-	var skipBoxRewriteIds [String: Bool] = [:]
+	var idToBinding [Int: VarBinding] = [:]
+	var declToBinding [Int: VarBinding] = [:]
+	var forToBinding [Int: VarBinding] = [:]
+	var funcParamToBinding [Int: VarBinding] = [:]
+	var closureSelfToBinding [Int: VarBinding] = [:]
+	var errorOrToBinding [Int: VarBinding] = [:]
+	var propSetterValToBinding [Int: VarBinding] = [:]
+	var closureMap [Int: ClosureInfo] = [:]
+	var directFuncCallNodes [Int: Bool] = [:]
+	var skipBoxRewriteIds [Int: Bool] = [:]
 
 	var pendingClasses [Node] = []
 	var emittedBoxTypes [String: Bool] = [:]
-	var knownNodes [Node] = []
 
-	create(ctx AnalyzerContext, pass PassLowerClosure) {
+	create(ctx AnalyzerContext) {
 		self.ctx = ctx
-		self.pass = pass
 	}
 
-	func ptrKey(n Node) String {
-		var i = 0
-		while i < knownNodes.count {
-			if knownNodes[i] == n {
-				return "\{i}"
-			}
-			i += 1
+	func nodeKey(n Node) Int {
+		if n.astId == 0 {
+			nextNodeId += 1
+			n.astId = nextNodeId
 		}
-		var idx = knownNodes.count
-		knownNodes.append(n)
-		return "\{idx}"
+		return n.astId
 	}
 
-	func ptrIdxKey(n Node, idx Int) String {
-		return "\{ptrKey(n)}:\{idx}"
+	func paramKey(n Node, idx Int) Int {
+		return nodeKey(n) * 65536 + idx
 	}
 
 	func containsBinding(list [VarBinding], item VarBinding) Bool {
@@ -249,6 +244,7 @@ class LowerClosureImpl {
 			cur = cur.parent
 		}
 		b.isCaptured = true
+		hasAnyCapture = true
 	}
 
 	# ---- Phase 1: Collect bindings & closure captures ----
@@ -259,7 +255,7 @@ class LowerClosureImpl {
 			var dl = stmt
 			var b = newBinding(dl.symbol, dl.type, false, false, stmt, 0)
 			scope.vars[dl.symbol] = b
-			declToBinding[ptrKey(stmt)] = b
+			declToBinding[nodeKey(stmt)] = b
 		} else if stmt is ForeignDecl {
 			var fg = stmt
 			for item in fg.body {
@@ -291,7 +287,7 @@ class LowerClosureImpl {
 			if scope.parent != null {
 				var b = newBinding(dl.symbol, dl.type, false, false, stmt, depth)
 				scope.vars[dl.symbol] = b
-				declToBinding[ptrKey(stmt)] = b
+				declToBinding[nodeKey(stmt)] = b
 			}
 		} else if stmt is Assign {
 			var asgn = stmt
@@ -329,7 +325,7 @@ class LowerClosureImpl {
 			}
 			var b = newBinding(fr.varName, elemType, true, false, stmt, depth)
 			fScope.vars[fr.varName] = b
-			forToBinding[ptrKey(stmt)] = b
+			forToBinding[nodeKey(stmt)] = b
 			var fbody = fr.body
 			if fbody is Block {
 				var blk = fbody
@@ -350,7 +346,7 @@ class LowerClosureImpl {
 				if tl != null && tl.type != null { pt = tl.type }
 				var b = newBinding(fn.params[i].name, pt, true, false, stmt, depth)
 				fnScope.vars[fn.params[i].name] = b
-				funcParamToBinding[ptrIdxKey(stmt, i)] = b
+				funcParamToBinding[paramKey(stmt, i)] = b
 				i += 1
 			}
 			var fbody = fn.body
@@ -372,7 +368,7 @@ class LowerClosureImpl {
 				if tl != null && tl.type != null { pt = tl.type }
 				var b = newBinding(cr.params[i].name, pt, true, false, stmt, depth)
 				crScope.vars[cr.params[i].name] = b
-				funcParamToBinding[ptrIdxKey(stmt, i)] = b
+				funcParamToBinding[paramKey(stmt, i)] = b
 				i += 1
 			}
 			var cbody = cr.body
@@ -392,7 +388,7 @@ class LowerClosureImpl {
 				var pt Type = if prop.type != null: prop.type else: (if prop.typeLiteral != null && prop.typeLiteral.type != null: prop.typeLiteral.type else: ctx.typeUnknown)
 				var b = newBinding("value", pt, true, false, stmt, depth)
 				sScope.vars["value"] = b
-				propSetterValToBinding[ptrKey(stmt)] = b
+				propSetterValToBinding[nodeKey(stmt)] = b
 				var sb = prop.setterBody
 				if sb is Block {
 					var blk = sb
@@ -443,7 +439,7 @@ class LowerClosureImpl {
 			var id = expr
 			var b = lookupBinding(scope, id.symbol)
 			if b != null {
-				idToBinding[ptrKey(expr)] = b
+				idToBinding[nodeKey(expr)] = b
 				if curClosure != null && b.closureDepth < curClosure.depth {
 					addCaptureToChain(curClosure, b)
 				}
@@ -466,12 +462,12 @@ class LowerClosureImpl {
 		} else if expr is ParenExpr { analyzeExpr(scope, curClosure, expr.expr) } else if expr is ClosureLiteral {
 			var cl = expr
 			var info = ClosureInfo(cl)
-			info.id = pass.nextClosureId
-			pass.nextClosureId += 1
+			info.id = nextClosureId
+			nextClosureId += 1
 			info.className = "__Closure_\{info.id}"
 			info.depth = depth + 1
 			info.parent = curClosure
-			closureMap[ptrKey(cl)] = info
+			closureMap[nodeKey(cl)] = info
 
 			var clScope = newScope(scope, info)
 			var ct ClosureType? = null
@@ -538,7 +534,7 @@ class LowerClosureImpl {
 				}
 			}
 			if isDirect {
-				directFuncCallNodes[ptrKey(call)] = true
+				directFuncCallNodes[nodeKey(call)] = true
 			}
 			analyzeExpr(scope, curClosure, call.callee)
 			for a in call.args {
@@ -554,7 +550,7 @@ class LowerClosureImpl {
 			var eScope = newScope(scope, curClosure)
 			var errB = newBinding("error", ctx.typeError, true, false, eo, depth)
 			eScope.vars["error"] = errB
-			errorOrToBinding[ptrKey(eo)] = errB
+			errorOrToBinding[nodeKey(eo)] = errB
 			var h = eo.handler
 			if h is Block {
 				var blk = h
@@ -603,7 +599,7 @@ class LowerClosureImpl {
 			if dv != null {
 				dl.value = boxAndRewriteExpr(dv)
 			}
-			var k = ptrKey(stmt)
+			var k = nodeKey(stmt)
 			if declToBinding.has(k) {
 				var b = declToBinding[k]
 				if b.isCaptured && b.isValueType {
@@ -642,7 +638,7 @@ class LowerClosureImpl {
 			if ni != null { fr.iterable = ni }
 			var nb = boxAndRewriteStmt(fr.body)
 			if nb != null { fr.body = nb }
-			var k = ptrKey(stmt)
+			var k = nodeKey(stmt)
 			if forToBinding.has(k) {
 				var b = forToBinding[k]
 				if b.isCaptured && b.isValueType {
@@ -657,7 +653,7 @@ class LowerClosureImpl {
 			if nb != null { fn.body = nb }
 			var i = fn.params.count - 1
 			while i >= 0 {
-				var pkey = ptrIdxKey(stmt, i)
+				var pkey = paramKey(stmt, i)
 				if funcParamToBinding.has(pkey) {
 					var b = funcParamToBinding[pkey]
 					if b.isCaptured && b.isValueType {
@@ -673,7 +669,7 @@ class LowerClosureImpl {
 			if nb != null { cr.body = nb }
 			var i = cr.params.count - 1
 			while i >= 0 {
-				var pkey = ptrIdxKey(stmt, i)
+				var pkey = paramKey(stmt, i)
 				if funcParamToBinding.has(pkey) {
 					var b = funcParamToBinding[pkey]
 					if b.isCaptured && b.isValueType {
@@ -698,7 +694,7 @@ class LowerClosureImpl {
 			if prop.hasSetter && sb != null {
 				var nb = boxAndRewriteStmt(sb)
 				prop.setterBody = nb
-				var k = ptrKey(stmt)
+				var k = nodeKey(stmt)
 				if propSetterValToBinding.has(k) && nb != null {
 					var b = propSetterValToBinding[k]
 					if b.isCaptured && b.isValueType {
@@ -753,7 +749,7 @@ class LowerClosureImpl {
 		var boxType = makeBoxType(b.type)
 		var initId = ID(r, b.name)
 		initId.type = b.type
-		skipBoxRewriteIds[ptrKey(initId)] = true
+		skipBoxRewriteIds[nodeKey(initId)] = true
 		var boxCall = makeBoxCall(r, b.type, initId)
 		var boxDecl = Decl(r, b.boxVarName, TypeLiteral(r, boxType), boxCall)
 		boxDecl.type = boxType
@@ -764,7 +760,7 @@ class LowerClosureImpl {
 	func boxAndRewriteExpr(expr Node?) Node? {
 		if expr == null { return null }
 		if expr is ID {
-			var k = ptrKey(expr)
+			var k = nodeKey(expr)
 			if skipBoxRewriteIds.has(k) { return expr }
 			if idToBinding.has(k) {
 				var b = idToBinding[k]
@@ -774,7 +770,7 @@ class LowerClosureImpl {
 					var boxId = ID(r, b.boxVarName)
 					boxId.type = boxType
 					boxId.isGenerated = b.isParamOrForVar
-					idToBinding[ptrKey(boxId)] = b
+					idToBinding[nodeKey(boxId)] = b
 					var ma = MemberAccess(r, boxId, "value")
 					ma.type = b.type
 					return ma
@@ -934,7 +930,7 @@ class LowerClosureImpl {
 	func rewriteCapturedIds(node Node?, info ClosureInfo, closureClassType Type) Node? {
 		if node == null { return null }
 		if node is ID {
-			var k = ptrKey(node)
+			var k = nodeKey(node)
 			if idToBinding.has(k) {
 				var b = idToBinding[k]
 				if containsBinding(info.captures, b) {
@@ -1267,7 +1263,7 @@ class LowerClosureImpl {
 			var lb = lowerStmt(cl.body)
 			if lb != null { cl.body = lb }
 
-			var ck = ptrKey(cl)
+			var ck = nodeKey(cl)
 			if !closureMap.has(ck) { return expr }
 			var info = closureMap[ck]
 
@@ -1323,7 +1319,7 @@ class LowerClosureImpl {
 				if !b.isSelf && b.isValueType && b.isParamOrForVar {
 					argId.isGenerated = true
 				}
-				idToBinding[ptrKey(argId)] = b
+				idToBinding[nodeKey(argId)] = b
 				ctorArgs.append(argId)
 			}
 
@@ -1419,7 +1415,7 @@ class LowerClosureImpl {
 			return expr
 		} else if expr is Call {
 			var c = expr
-			var isDirect = directFuncCallNodes.has(ptrKey(c))
+			var isDirect = directFuncCallNodes.has(nodeKey(c))
 			var nc = lowerExpr(c.callee)
 			if nc != null { c.callee = nc }
 			var i = 0
@@ -1509,14 +1505,16 @@ class LowerClosureImpl {
 				}
 			}
 		}
-		for r in roots {
-			if r is Source {
-				var src = r
-				var i = 0
-				while i < src.body.count {
-					var nb = boxAndRewriteStmt(src.body[i])
-					if nb != null { src.body[i] = nb }
-					i += 1
+		if hasAnyCapture {
+			for r in roots {
+				if r is Source {
+					var src = r
+					var i = 0
+					while i < src.body.count {
+						var nb = boxAndRewriteStmt(src.body[i])
+						if nb != null { src.body[i] = nb }
+						i += 1
+					}
 				}
 			}
 		}
@@ -1536,29 +1534,34 @@ class LowerClosureImpl {
 			for cls in pendingClasses {
 				src0.body.append(cls)
 			}
-			pendingClasses = []
 		}
+		resetState()
 	}
-}
 
-class PassLowerClosure {
-	var ctx AnalyzerContext
-	var nextClosureId Int = 0
-
-	create(ctx AnalyzerContext) {
-		self.ctx = ctx
+	func resetState() {
+		hasAnyCapture = false
+		idToBinding = [:]
+		declToBinding = [:]
+		forToBinding = [:]
+		funcParamToBinding = [:]
+		closureSelfToBinding = [:]
+		errorOrToBinding = [:]
+		propSetterValToBinding = [:]
+		closureMap = [:]
+		directFuncCallNodes = [:]
+		skipBoxRewriteIds = [:]
+		pendingClasses = []
+		emittedBoxTypes = [:]
 	}
 
 	func runFiles(roots [Node]) {
-		var impl = LowerClosureImpl(ctx, self)
-		impl.runOnSources(roots)
+		runOnSources(roots)
 	}
 
 	func run(root Node?) Node? {
 		if root == null { return null }
-		var impl = LowerClosureImpl(ctx, self)
 		var roots [Node] = [root]
-		impl.runOnSources(roots)
+		runOnSources(roots)
 		return root
 	}
 }
