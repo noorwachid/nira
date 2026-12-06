@@ -18,7 +18,7 @@ class PassResolve {
 			var root = roots[f]
 			if root is Source {
 				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
-				var src = root as Source
+				var src = root
 				for stmt in src.body {
 					if stmt is Import { continue }
 					predeclareTopLevel(targetScope, stmt, modPath, true)
@@ -32,7 +32,7 @@ class PassResolve {
 			var root = roots[f]
 			if root is Source {
 				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
-				var src = root as Source
+				var src = root
 				for stmt in src.body {
 					prepopulateTypeFromStmt(targetScope, stmt)
 				}
@@ -54,10 +54,10 @@ class PassResolve {
 				importedScopes = []
 				importedPaths = []
 
-				var src = root as Source
+				var src = root
 				for stmt in src.body {
 					if stmt is Import {
-						handleImport(stmt as Import)
+						handleImport(stmt)
 					}
 				}
 
@@ -89,7 +89,7 @@ class PassResolve {
 
 	func predeclareTopLevel(scope Scope, stmt Node, modPath [String], includeVarDecl Bool) {
 		if stmt is ForeignDecl {
-			var fg = stmt as ForeignDecl
+			var fg = stmt
 			var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
 			for item in fg.body {
 				predeclareDecl(fScope, item, modPath, true)
@@ -104,7 +104,7 @@ class PassResolve {
 	func predeclareDecl(scope Scope, stmt Node, modPath [String], isForeign Bool) {
 		var sym SymbolInfo? = null
 		if stmt is FuncDecl {
-			var fn = stmt as FuncDecl
+			var fn = stmt
 			fn.modulePath = modPath
 			var s = SymbolInfo(fn.name, SymbolKind.Func, fn.range)
 			s.declNode = stmt
@@ -115,7 +115,7 @@ class PassResolve {
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is ClassDecl {
-			var cl = stmt as ClassDecl
+			var cl = stmt
 			cl.modulePath = modPath
 			var s = SymbolInfo(cl.name, SymbolKind.Class, cl.range)
 			s.declNode = stmt
@@ -128,7 +128,7 @@ class PassResolve {
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is StructDecl {
-			var st = stmt as StructDecl
+			var st = stmt
 			st.modulePath = modPath
 			var s = SymbolInfo(st.name, SymbolKind.Struct, st.range)
 			s.declNode = stmt
@@ -141,7 +141,7 @@ class PassResolve {
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is UnionDecl {
-			var un = stmt as UnionDecl
+			var un = stmt
 			un.modulePath = modPath
 			var s = SymbolInfo(un.name, SymbolKind.Union, un.range)
 			s.declNode = stmt
@@ -154,7 +154,7 @@ class PassResolve {
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is EnumDecl {
-			var en = stmt as EnumDecl
+			var en = stmt
 			var s = SymbolInfo(en.name, SymbolKind.Enum, en.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
@@ -166,7 +166,7 @@ class PassResolve {
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is TypeAliasDecl {
-			var ta = stmt as TypeAliasDecl
+			var ta = stmt
 			var s = SymbolInfo(ta.name, SymbolKind.TypeAlias, ta.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
@@ -177,7 +177,7 @@ class PassResolve {
 			}
 			sym = s
 		} else if stmt is Decl {
-			var dl = stmt as Decl
+			var dl = stmt
 			var s = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
@@ -202,7 +202,7 @@ class PassResolve {
 
 	func prepopulateTypeFromStmt(scope Scope, stmt Node) {
 		if stmt is ForeignDecl {
-			var fg = stmt as ForeignDecl
+			var fg = stmt
 			var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
 			for item in fg.body {
 				prepopulateTypeFromStmt(fScope, item)
@@ -210,10 +210,10 @@ class PassResolve {
 			return
 		}
 		var name = ""
-		if stmt is ClassDecl { name = (stmt as ClassDecl).name }
-		else if stmt is StructDecl { name = (stmt as StructDecl).name }
-		else if stmt is UnionDecl { name = (stmt as UnionDecl).name }
-		else if stmt is EnumDecl { name = (stmt as EnumDecl).name }
+		if stmt is ClassDecl { name = stmt.name }
+		else if stmt is StructDecl { name = stmt.name }
+		else if stmt is UnionDecl { name = stmt.name }
+		else if stmt is EnumDecl { name = stmt.name }
 		else { return }
 
 		var sym = scope.lookupLocal(name)
@@ -226,7 +226,7 @@ class PassResolve {
 		if ownerSym.memberScope == null { return }
 		var mScope = ownerSym.memberScope
 		if stmt is EnumDecl {
-			var en = stmt as EnumDecl
+			var en = stmt
 			for mem in en.members {
 				var ms = SymbolInfo(mem.name, SymbolKind.EnumMember, mem.range)
 				ms.type = ownerSym.type
@@ -241,15 +241,15 @@ class PassResolve {
 		}
 
 		var members [Node] = []
-		if stmt is ClassDecl { members = (stmt as ClassDecl).members }
-		else if stmt is StructDecl { members = (stmt as StructDecl).members }
-		else if stmt is UnionDecl { members = (stmt as UnionDecl).members }
+		if stmt is ClassDecl { members = stmt.members }
+		else if stmt is StructDecl { members = stmt.members }
+		else if stmt is UnionDecl { members = stmt.members }
 		else { return }
 
 		for m in members {
 			var ms SymbolInfo? = null
 			if m is Decl {
-				var dl = m as Decl
+				var dl = m
 				var s = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
 				s.declNode = m
 				s.setDeclScope(mScope)
@@ -258,7 +258,7 @@ class PassResolve {
 				if dl.typeLiteral != null { s.type = dl.typeLiteral.type }
 				ms = s
 			} else if m is PropertyDecl {
-				var prop = m as PropertyDecl
+				var prop = m
 				var s = SymbolInfo(prop.symbol, SymbolKind.Property, prop.range)
 				s.declNode = m
 				s.setDeclScope(mScope)
@@ -267,7 +267,7 @@ class PassResolve {
 				if prop.typeLiteral != null { s.type = prop.typeLiteral.type }
 				ms = s
 			} else if m is FuncDecl {
-				var fn = m as FuncDecl
+				var fn = m
 				var s = SymbolInfo(fn.name, SymbolKind.Func, fn.range)
 				s.declNode = m
 				s.setDeclScope(mScope)
@@ -286,146 +286,126 @@ class PassResolve {
 	}
 
 	func visitStmt(scope Scope, stmt Node) Node {
-		switch stmt.kind {
-			case .Import { return stmt }
-			case .Block { return visitBlock(scope, stmt, ScopeKind.Block) }
-			case .Decl {
-				var dl = stmt as Decl
-				if dl.typeLiteral != null {
-					validateTypeLiteral(scope, dl.typeLiteral)
-				}
-				if scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module {
-					var existing = scope.lookupLocal(dl.symbol)
-					var isSelf = existing != null && existing.declNode == stmt
-					if existing != null && isSelf { existing.isInitializing = true }
-					if dl.value != null {
-						dl.value = visitExpr(scope, dl.value)
-					}
-					if existing != null && isSelf {
-						existing.isInitializing = false
-						if dl.typeLiteral != null {
-							existing.type = dl.typeLiteral.type
-						}
-					}
-					return stmt
-				}
+		if stmt is Import { return stmt } else if stmt is Block { return visitBlock(scope, stmt, ScopeKind.Block) } else if stmt is Decl {
+			var dl = stmt
+			if dl.typeLiteral != null {
+				validateTypeLiteral(scope, dl.typeLiteral)
+			}
+			if scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module {
+				var existing = scope.lookupLocal(dl.symbol)
+				var isSelf = existing != null && existing.declNode == stmt
+				if existing != null && isSelf { existing.isInitializing = true }
 				if dl.value != null {
 					dl.value = visitExpr(scope, dl.value)
 				}
-				if scope.kind != ScopeKind.TypeBody {
-					var sym = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
-					sym.declNode = stmt
-					sym.setDeclScope(scope)
-					if dl.typeLiteral != null { sym.type = dl.typeLiteral.type }
-					if !scope.define(sym) {
-						ctx.reportError(dl.range, "duplicate declaration of '\{dl.symbol}'")
+				if existing != null && isSelf {
+					existing.isInitializing = false
+					if dl.typeLiteral != null {
+						existing.type = dl.typeLiteral.type
 					}
 				}
 				return stmt
 			}
-			case .Assign {
-				var asgn = stmt as Assign
-				asgn.target = visitExpr(scope, asgn.target)
-				asgn.value = visitExpr(scope, asgn.value)
-				return stmt
+			if dl.value != null {
+				dl.value = visitExpr(scope, dl.value)
 			}
-			case .AssignSelf {
-				var asgn = stmt as AssignSelf
-				asgn.target = visitExpr(scope, asgn.target)
-				asgn.value = visitExpr(scope, asgn.value)
-				var lhsRead = cloneExpr(asgn.target)
-				var bin = BinOp(asgn.range, asgn.op, lhsRead, asgn.value)
-				return Assign(asgn.range, asgn.target, bin)
-			}
-			case .Return {
-				var ret = stmt as Return
-				if ret.value != null {
-					ret.value = visitExpr(scope, ret.value)
+			if scope.kind != ScopeKind.TypeBody {
+				var sym = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
+				sym.declNode = stmt
+				sym.setDeclScope(scope)
+				if dl.typeLiteral != null { sym.type = dl.typeLiteral.type }
+				if !scope.define(sym) {
+					ctx.reportError(dl.range, "duplicate declaration of '\{dl.symbol}'")
 				}
-				return stmt
 			}
-			case .Break {
-				var brk = stmt as Break
-				if loopDepth == 0 {
-					ctx.reportError(brk.range, "'break' used outside of loop")
-				} else if brk.depth != null && brk.depth is IntLiteral {
-					var d = (brk.depth as IntLiteral).value
-					if d <= 0 || d > loopDepth {
-						ctx.reportError(brk.range, "'break' depth exceeds enclosing loop nesting")
-					}
+			return stmt
+		} else if stmt is Assign {
+			var asgn = stmt
+			asgn.target = visitExpr(scope, asgn.target)
+			asgn.value = visitExpr(scope, asgn.value)
+			return stmt
+		} else if stmt is AssignSelf {
+			var asgn = stmt
+			asgn.target = visitExpr(scope, asgn.target)
+			asgn.value = visitExpr(scope, asgn.value)
+			var lhsRead = cloneExpr(asgn.target)
+			var bin = BinOp(asgn.range, asgn.op, lhsRead, asgn.value)
+			return Assign(asgn.range, asgn.target, bin)
+		} else if stmt is Return {
+			var ret = stmt
+			if ret.value != null {
+				ret.value = visitExpr(scope, ret.value)
+			}
+			return stmt
+		} else if stmt is Break {
+			var brk = stmt
+			if loopDepth == 0 {
+				ctx.reportError(brk.range, "'break' used outside of loop")
+			} else if brk.depth != null && brk.depth is IntLiteral {
+				var d = (brk.depth as IntLiteral).value
+				if d <= 0 || d > loopDepth {
+					ctx.reportError(brk.range, "'break' depth exceeds enclosing loop nesting")
 				}
-				return stmt
 			}
-			case .Continue {
-				var cont = stmt as Continue
-				if loopDepth == 0 {
-					ctx.reportError(cont.range, "'continue' used outside of loop")
-				} else if cont.depth != null && cont.depth is IntLiteral {
-					var d = (cont.depth as IntLiteral).value
-					if d <= 0 || d > loopDepth {
-						ctx.reportError(cont.range, "'continue' depth exceeds enclosing loop nesting")
-					}
+			return stmt
+		} else if stmt is Continue {
+			var cont = stmt
+			if loopDepth == 0 {
+				ctx.reportError(cont.range, "'continue' used outside of loop")
+			} else if cont.depth != null && cont.depth is IntLiteral {
+				var d = (cont.depth as IntLiteral).value
+				if d <= 0 || d > loopDepth {
+					ctx.reportError(cont.range, "'continue' depth exceeds enclosing loop nesting")
 				}
-				return stmt
 			}
-			case .While {
-				var wh = stmt as While
-				wh.condition = visitExpr(scope, wh.condition)
-				loopDepth += 1
-				wh.body = visitBlock(scope, wh.body, ScopeKind.Loop)
-				loopDepth -= 1
-				return stmt
+			return stmt
+		} else if stmt is While {
+			var wh = stmt
+			wh.condition = visitExpr(scope, wh.condition)
+			loopDepth += 1
+			wh.body = visitBlock(scope, wh.body, ScopeKind.Loop)
+			loopDepth -= 1
+			return stmt
+		} else if stmt is For {
+			var fr = stmt
+			fr.iterable = visitExpr(scope, fr.iterable)
+			var loopScope = Scope(ScopeKind.Loop, scope)
+			var loopVar = SymbolInfo(fr.varName, SymbolKind.Var, fr.range)
+			loopScope.define(loopVar)
+			loopDepth += 1
+			fr.body = visitBlockBodyWithExistingScope(loopScope, fr.body)
+			loopDepth -= 1
+			return stmt
+		} else if stmt is FuncDecl { return visitFuncDecl(scope, stmt) } else if stmt is CreateDecl { return visitCreateDecl(scope, stmt) } else if stmt is DestroyDecl { return visitDestroyDecl(scope, stmt) } else if stmt is PropertyDecl { return visitPropertyDecl(scope, stmt) } else if stmt is ClassDecl { return visitClassDecl(scope, stmt) } else if stmt is StructDecl { return visitStructDecl(scope, stmt) } else if stmt is UnionDecl { return visitUnionDecl(scope, stmt) } else if stmt is EnumDecl { return visitEnumDecl(scope, stmt) } else if stmt is TypeAliasDecl {
+			var ta = stmt
+			var aliasScope = Scope(ScopeKind.Block, scope)
+			for tp in ta.typeParams {
+				aliasScope.define(SymbolInfo(tp, SymbolKind.GenericParam, ta.range))
 			}
-			case .For {
-				var fr = stmt as For
-				fr.iterable = visitExpr(scope, fr.iterable)
-				var loopScope = Scope(ScopeKind.Loop, scope)
-				var loopVar = SymbolInfo(fr.varName, SymbolKind.Var, fr.range)
-				loopScope.define(loopVar)
-				loopDepth += 1
-				fr.body = visitBlockBodyWithExistingScope(loopScope, fr.body)
-				loopDepth -= 1
-				return stmt
+			validateTypeLiteral(aliasScope, ta.typeLiteral)
+			var sym = scope.lookupLocal(ta.name)
+			if sym != null {
+				sym.type = ta.typeLiteral.type
 			}
-			case .FuncDecl { return visitFuncDecl(scope, stmt) }
-			case .CreateDecl { return visitCreateDecl(scope, stmt) }
-			case .DestroyDecl { return visitDestroyDecl(scope, stmt) }
-			case .PropertyDecl { return visitPropertyDecl(scope, stmt) }
-			case .ClassDecl { return visitClassDecl(scope, stmt) }
-			case .StructDecl { return visitStructDecl(scope, stmt) }
-			case .UnionDecl { return visitUnionDecl(scope, stmt) }
-			case .EnumDecl { return visitEnumDecl(scope, stmt) }
-			case .TypeAliasDecl {
-				var ta = stmt as TypeAliasDecl
-				var aliasScope = Scope(ScopeKind.Block, scope)
-				for tp in ta.typeParams {
-					aliasScope.define(SymbolInfo(tp, SymbolKind.GenericParam, ta.range))
+			return stmt
+		} else if stmt is ForeignDecl {
+			var fg = stmt
+			var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
+			var i = 0
+			while i < fg.body.count {
+				var item = fg.body[i]
+				if item is Decl {
+					var dl = item
+					if dl.typeLiteral != null { validateTypeLiteral(fScope, dl.typeLiteral) }
+					if dl.value != null { dl.value = visitExpr(fScope, dl.value) }
+				} else {
+					fg.body[i] = visitStmt(fScope, item)
 				}
-				validateTypeLiteral(aliasScope, ta.typeLiteral)
-				var sym = scope.lookupLocal(ta.name)
-				if sym != null {
-					sym.type = ta.typeLiteral.type
-				}
-				return stmt
+				i += 1
 			}
-			case .ForeignDecl {
-				var fg = stmt as ForeignDecl
-				var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
-				var i = 0
-				while i < fg.body.count {
-					var item = fg.body[i]
-					if item is Decl {
-						var dl = item as Decl
-						if dl.typeLiteral != null { validateTypeLiteral(fScope, dl.typeLiteral) }
-						if dl.value != null { dl.value = visitExpr(fScope, dl.value) }
-					} else {
-						fg.body[i] = visitStmt(fScope, item)
-					}
-					i += 1
-				}
-				return stmt
-			}
-			case { return visitExpr(scope, stmt) }
+			return stmt
+		} else {
+ return visitExpr(scope, stmt) 
 		}
 	}
 
@@ -630,173 +610,147 @@ class PassResolve {
 	}
 
 	func visitExpr(scope Scope, expr Node) Node {
-		switch expr.kind {
-			case .NullLiteral, .BoolLiteral, .ByteLiteral, .IntLiteral,
-				.FloatLiteral, .StringLiteral, .ImplicitMember {
-				return expr
+		if expr is NullLiteral || expr is BoolLiteral || expr is ByteLiteral || expr is IntLiteral || expr is FloatLiteral || expr is StringLiteral || expr is ImplicitMember { return expr } else if expr is TypeLiteral {
+			validateTypeLiteral(scope, expr as TypeLiteral)
+			return expr
+		} else if expr is ID { return resolveAndDesugarID(scope, expr as ID, expr) } else if expr is StringInterp {
+			var interp = expr
+			var i = 0
+			while i < interp.parts.count {
+				interp.parts[i] = visitExpr(scope, interp.parts[i])
+				i += 1
 			}
-			case .TypeLiteral {
-				validateTypeLiteral(scope, expr as TypeLiteral)
-				return expr
+			return expr
+		} else if expr is ListLiteral {
+			var list = expr
+			var i = 0
+			while i < list.items.count {
+				list.items[i] = visitExpr(scope, list.items[i])
+				i += 1
 			}
-			case .ID {
-				return resolveAndDesugarID(scope, expr as ID, expr)
+			return expr
+		} else if expr is HashTableLiteral {
+			var ht = expr
+			for entry in ht.entries {
+				entry.key = visitExpr(scope, entry.key)
+				entry.value = visitExpr(scope, entry.value)
 			}
-			case .StringInterp {
-				var interp = expr as StringInterp
-				var i = 0
-				while i < interp.parts.count {
-					interp.parts[i] = visitExpr(scope, interp.parts[i])
-					i += 1
+			return expr
+		} else if expr is TupleLiteral {
+			var tp = expr
+			for entry in tp.entries {
+				entry.value = visitExpr(scope, entry.value)
+			}
+			return expr
+		} else if expr is ParenExpr {
+			var pr = expr as ParenExpr
+			pr.expr = visitExpr(scope, pr.expr)
+			return expr
+		} else if expr is ClosureLiteral {
+			var cl = expr
+			var clScope = Scope(ScopeKind.Function, scope)
+			for p in cl.params {
+				if p.typeLiteral != null {
+					validateTypeLiteral(clScope, p.typeLiteral)
 				}
-				return expr
-			}
-			case .ListLiteral {
-				var list = expr as ListLiteral
-				var i = 0
-				while i < list.items.count {
-					list.items[i] = visitExpr(scope, list.items[i])
-					i += 1
+				var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+				if p.typeLiteral != null { ps.type = p.typeLiteral.type }
+				if !clScope.define(ps) {
+					ctx.reportError(p.range, "duplicate closure parameter '\{p.name}'")
 				}
-				return expr
 			}
-			case .HashTableLiteral {
-				var ht = expr as HashTableLiteral
-				for entry in ht.entries {
-					entry.key = visitExpr(scope, entry.key)
-					entry.value = visitExpr(scope, entry.value)
+			if cl.returnType != null {
+				validateTypeLiteral(clScope, cl.returnType)
+			}
+			var savedLoop = loopDepth
+			loopDepth = 0
+			var bodyNode = cl.body
+			if bodyNode is Block {
+				cl.body = visitBlockBodyWithExistingScope(clScope, bodyNode)
+			} else {
+				cl.body = visitExpr(clScope, bodyNode)
+			}
+			loopDepth = savedLoop
+			return expr
+		} else if expr is BinOp {
+			var bo = expr
+			bo.left = visitExpr(scope, bo.left)
+			bo.right = visitExpr(scope, bo.right)
+			return expr
+		} else if expr is UnOp {
+			var uo = expr as UnOp
+			uo.expr = visitExpr(scope, uo.expr)
+			return expr
+		} else if expr is TypeCheck {
+			var tc = expr as TypeCheck
+			tc.expr = visitExpr(scope, tc.expr)
+			validateTypeLiteral(scope, tc.typeLiteral)
+			return expr
+		} else if expr is TypeCast {
+			var tc = expr as TypeCast
+			tc.expr = visitExpr(scope, tc.expr)
+			validateTypeLiteral(scope, tc.typeLiteral)
+			return expr
+		} else if expr is MemberAccess {
+			var ma = expr
+			ma.target = visitExpr(scope, ma.target)
+			return expr
+		} else if expr is GenericArgs {
+			var ga = expr
+			ga.target = visitExpr(scope, ga.target)
+			for a in ga.args {
+				validateTypeLiteral(scope, a)
+			}
+			return expr
+		} else if expr is Call {
+			var call = expr
+			call.callee = visitExpr(scope, call.callee)
+			var i = 0
+			while i < call.args.count {
+				call.args[i] = visitExpr(scope, call.args[i])
+				i += 1
+			}
+			return expr
+		} else if expr is Subscript {
+			var sub = expr
+			sub.target = visitExpr(scope, sub.target)
+			sub.index = visitExpr(scope, sub.index)
+			return expr
+		} else if expr is ErrorPropagate {
+			var ep = expr as ErrorPropagate
+			ep.expr = visitExpr(scope, ep.expr)
+			return expr
+		} else if expr is ErrorOr {
+			var eo = expr as ErrorOr
+			eo.expr = visitExpr(scope, eo.expr)
+			var handlerScope = Scope(ScopeKind.Block, scope)
+			var errVar = SymbolInfo("error", SymbolKind.Var, eo.range)
+			errVar.type = ctx.typeError
+			handlerScope.define(errVar)
+			eo.handler = visitBlockBodyWithExistingScope(handlerScope, eo.handler)
+			return expr
+		} else if expr is If {
+			var ifn = expr
+			ifn.condition = visitExpr(scope, ifn.condition)
+			ifn.thenBranch = visitBranch(scope, ifn.thenBranch)
+			if ifn.elseBranch != null {
+				ifn.elseBranch = visitBranch(scope, ifn.elseBranch)
+			}
+			return expr
+		} else if expr is Switch {
+			var sw = expr
+			sw.target = visitExpr(scope, sw.target)
+			for cs in sw.cases {
+				var j = 0
+				while j < cs.patterns.count {
+					cs.patterns[j] = visitExpr(scope, cs.patterns[j])
+					j += 1
 				}
-				return expr
+				cs.body = visitBranch(scope, cs.body)
 			}
-			case .TupleLiteral {
-				var tp = expr as TupleLiteral
-				for entry in tp.entries {
-					entry.value = visitExpr(scope, entry.value)
-				}
-				return expr
-			}
-			case .ParenExpr {
-				var pr = expr as ParenExpr
-				pr.expr = visitExpr(scope, pr.expr)
-				return expr
-			}
-			case .ClosureLiteral {
-				var cl = expr as ClosureLiteral
-				var clScope = Scope(ScopeKind.Function, scope)
-				for p in cl.params {
-					if p.typeLiteral != null {
-						validateTypeLiteral(clScope, p.typeLiteral)
-					}
-					var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
-					if p.typeLiteral != null { ps.type = p.typeLiteral.type }
-					if !clScope.define(ps) {
-						ctx.reportError(p.range, "duplicate closure parameter '\{p.name}'")
-					}
-				}
-				if cl.returnType != null {
-					validateTypeLiteral(clScope, cl.returnType)
-				}
-				var savedLoop = loopDepth
-				loopDepth = 0
-				var bodyNode = cl.body
-				if bodyNode is Block {
-					cl.body = visitBlockBodyWithExistingScope(clScope, bodyNode)
-				} else {
-					cl.body = visitExpr(clScope, bodyNode)
-				}
-				loopDepth = savedLoop
-				return expr
-			}
-			case .BinOp {
-				var bo = expr as BinOp
-				bo.left = visitExpr(scope, bo.left)
-				bo.right = visitExpr(scope, bo.right)
-				return expr
-			}
-			case .UnOp {
-				var uo = expr as UnOp
-				uo.expr = visitExpr(scope, uo.expr)
-				return expr
-			}
-			case .TypeCheck {
-				var tc = expr as TypeCheck
-				tc.expr = visitExpr(scope, tc.expr)
-				validateTypeLiteral(scope, tc.typeLiteral)
-				return expr
-			}
-			case .TypeCast {
-				var tc = expr as TypeCast
-				tc.expr = visitExpr(scope, tc.expr)
-				validateTypeLiteral(scope, tc.typeLiteral)
-				return expr
-			}
-			case .MemberAccess {
-				var ma = expr as MemberAccess
-				ma.target = visitExpr(scope, ma.target)
-				return expr
-			}
-			case .GenericArgs {
-				var ga = expr as GenericArgs
-				ga.target = visitExpr(scope, ga.target)
-				for a in ga.args {
-					validateTypeLiteral(scope, a)
-				}
-				return expr
-			}
-			case .Call {
-				var call = expr as Call
-				call.callee = visitExpr(scope, call.callee)
-				var i = 0
-				while i < call.args.count {
-					call.args[i] = visitExpr(scope, call.args[i])
-					i += 1
-				}
-				return expr
-			}
-			case .Subscript {
-				var sub = expr as Subscript
-				sub.target = visitExpr(scope, sub.target)
-				sub.index = visitExpr(scope, sub.index)
-				return expr
-			}
-			case .ErrorPropagate {
-				var ep = expr as ErrorPropagate
-				ep.expr = visitExpr(scope, ep.expr)
-				return expr
-			}
-			case .ErrorOr {
-				var eo = expr as ErrorOr
-				eo.expr = visitExpr(scope, eo.expr)
-				var handlerScope = Scope(ScopeKind.Block, scope)
-				var errVar = SymbolInfo("error", SymbolKind.Var, eo.range)
-				errVar.type = ctx.typeError
-				handlerScope.define(errVar)
-				eo.handler = visitBlockBodyWithExistingScope(handlerScope, eo.handler)
-				return expr
-			}
-			case .If {
-				var ifn = expr as If
-				ifn.condition = visitExpr(scope, ifn.condition)
-				ifn.thenBranch = visitBranch(scope, ifn.thenBranch)
-				if ifn.elseBranch != null {
-					ifn.elseBranch = visitBranch(scope, ifn.elseBranch)
-				}
-				return expr
-			}
-			case .Switch {
-				var sw = expr as Switch
-				sw.target = visitExpr(scope, sw.target)
-				for cs in sw.cases {
-					var j = 0
-					while j < cs.patterns.count {
-						cs.patterns[j] = visitExpr(scope, cs.patterns[j])
-						j += 1
-					}
-					cs.body = visitBranch(scope, cs.body)
-				}
-				return expr
-			}
-			case { return expr }
+			return expr
+		} else {
+ return expr 
 		}
 	}
 
@@ -899,7 +853,7 @@ class PassResolve {
 	func validateType(scope Scope, t Type?, range Range) Type? {
 		if t == null { return null }
 		if t is UnitType {
-			var name = (t as UnitType).symbol
+			var name = t.symbol
 			if ctx.lookupTypeSymbol(scope, name) != null {
 				return t
 			}
@@ -922,7 +876,7 @@ class PassResolve {
 			return t
 		}
 		if t is MemberType {
-			var mt = t as MemberType
+			var mt = t
 			var baseT = validateType(scope, mt.baseType, range)
 			var nb = if baseT != null: baseT else: mt.baseType
 			var updated = MemberType(nb, mt.member)
@@ -933,7 +887,7 @@ class PassResolve {
 			return updated
 		}
 		if t is GenericType {
-			var gt = t as GenericType
+			var gt = t
 			var baseT = validateType(scope, gt.baseType, range)
 			var args [Type] = []
 			for a in gt.args {
@@ -943,33 +897,33 @@ class PassResolve {
 			return GenericType(if baseT != null: baseT else: gt.baseType, args)
 		}
 		if t is OptionalType {
-			var ot = t as OptionalType
+			var ot = t
 			var ni = validateType(scope, ot.inner, range)
 			return OptionalType(if ni != null: ni else: ot.inner)
 		}
 		if t is ErrorType {
-			var et = t as ErrorType
+			var et = t
 			var ni Type? = if et.inner != null: validateType(scope, et.inner, range) else: null
 			return ErrorType(ni)
 		}
 		if t is ArrayType {
-			var at = t as ArrayType
+			var at = t
 			var ne = validateType(scope, at.element, range)
 			return ArrayType(if ne != null: ne else: at.element)
 		}
 		if t is HashTableType {
-			var ht = t as HashTableType
+			var ht = t
 			var nk = validateType(scope, ht.key, range)
 			var nv = validateType(scope, ht.value, range)
 			return HashTableType(if nk != null: nk else: ht.key, if nv != null: nv else: ht.value)
 		}
 		if t is ParenType {
-			var pt = t as ParenType
+			var pt = t
 			var ni = validateType(scope, pt.inner, range)
 			return ParenType(if ni != null: ni else: pt.inner)
 		}
 		if t is TupleType {
-			var tp = t as TupleType
+			var tp = t
 			var els [TupleTypeElement] = []
 			for el in tp.elements {
 				var nt = validateType(scope, el.elemType, range)
@@ -980,7 +934,7 @@ class PassResolve {
 			return TupleType(els)
 		}
 		if t is ClosureType {
-			var cl = t as ClosureType
+			var cl = t
 			var ps [Type] = []
 			for p in cl.params {
 				var vp = validateType(scope, p, range)
@@ -994,22 +948,22 @@ class PassResolve {
 
 	func cloneExpr(node Node) Node {
 		if node is ID {
-			return ID(node.range, (node as ID).symbol)
+			return ID(node.range, node.symbol)
 		}
 		if node is MemberAccess {
-			var ma = node as MemberAccess
+			var ma = node
 			return MemberAccess(ma.range, cloneExpr(ma.target), ma.member)
 		}
 		if node is Subscript {
-			var sub = node as Subscript
+			var sub = node
 			return Subscript(sub.range, cloneExpr(sub.target), cloneExpr(sub.index))
 		}
 		if node is ParenExpr {
-			var pr = node as ParenExpr
+			var pr = node
 			return ParenExpr(pr.range, cloneExpr(pr.expr))
 		}
 		if node is IntLiteral {
-			return IntLiteral(node.range, (node as IntLiteral).value)
+			return IntLiteral(node.range, node.value)
 		}
 		return node
 	}

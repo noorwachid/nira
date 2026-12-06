@@ -108,7 +108,7 @@ class LowerClosureImpl {
 		var src = root as Source
 		for s in src.body {
 			if s is ClassDecl {
-				var cl = s as ClassDecl
+				var cl = s
 				if cl.name == "Box" && cl.typeParams.count == 0 && cl.materializedTypeArgs.count == 1 {
 					emittedBoxTypes[ctx.typeToKey(cl.materializedTypeArgs[0])] = true
 				}
@@ -118,7 +118,7 @@ class LowerClosureImpl {
 
 	func ensureBoxClassEmitted(r Range, innerType Type?) {
 		var canon = ctx.canonicalizeType(innerType)
-		if canon == null || canon.kind == TypeKind.Unknown { return }
+		if canon == null || canon is UnknownType { return }
 		var key = ctx.typeToKey(canon)
 		if emittedBoxTypes.has(key) { return }
 		emittedBoxTypes[key] = true
@@ -162,7 +162,7 @@ class LowerClosureImpl {
 		closureDepth Int
 	) VarBinding {
 		var b = VarBinding(name, type, isParamOrForVar, isSelf, declNode, closureDepth)
-		b.isValueType = type != null && type.kind != TypeKind.Unknown && !ctx.isReferenceType(type)
+		b.isValueType = type != null && !(type is UnknownType) && !ctx.isReferenceType(type)
 		if isParamOrForVar {
 			b.boxVarName = "__box_\{name}"
 		} else {
@@ -203,7 +203,7 @@ class LowerClosureImpl {
 		if ctx.isIntegerType(c) { return IntLiteral(r, 0) }
 		if ctx.isFloatType(c) { return FloatLiteral(r, 0.0) }
 		if c is UnitType {
-			var sym = (c as UnitType).symbol
+			var sym = c.symbol
 			if sym == "Bool" { return BoolLiteral(r, false) }
 			if sym == "Null" { return NullLiteral(r) }
 			if sym == "String" {
@@ -255,38 +255,18 @@ class LowerClosureImpl {
 
 	func predeclareTopLevel(scope LexScope, stmt Node?) {
 		if stmt == null { return }
-		switch stmt.kind {
-			case .FuncDecl {
-				scope.nonCaptureSyms[(stmt as FuncDecl).name] = true
+		if stmt is FuncDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is ClassDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is StructDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is UnionDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is EnumDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is TypeAliasDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is Decl {
+			var dl = stmt
+			var b = newBinding(dl.symbol, dl.type, false, false, stmt, 0)
+			scope.vars[dl.symbol] = b
+			declToBinding[ptrKey(stmt)] = b
+		} else if stmt is ForeignDecl {
+			var fg = stmt
+			for item in fg.body {
+				predeclareTopLevel(scope, item)
 			}
-			case .ClassDecl {
-				scope.nonCaptureSyms[(stmt as ClassDecl).name] = true
-			}
-			case .StructDecl {
-				scope.nonCaptureSyms[(stmt as StructDecl).name] = true
-			}
-			case .UnionDecl {
-				scope.nonCaptureSyms[(stmt as UnionDecl).name] = true
-			}
-			case .EnumDecl {
-				scope.nonCaptureSyms[(stmt as EnumDecl).name] = true
-			}
-			case .TypeAliasDecl {
-				scope.nonCaptureSyms[(stmt as TypeAliasDecl).name] = true
-			}
-			case .Decl {
-				var dl = stmt as Decl
-				var b = newBinding(dl.symbol, dl.type, false, false, stmt, 0)
-				scope.vars[dl.symbol] = b
-				declToBinding[ptrKey(stmt)] = b
-			}
-			case .ForeignDecl {
-				var fg = stmt as ForeignDecl
-				for item in fg.body {
-					predeclareTopLevel(scope, item)
-				}
-			}
-			case {}
+		} else {
+
 		}
 	}
 
@@ -294,167 +274,148 @@ class LowerClosureImpl {
 		if stmt == null { return }
 		var depth = if curClosure != null: curClosure.depth else: 0
 
-		switch stmt.kind {
-			case .Block {
-				var blk = stmt as Block
-				var bScope = newScope(scope, curClosure)
-				for s in blk.body {
-					if s is FuncDecl {
-						bScope.nonCaptureSyms[(s as FuncDecl).name] = true
-					}
-				}
-				for s in blk.body {
-					analyzeStmt(bScope, curClosure, s)
+		if stmt is Block {
+			var blk = stmt
+			var bScope = newScope(scope, curClosure)
+			for s in blk.body {
+				if s is FuncDecl {
+					bScope.nonCaptureSyms[s.name] = true
 				}
 			}
-			case .Decl {
-				var dl = stmt as Decl
-				analyzeExpr(scope, curClosure, dl.value)
-				if scope.parent != null {
-					var b = newBinding(dl.symbol, dl.type, false, false, stmt, depth)
-					scope.vars[dl.symbol] = b
-					declToBinding[ptrKey(stmt)] = b
-				}
+			for s in blk.body {
+				analyzeStmt(bScope, curClosure, s)
 			}
-			case .Assign {
-				var asgn = stmt as Assign
-				analyzeExpr(scope, curClosure, asgn.target)
-				analyzeExpr(scope, curClosure, asgn.value)
+		} else if stmt is Decl {
+			var dl = stmt
+			analyzeExpr(scope, curClosure, dl.value)
+			if scope.parent != null {
+				var b = newBinding(dl.symbol, dl.type, false, false, stmt, depth)
+				scope.vars[dl.symbol] = b
+				declToBinding[ptrKey(stmt)] = b
 			}
-			case .Return {
-				analyzeExpr(scope, curClosure, (stmt as Return).value)
-			}
-			case .While {
-				var wh = stmt as While
-				analyzeExpr(scope, curClosure, wh.condition)
-				analyzeStmt(scope, curClosure, wh.body)
-			}
-			case .For {
-				var fr = stmt as For
-				analyzeExpr(scope, curClosure, fr.iterable)
-				var fScope = newScope(scope, curClosure)
-				var elemType Type = ctx.typeInt
-				if fr.iterable.type != null {
-					var it = ctx.canonicalizeType(fr.iterable.type)
-					if it != null {
-						if ctx.isArrayType(it) {
-							var ae = ctx.getArrayElement(it)
-							if ae != null { elemType = ae }
-						} else if ctx.isHashTableType(it) {
-							var hk = ctx.getHashTableKey(it)
-							var hv = ctx.getHashTableValue(it)
-							if hk != null && hv != null {
-								elemType = TupleType([
-									TupleTypeElement("key", hk, null),
-									TupleTypeElement("value", hv, null)
-								])
-							}
-						} else if it is GenericType {
-							var gt = it as GenericType
-							if gt.args.count > 0 { elemType = gt.args[0] }
+		} else if stmt is Assign {
+			var asgn = stmt
+			analyzeExpr(scope, curClosure, asgn.target)
+			analyzeExpr(scope, curClosure, asgn.value)
+		} else if stmt is Return { analyzeExpr(scope, curClosure, stmt.value) } else if stmt is While {
+			var wh = stmt
+			analyzeExpr(scope, curClosure, wh.condition)
+			analyzeStmt(scope, curClosure, wh.body)
+		} else if stmt is For {
+			var fr = stmt
+			analyzeExpr(scope, curClosure, fr.iterable)
+			var fScope = newScope(scope, curClosure)
+			var elemType Type = ctx.typeInt
+			if fr.iterable.type != null {
+				var it = ctx.canonicalizeType(fr.iterable.type)
+				if it != null {
+					if ctx.isArrayType(it) {
+						var ae = ctx.getArrayElement(it)
+						if ae != null { elemType = ae }
+					} else if ctx.isHashTableType(it) {
+						var hk = ctx.getHashTableKey(it)
+						var hv = ctx.getHashTableValue(it)
+						if hk != null && hv != null {
+							elemType = TupleType([
+								TupleTypeElement("key", hk, null),
+								TupleTypeElement("value", hv, null)
+							])
 						}
+					} else if it is GenericType {
+						var gt = it
+						if gt.args.count > 0 { elemType = gt.args[0] }
 					}
 				}
-				var b = newBinding(fr.varName, elemType, true, false, stmt, depth)
-				fScope.vars[fr.varName] = b
-				forToBinding[ptrKey(stmt)] = b
-				var fbody = fr.body
-				if fbody is Block {
-					var blk = fbody as Block
+			}
+			var b = newBinding(fr.varName, elemType, true, false, stmt, depth)
+			fScope.vars[fr.varName] = b
+			forToBinding[ptrKey(stmt)] = b
+			var fbody = fr.body
+			if fbody is Block {
+				var blk = fbody
+				for s in blk.body {
+					analyzeStmt(fScope, curClosure, s)
+				}
+			} else {
+				analyzeStmt(fScope, curClosure, fbody)
+			}
+		} else if stmt is FuncDecl {
+			var fn = stmt
+			if fn.typeParams.count > 0 { return }
+			var fnScope = newScope(scope, curClosure)
+			var i = 0
+			while i < fn.params.count {
+				var pt Type = ctx.typeUnknown
+				var tl = fn.params[i].typeLiteral
+				if tl != null && tl.type != null { pt = tl.type }
+				var b = newBinding(fn.params[i].name, pt, true, false, stmt, depth)
+				fnScope.vars[fn.params[i].name] = b
+				funcParamToBinding[ptrIdxKey(stmt, i)] = b
+				i += 1
+			}
+			var fbody = fn.body
+			if fbody is Block {
+				var blk = fbody
+				for s in blk.body {
+					analyzeStmt(fnScope, curClosure, s)
+				}
+			} else {
+				analyzeStmt(fnScope, curClosure, fbody)
+			}
+		} else if stmt is CreateDecl {
+			var cr = stmt
+			var crScope = newScope(scope, curClosure)
+			var i = 0
+			while i < cr.params.count {
+				var pt Type = ctx.typeUnknown
+				var tl = cr.params[i].typeLiteral
+				if tl != null && tl.type != null { pt = tl.type }
+				var b = newBinding(cr.params[i].name, pt, true, false, stmt, depth)
+				crScope.vars[cr.params[i].name] = b
+				funcParamToBinding[ptrIdxKey(stmt, i)] = b
+				i += 1
+			}
+			var cbody = cr.body
+			if cbody is Block {
+				var blk = cbody
+				for s in blk.body {
+					analyzeStmt(crScope, curClosure, s)
+				}
+			}
+		} else if stmt is DestroyDecl { analyzeStmt(scope, curClosure, stmt.body) } else if stmt is PropertyDecl {
+			var prop = stmt
+			if prop.hasGetter && prop.getterBody != null {
+				analyzeStmt(scope, curClosure, prop.getterBody)
+			}
+			if prop.hasSetter && prop.setterBody != null {
+				var sScope = newScope(scope, curClosure)
+				var pt Type = if prop.type != null: prop.type else: (if prop.typeLiteral != null && prop.typeLiteral.type != null: prop.typeLiteral.type else: ctx.typeUnknown)
+				var b = newBinding("value", pt, true, false, stmt, depth)
+				sScope.vars["value"] = b
+				propSetterValToBinding[ptrKey(stmt)] = b
+				var sb = prop.setterBody
+				if sb is Block {
+					var blk = sb
 					for s in blk.body {
-						analyzeStmt(fScope, curClosure, s)
-					}
-				} else {
-					analyzeStmt(fScope, curClosure, fbody)
-				}
-			}
-			case .FuncDecl {
-				var fn = stmt as FuncDecl
-				if fn.typeParams.count > 0 { return }
-				var fnScope = newScope(scope, curClosure)
-				var i = 0
-				while i < fn.params.count {
-					var pt Type = ctx.typeUnknown
-					var tl = fn.params[i].typeLiteral
-					if tl != null && tl.type != null { pt = tl.type }
-					var b = newBinding(fn.params[i].name, pt, true, false, stmt, depth)
-					fnScope.vars[fn.params[i].name] = b
-					funcParamToBinding[ptrIdxKey(stmt, i)] = b
-					i += 1
-				}
-				var fbody = fn.body
-				if fbody is Block {
-					var blk = fbody as Block
-					for s in blk.body {
-						analyzeStmt(fnScope, curClosure, s)
-					}
-				} else {
-					analyzeStmt(fnScope, curClosure, fbody)
-				}
-			}
-			case .CreateDecl {
-				var cr = stmt as CreateDecl
-				var crScope = newScope(scope, curClosure)
-				var i = 0
-				while i < cr.params.count {
-					var pt Type = ctx.typeUnknown
-					var tl = cr.params[i].typeLiteral
-					if tl != null && tl.type != null { pt = tl.type }
-					var b = newBinding(cr.params[i].name, pt, true, false, stmt, depth)
-					crScope.vars[cr.params[i].name] = b
-					funcParamToBinding[ptrIdxKey(stmt, i)] = b
-					i += 1
-				}
-				var cbody = cr.body
-				if cbody is Block {
-					var blk = cbody as Block
-					for s in blk.body {
-						analyzeStmt(crScope, curClosure, s)
+						analyzeStmt(sScope, curClosure, s)
 					}
 				}
 			}
-			case .DestroyDecl {
-				analyzeStmt(scope, curClosure, (stmt as DestroyDecl).body)
-			}
-			case .PropertyDecl {
-				var prop = stmt as PropertyDecl
-				if prop.hasGetter && prop.getterBody != null {
-					analyzeStmt(scope, curClosure, prop.getterBody)
-				}
-				if prop.hasSetter && prop.setterBody != null {
-					var sScope = newScope(scope, curClosure)
-					var pt Type = if prop.type != null: prop.type else: (if prop.typeLiteral != null && prop.typeLiteral.type != null: prop.typeLiteral.type else: ctx.typeUnknown)
-					var b = newBinding("value", pt, true, false, stmt, depth)
-					sScope.vars["value"] = b
-					propSetterValToBinding[ptrKey(stmt)] = b
-					var sb = prop.setterBody
-					if sb is Block {
-						var blk = sb as Block
-						for s in blk.body {
-							analyzeStmt(sScope, curClosure, s)
-						}
-					}
-				}
-			}
-			case .ClassDecl {
-				var cl = stmt as ClassDecl
-				if cl.typeParams.count > 0 { return }
-				var ownerType Type = if cl.type != null: cl.type else: UnitType(cl.name)
-				analyzeTypeMembers(scope, cl.members, ownerType)
-			}
-			case .StructDecl {
-				var st = stmt as StructDecl
-				if st.typeParams.count > 0 { return }
-				var ownerType Type = if st.type != null: st.type else: UnitType(st.name)
-				analyzeTypeMembers(scope, st.members, ownerType)
-			}
-			case .UnionDecl {
-				var un = stmt as UnionDecl
-				analyzeTypeMembers(scope, un.members, UnitType(un.name))
-			}
-			case {
-				analyzeExpr(scope, curClosure, stmt)
-			}
+		} else if stmt is ClassDecl {
+			var cl = stmt
+			if cl.typeParams.count > 0 { return }
+			var ownerType Type = if cl.type != null: cl.type else: UnitType(cl.name)
+			analyzeTypeMembers(scope, cl.members, ownerType)
+		} else if stmt is StructDecl {
+			var st = stmt
+			if st.typeParams.count > 0 { return }
+			var ownerType Type = if st.type != null: st.type else: UnitType(st.name)
+			analyzeTypeMembers(scope, st.members, ownerType)
+		} else if stmt is UnionDecl {
+			var un = stmt
+			analyzeTypeMembers(scope, un.members, UnitType(un.name))
+		} else {
+			analyzeExpr(scope, curClosure, stmt)
 		}
 	}
 
@@ -465,7 +426,7 @@ class LowerClosureImpl {
 		tScope.vars["self"] = selfBinding
 		for m in members {
 			if m is FuncDecl {
-				tScope.nonCaptureSyms[(m as FuncDecl).name] = true
+				tScope.nonCaptureSyms[m.name] = true
 			}
 		}
 		for m in members {
@@ -478,180 +439,147 @@ class LowerClosureImpl {
 		if expr == null { return }
 		var depth = if curClosure != null: curClosure.depth else: 0
 
-		switch expr.kind {
-			case .ID {
-				var id = expr as ID
-				var b = lookupBinding(scope, id.symbol)
-				if b != null {
-					idToBinding[ptrKey(expr)] = b
-					if curClosure != null && b.closureDepth < curClosure.depth {
-						addCaptureToChain(curClosure, b)
-					}
+		if expr is ID {
+			var id = expr
+			var b = lookupBinding(scope, id.symbol)
+			if b != null {
+				idToBinding[ptrKey(expr)] = b
+				if curClosure != null && b.closureDepth < curClosure.depth {
+					addCaptureToChain(curClosure, b)
 				}
 			}
-			case .StringInterp {
-				var si = expr as StringInterp
-				for p in si.parts { analyzeExpr(scope, curClosure, p) }
+		} else if expr is StringInterp {
+			var si = expr
+			for p in si.parts { analyzeExpr(scope, curClosure, p) }
+		} else if expr is ListLiteral {
+			var ll = expr
+			for item in ll.items { analyzeExpr(scope, curClosure, item) }
+		} else if expr is HashTableLiteral {
+			var ht = expr
+			for ent in ht.entries {
+				analyzeExpr(scope, curClosure, ent.key)
+				analyzeExpr(scope, curClosure, ent.value)
 			}
-			case .ListLiteral {
-				var ll = expr as ListLiteral
-				for item in ll.items { analyzeExpr(scope, curClosure, item) }
-			}
-			case .HashTableLiteral {
-				var ht = expr as HashTableLiteral
-				for ent in ht.entries {
-					analyzeExpr(scope, curClosure, ent.key)
-					analyzeExpr(scope, curClosure, ent.value)
-				}
-			}
-			case .TupleLiteral {
-				var tp = expr as TupleLiteral
-				for ent in tp.entries { analyzeExpr(scope, curClosure, ent.value) }
-			}
-			case .ParenExpr {
-				analyzeExpr(scope, curClosure, (expr as ParenExpr).expr)
-			}
-			case .ClosureLiteral {
-				var cl = expr as ClosureLiteral
-				var info = ClosureInfo(cl)
-				info.id = pass.nextClosureId
-				pass.nextClosureId += 1
-				info.className = "__Closure_\{info.id}"
-				info.depth = depth + 1
-				info.parent = curClosure
-				closureMap[ptrKey(cl)] = info
+		} else if expr is TupleLiteral {
+			var tp = expr
+			for ent in tp.entries { analyzeExpr(scope, curClosure, ent.value) }
+		} else if expr is ParenExpr { analyzeExpr(scope, curClosure, expr.expr) } else if expr is ClosureLiteral {
+			var cl = expr
+			var info = ClosureInfo(cl)
+			info.id = pass.nextClosureId
+			pass.nextClosureId += 1
+			info.className = "__Closure_\{info.id}"
+			info.depth = depth + 1
+			info.parent = curClosure
+			closureMap[ptrKey(cl)] = info
 
-				var clScope = newScope(scope, info)
-				var ct ClosureType? = null
-				if cl.type != null && cl.type is ClosureType {
-					ct = cl.type as ClosureType
-				}
-				var i = 0
-				while i < cl.params.count {
-					var pt Type
-					if ct != null && i < ct.params.count {
-						pt = ct.params[i]
-					} else if cl.params[i].typeLiteral != null {
-						var ptl = cl.params[i].typeLiteral
-						pt = if ptl != null && ptl.type != null: ptl.type else: ctx.typeUnknown
-					} else {
-						pt = ctx.typeUnknown
-					}
-					var pb = newBinding(cl.params[i].name, pt, true, false, cl, info.depth)
-					clScope.vars[cl.params[i].name] = pb
-					i += 1
-				}
-				var clBody = cl.body
-				if clBody is Block {
-					var blk = clBody as Block
-					for s in blk.body {
-						analyzeStmt(clScope, info, s)
-					}
+			var clScope = newScope(scope, info)
+			var ct ClosureType? = null
+			if cl.type != null && cl.type is ClosureType {
+				ct = cl.type as ClosureType
+			}
+			var i = 0
+			while i < cl.params.count {
+				var pt Type
+				if ct != null && i < ct.params.count {
+					pt = ct.params[i]
+				} else if cl.params[i].typeLiteral != null {
+					var ptl = cl.params[i].typeLiteral
+					pt = if ptl != null && ptl.type != null: ptl.type else: ctx.typeUnknown
 				} else {
-					analyzeExpr(clScope, info, clBody)
+					pt = ctx.typeUnknown
 				}
+				var pb = newBinding(cl.params[i].name, pt, true, false, cl, info.depth)
+				clScope.vars[cl.params[i].name] = pb
+				i += 1
 			}
-			case .BinOp {
-				var bo = expr as BinOp
-				analyzeExpr(scope, curClosure, bo.left)
-				analyzeExpr(scope, curClosure, bo.right)
-			}
-			case .UnOp {
-				analyzeExpr(scope, curClosure, (expr as UnOp).expr)
-			}
-			case .TypeCheck {
-				analyzeExpr(scope, curClosure, (expr as TypeCheck).expr)
-			}
-			case .TypeCast {
-				analyzeExpr(scope, curClosure, (expr as TypeCast).expr)
-			}
-			case .MemberAccess {
-				analyzeExpr(scope, curClosure, (expr as MemberAccess).target)
-			}
-			case .GenericArgs {
-				analyzeExpr(scope, curClosure, (expr as GenericArgs).target)
-			}
-			case .Call {
-				var call = expr as Call
-				var baseCallee = call.callee
-				if baseCallee is GenericArgs {
-					baseCallee = (baseCallee as GenericArgs).target
+			var clBody = cl.body
+			if clBody is Block {
+				var blk = clBody
+				for s in blk.body {
+					analyzeStmt(clScope, info, s)
 				}
-				var isDirect = false
-				if baseCallee is ID {
-					var sym = (baseCallee as ID).symbol
-					if sym == "print" || sym == "base" || sym == "Error" || sym == "Box" || sym == "WeakRef" {
-						isDirect = true
-					} else if lookupIsNonCapture(scope, sym) || lookupBinding(scope, sym) == null {
-						isDirect = true
-					}
-				} else if baseCallee is MemberAccess {
-					var ma = baseCallee as MemberAccess
-					var mtt = ma.target.type
-					if mtt == null || mtt.kind == TypeKind.Unknown {
-						isDirect = true
-					} else {
-						var typeSym = ctx.resolveTypeSymbol(mtt)
-						if typeSym != null {
-							var mem = ctx.lookupMemberInType(typeSym, ma.member)
-							if mem != null && mem.kind == SymbolKind.Func {
-								isDirect = true
-							}
-						} else if mtt is ArrayType || mtt is HashTableType || ctx.typeEquals(mtt, ctx.typeString) {
+			} else {
+				analyzeExpr(clScope, info, clBody)
+			}
+		} else if expr is BinOp {
+			var bo = expr
+			analyzeExpr(scope, curClosure, bo.left)
+			analyzeExpr(scope, curClosure, bo.right)
+		} else if expr is UnOp { analyzeExpr(scope, curClosure, expr.expr) } else if expr is TypeCheck { analyzeExpr(scope, curClosure, expr.expr) } else if expr is TypeCast { analyzeExpr(scope, curClosure, expr.expr) } else if expr is MemberAccess { analyzeExpr(scope, curClosure, expr.target) } else if expr is GenericArgs { analyzeExpr(scope, curClosure, expr.target) } else if expr is Call {
+			var call = expr
+			var baseCallee = call.callee
+			if baseCallee is GenericArgs {
+				baseCallee = (baseCallee as GenericArgs).target
+			}
+			var isDirect = false
+			if baseCallee is ID {
+				var sym = baseCallee.symbol
+				if sym == "print" || sym == "base" || sym == "Error" || sym == "Box" || sym == "WeakRef" {
+					isDirect = true
+				} else if lookupIsNonCapture(scope, sym) || lookupBinding(scope, sym) == null {
+					isDirect = true
+				}
+			} else if baseCallee is MemberAccess {
+				var ma = baseCallee
+				var mtt = ma.target.type
+				if mtt == null || mtt is UnknownType {
+					isDirect = true
+				} else {
+					var typeSym = ctx.resolveTypeSymbol(mtt)
+					if typeSym != null {
+						var mem = ctx.lookupMemberInType(typeSym, ma.member)
+						if mem != null && mem.kind == SymbolKind.Func {
 							isDirect = true
 						}
-					}
-				}
-				if isDirect {
-					directFuncCallNodes[ptrKey(call)] = true
-				}
-				analyzeExpr(scope, curClosure, call.callee)
-				for a in call.args {
-					analyzeExpr(scope, curClosure, a)
-				}
-			}
-			case .Subscript {
-				var sub = expr as Subscript
-				analyzeExpr(scope, curClosure, sub.target)
-				analyzeExpr(scope, curClosure, sub.index)
-			}
-			case .ErrorPropagate {
-				analyzeExpr(scope, curClosure, (expr as ErrorPropagate).expr)
-			}
-			case .ErrorOr {
-				var eo = expr as ErrorOr
-				analyzeExpr(scope, curClosure, eo.expr)
-				var eScope = newScope(scope, curClosure)
-				var errB = newBinding("error", ctx.typeError, true, false, eo, depth)
-				eScope.vars["error"] = errB
-				errorOrToBinding[ptrKey(eo)] = errB
-				var h = eo.handler
-				if h is Block {
-					var blk = h as Block
-					for s in blk.body {
-						analyzeStmt(eScope, curClosure, s)
+					} else if mtt is ArrayType || mtt is HashTableType || ctx.typeEquals(mtt, ctx.typeString) {
+						isDirect = true
 					}
 				}
 			}
-			case .If {
-				var ifn = expr as If
-				analyzeExpr(scope, curClosure, ifn.condition)
-				analyzeStmt(scope, curClosure, ifn.thenBranch)
-				if ifn.elseBranch != null {
-					analyzeStmt(scope, curClosure, ifn.elseBranch)
+			if isDirect {
+				directFuncCallNodes[ptrKey(call)] = true
+			}
+			analyzeExpr(scope, curClosure, call.callee)
+			for a in call.args {
+				analyzeExpr(scope, curClosure, a)
+			}
+		} else if expr is Subscript {
+			var sub = expr
+			analyzeExpr(scope, curClosure, sub.target)
+			analyzeExpr(scope, curClosure, sub.index)
+		} else if expr is ErrorPropagate { analyzeExpr(scope, curClosure, expr.expr) } else if expr is ErrorOr {
+			var eo = expr
+			analyzeExpr(scope, curClosure, eo.expr)
+			var eScope = newScope(scope, curClosure)
+			var errB = newBinding("error", ctx.typeError, true, false, eo, depth)
+			eScope.vars["error"] = errB
+			errorOrToBinding[ptrKey(eo)] = errB
+			var h = eo.handler
+			if h is Block {
+				var blk = h
+				for s in blk.body {
+					analyzeStmt(eScope, curClosure, s)
 				}
 			}
-			case .Switch {
-				var sw = expr as Switch
-				analyzeExpr(scope, curClosure, sw.target)
-				for sc in sw.cases {
-					for pat in sc.patterns {
-						analyzeExpr(scope, curClosure, pat)
-					}
-					analyzeStmt(scope, curClosure, sc.body)
-				}
+		} else if expr is If {
+			var ifn = expr
+			analyzeExpr(scope, curClosure, ifn.condition)
+			analyzeStmt(scope, curClosure, ifn.thenBranch)
+			if ifn.elseBranch != null {
+				analyzeStmt(scope, curClosure, ifn.elseBranch)
 			}
-			case {}
+		} else if expr is Switch {
+			var sw = expr
+			analyzeExpr(scope, curClosure, sw.target)
+			for sc in sw.cases {
+				for pat in sc.patterns {
+					analyzeExpr(scope, curClosure, pat)
+				}
+				analyzeStmt(scope, curClosure, sc.body)
+			}
+		} else {
+
 		}
 	}
 
@@ -660,177 +588,162 @@ class LowerClosureImpl {
 	func boxAndRewriteStmt(stmt Node?) Node? {
 		if stmt == null { return null }
 
-		switch stmt.kind {
-			case .Block {
-				var blk = stmt as Block
-				var i = 0
-				while i < blk.body.count {
-					var r = boxAndRewriteStmt(blk.body[i])
-					if r != null { blk.body[i] = r }
-					i += 1
-				}
-				return stmt
+		if stmt is Block {
+			var blk = stmt
+			var i = 0
+			while i < blk.body.count {
+				var r = boxAndRewriteStmt(blk.body[i])
+				if r != null { blk.body[i] = r }
+				i += 1
 			}
-			case .Decl {
-				var dl = stmt as Decl
-				var dv = dl.value
-				if dv != null {
-					dl.value = boxAndRewriteExpr(dv)
+			return stmt
+		} else if stmt is Decl {
+			var dl = stmt
+			var dv = dl.value
+			if dv != null {
+				dl.value = boxAndRewriteExpr(dv)
+			}
+			var k = ptrKey(stmt)
+			if declToBinding.has(k) {
+				var b = declToBinding[k]
+				if b.isCaptured && b.isValueType {
+					var origType = if b.type != null: b.type else: dl.type
+					var boxType = makeBoxType(origType)
+					dl.value = makeBoxCall(dl.range, origType, dl.value)
+					dl.type = boxType
+					if dl.typeLiteral != null {
+						dl.typeLiteral = TypeLiteral(dl.typeLiteral.range, boxType)
+					}
 				}
-				var k = ptrKey(stmt)
-				if declToBinding.has(k) {
-					var b = declToBinding[k]
+			}
+			return stmt
+		} else if stmt is Assign {
+			var asgn = stmt
+			var nt = boxAndRewriteExpr(asgn.target)
+			if nt != null { asgn.target = nt }
+			var nv = boxAndRewriteExpr(asgn.value)
+			if nv != null { asgn.value = nv }
+			return stmt
+		} else if stmt is Return {
+			var ret = stmt
+			var rv = ret.value
+			if rv != null { ret.value = boxAndRewriteExpr(rv) }
+			return stmt
+		} else if stmt is While {
+			var wh = stmt
+			var nc = boxAndRewriteExpr(wh.condition)
+			if nc != null { wh.condition = nc }
+			var nb = boxAndRewriteStmt(wh.body)
+			if nb != null { wh.body = nb }
+			return stmt
+		} else if stmt is For {
+			var fr = stmt
+			var ni = boxAndRewriteExpr(fr.iterable)
+			if ni != null { fr.iterable = ni }
+			var nb = boxAndRewriteStmt(fr.body)
+			if nb != null { fr.body = nb }
+			var k = ptrKey(stmt)
+			if forToBinding.has(k) {
+				var b = forToBinding[k]
+				if b.isCaptured && b.isValueType {
+					prependBoxDeclForParam(fr.body, b, fr.range)
+				}
+			}
+			return stmt
+		} else if stmt is FuncDecl {
+			var fn = stmt
+			if fn.typeParams.count > 0 { return stmt }
+			var nb = boxAndRewriteStmt(fn.body)
+			if nb != null { fn.body = nb }
+			var i = fn.params.count - 1
+			while i >= 0 {
+				var pkey = ptrIdxKey(stmt, i)
+				if funcParamToBinding.has(pkey) {
+					var b = funcParamToBinding[pkey]
 					if b.isCaptured && b.isValueType {
-						var origType = if b.type != null: b.type else: dl.type
-						var boxType = makeBoxType(origType)
-						dl.value = makeBoxCall(dl.range, origType, dl.value)
-						dl.type = boxType
-						if dl.typeLiteral != null {
-							dl.typeLiteral = TypeLiteral(dl.typeLiteral.range, boxType)
-						}
+						prependBoxDeclForParam(fn.body, b, fn.params[i].range)
 					}
 				}
-				return stmt
+				i -= 1
 			}
-			case .Assign {
-				var asgn = stmt as Assign
-				var nt = boxAndRewriteExpr(asgn.target)
-				if nt != null { asgn.target = nt }
-				var nv = boxAndRewriteExpr(asgn.value)
-				if nv != null { asgn.value = nv }
-				return stmt
-			}
-			case .Return {
-				var ret = stmt as Return
-				var rv = ret.value
-				if rv != null { ret.value = boxAndRewriteExpr(rv) }
-				return stmt
-			}
-			case .While {
-				var wh = stmt as While
-				var nc = boxAndRewriteExpr(wh.condition)
-				if nc != null { wh.condition = nc }
-				var nb = boxAndRewriteStmt(wh.body)
-				if nb != null { wh.body = nb }
-				return stmt
-			}
-			case .For {
-				var fr = stmt as For
-				var ni = boxAndRewriteExpr(fr.iterable)
-				if ni != null { fr.iterable = ni }
-				var nb = boxAndRewriteStmt(fr.body)
-				if nb != null { fr.body = nb }
-				var k = ptrKey(stmt)
-				if forToBinding.has(k) {
-					var b = forToBinding[k]
+			return stmt
+		} else if stmt is CreateDecl {
+			var cr = stmt
+			var nb = boxAndRewriteStmt(cr.body)
+			if nb != null { cr.body = nb }
+			var i = cr.params.count - 1
+			while i >= 0 {
+				var pkey = ptrIdxKey(stmt, i)
+				if funcParamToBinding.has(pkey) {
+					var b = funcParamToBinding[pkey]
 					if b.isCaptured && b.isValueType {
-						prependBoxDeclForParam(fr.body, b, fr.range)
+						prependBoxDeclForParam(cr.body, b, cr.params[i].range)
 					}
 				}
-				return stmt
+				i -= 1
 			}
-			case .FuncDecl {
-				var fn = stmt as FuncDecl
-				if fn.typeParams.count > 0 { return stmt }
-				var nb = boxAndRewriteStmt(fn.body)
-				if nb != null { fn.body = nb }
-				var i = fn.params.count - 1
-				while i >= 0 {
-					var pkey = ptrIdxKey(stmt, i)
-					if funcParamToBinding.has(pkey) {
-						var b = funcParamToBinding[pkey]
-						if b.isCaptured && b.isValueType {
-							prependBoxDeclForParam(fn.body, b, fn.params[i].range)
-						}
-					}
-					i -= 1
-				}
-				return stmt
+			return stmt
+		} else if stmt is DestroyDecl {
+			var ds = stmt
+			var nb = boxAndRewriteStmt(ds.body)
+			if nb != null { ds.body = nb }
+			return stmt
+		} else if stmt is PropertyDecl {
+			var prop = stmt
+			var gb = prop.getterBody
+			if prop.hasGetter && gb != null {
+				prop.getterBody = boxAndRewriteStmt(gb)
 			}
-			case .CreateDecl {
-				var cr = stmt as CreateDecl
-				var nb = boxAndRewriteStmt(cr.body)
-				if nb != null { cr.body = nb }
-				var i = cr.params.count - 1
-				while i >= 0 {
-					var pkey = ptrIdxKey(stmt, i)
-					if funcParamToBinding.has(pkey) {
-						var b = funcParamToBinding[pkey]
-						if b.isCaptured && b.isValueType {
-							prependBoxDeclForParam(cr.body, b, cr.params[i].range)
-						}
-					}
-					i -= 1
-				}
-				return stmt
-			}
-			case .DestroyDecl {
-				var ds = stmt as DestroyDecl
-				var nb = boxAndRewriteStmt(ds.body)
-				if nb != null { ds.body = nb }
-				return stmt
-			}
-			case .PropertyDecl {
-				var prop = stmt as PropertyDecl
-				var gb = prop.getterBody
-				if prop.hasGetter && gb != null {
-					prop.getterBody = boxAndRewriteStmt(gb)
-				}
-				var sb = prop.setterBody
-				if prop.hasSetter && sb != null {
-					var nb = boxAndRewriteStmt(sb)
-					prop.setterBody = nb
-					var k = ptrKey(stmt)
-					if propSetterValToBinding.has(k) && nb != null {
-						var b = propSetterValToBinding[k]
-						if b.isCaptured && b.isValueType {
-							prependBoxDeclForParam(nb, b, prop.range)
-						}
+			var sb = prop.setterBody
+			if prop.hasSetter && sb != null {
+				var nb = boxAndRewriteStmt(sb)
+				prop.setterBody = nb
+				var k = ptrKey(stmt)
+				if propSetterValToBinding.has(k) && nb != null {
+					var b = propSetterValToBinding[k]
+					if b.isCaptured && b.isValueType {
+						prependBoxDeclForParam(nb, b, prop.range)
 					}
 				}
-				return stmt
 			}
-			case .ClassDecl {
-				var cl = stmt as ClassDecl
-				if cl.typeParams.count > 0 { return stmt }
-				var i = 0
-				while i < cl.members.count {
-					if !(cl.members[i] is Decl) {
-						var nm = boxAndRewriteStmt(cl.members[i])
-						if nm != null { cl.members[i] = nm }
-					}
-					i += 1
+			return stmt
+		} else if stmt is ClassDecl {
+			var cl = stmt
+			if cl.typeParams.count > 0 { return stmt }
+			var i = 0
+			while i < cl.members.count {
+				if !(cl.members[i] is Decl) {
+					var nm = boxAndRewriteStmt(cl.members[i])
+					if nm != null { cl.members[i] = nm }
 				}
-				return stmt
+				i += 1
 			}
-			case .StructDecl {
-				var st = stmt as StructDecl
-				if st.typeParams.count > 0 { return stmt }
-				var i = 0
-				while i < st.members.count {
-					if !(st.members[i] is Decl) {
-						var nm = boxAndRewriteStmt(st.members[i])
-						if nm != null { st.members[i] = nm }
-					}
-					i += 1
+			return stmt
+		} else if stmt is StructDecl {
+			var st = stmt
+			if st.typeParams.count > 0 { return stmt }
+			var i = 0
+			while i < st.members.count {
+				if !(st.members[i] is Decl) {
+					var nm = boxAndRewriteStmt(st.members[i])
+					if nm != null { st.members[i] = nm }
 				}
-				return stmt
+				i += 1
 			}
-			case .UnionDecl {
-				var un = stmt as UnionDecl
-				var i = 0
-				while i < un.members.count {
-					if !(un.members[i] is Decl) {
-						var nm = boxAndRewriteStmt(un.members[i])
-						if nm != null { un.members[i] = nm }
-					}
-					i += 1
+			return stmt
+		} else if stmt is UnionDecl {
+			var un = stmt
+			var i = 0
+			while i < un.members.count {
+				if !(un.members[i] is Decl) {
+					var nm = boxAndRewriteStmt(un.members[i])
+					if nm != null { un.members[i] = nm }
 				}
-				return stmt
+				i += 1
 			}
-			case {
-				return boxAndRewriteExpr(stmt)
-			}
+			return stmt
+		} else {
+			return boxAndRewriteExpr(stmt)
 		}
 	}
 
@@ -850,179 +763,158 @@ class LowerClosureImpl {
 
 	func boxAndRewriteExpr(expr Node?) Node? {
 		if expr == null { return null }
-		switch expr.kind {
-			case .ID {
-				var k = ptrKey(expr)
-				if skipBoxRewriteIds.has(k) { return expr }
-				if idToBinding.has(k) {
-					var b = idToBinding[k]
-					if b.isCaptured && b.isValueType {
-						var r = expr.range
-						var boxType = makeBoxType(b.type)
-						var boxId = ID(r, b.boxVarName)
-						boxId.type = boxType
-						boxId.isGenerated = b.isParamOrForVar
-						idToBinding[ptrKey(boxId)] = b
-						var ma = MemberAccess(r, boxId, "value")
-						ma.type = b.type
-						return ma
-					}
+		if expr is ID {
+			var k = ptrKey(expr)
+			if skipBoxRewriteIds.has(k) { return expr }
+			if idToBinding.has(k) {
+				var b = idToBinding[k]
+				if b.isCaptured && b.isValueType {
+					var r = expr.range
+					var boxType = makeBoxType(b.type)
+					var boxId = ID(r, b.boxVarName)
+					boxId.type = boxType
+					boxId.isGenerated = b.isParamOrForVar
+					idToBinding[ptrKey(boxId)] = b
+					var ma = MemberAccess(r, boxId, "value")
+					ma.type = b.type
+					return ma
 				}
-				return expr
 			}
-			case .StringInterp {
-				var si = expr as StringInterp
-				var i = 0
-				while i < si.parts.count {
-					var np = boxAndRewriteExpr(si.parts[i])
-					if np != null { si.parts[i] = np }
-					i += 1
+			return expr
+		} else if expr is StringInterp {
+			var si = expr
+			var i = 0
+			while i < si.parts.count {
+				var np = boxAndRewriteExpr(si.parts[i])
+				if np != null { si.parts[i] = np }
+				i += 1
+			}
+			return expr
+		} else if expr is ListLiteral {
+			var ll = expr
+			var i = 0
+			while i < ll.items.count {
+				var ni = boxAndRewriteExpr(ll.items[i])
+				if ni != null { ll.items[i] = ni }
+				i += 1
+			}
+			return expr
+		} else if expr is HashTableLiteral {
+			var ht = expr
+			for ent in ht.entries {
+				var nk = boxAndRewriteExpr(ent.key)
+				if nk != null { ent.key = nk }
+				var nv = boxAndRewriteExpr(ent.value)
+				if nv != null { ent.value = nv }
+			}
+			return expr
+		} else if expr is TupleLiteral {
+			var tp = expr
+			for ent in tp.entries {
+				var nv = boxAndRewriteExpr(ent.value)
+				if nv != null { ent.value = nv }
+			}
+			return expr
+		} else if expr is ParenExpr {
+			var pr = expr as ParenExpr
+			var ne = boxAndRewriteExpr(pr.expr)
+			if ne != null { pr.expr = ne }
+			return expr
+		} else if expr is ClosureLiteral {
+			var cl = expr
+			var nb = boxAndRewriteStmt(cl.body)
+			if nb != null { cl.body = nb }
+			return expr
+		} else if expr is BinOp {
+			var bo = expr
+			var nl = boxAndRewriteExpr(bo.left)
+			if nl != null { bo.left = nl }
+			var nr = boxAndRewriteExpr(bo.right)
+			if nr != null { bo.right = nr }
+			return expr
+		} else if expr is UnOp {
+			var uo = expr as UnOp
+			var ne = boxAndRewriteExpr(uo.expr)
+			if ne != null { uo.expr = ne }
+			return expr
+		} else if expr is TypeCheck {
+			var tc = expr as TypeCheck
+			var ne = boxAndRewriteExpr(tc.expr)
+			if ne != null { tc.expr = ne }
+			return expr
+		} else if expr is TypeCast {
+			var tc = expr as TypeCast
+			var ne = boxAndRewriteExpr(tc.expr)
+			if ne != null { tc.expr = ne }
+			return expr
+		} else if expr is MemberAccess {
+			var ma = expr
+			var nt = boxAndRewriteExpr(ma.target)
+			if nt != null { ma.target = nt }
+			return expr
+		} else if expr is GenericArgs {
+			var ga = expr
+			var nt = boxAndRewriteExpr(ga.target)
+			if nt != null { ga.target = nt }
+			return expr
+		} else if expr is Call {
+			var c = expr
+			var nc = boxAndRewriteExpr(c.callee)
+			if nc != null { c.callee = nc }
+			var i = 0
+			while i < c.args.count {
+				var na = boxAndRewriteExpr(c.args[i])
+				if na != null { c.args[i] = na }
+				i += 1
+			}
+			return expr
+		} else if expr is Subscript {
+			var sub = expr
+			var nt = boxAndRewriteExpr(sub.target)
+			if nt != null { sub.target = nt }
+			var ni = boxAndRewriteExpr(sub.index)
+			if ni != null { sub.index = ni }
+			return expr
+		} else if expr is ErrorPropagate {
+			var ep = expr as ErrorPropagate
+			var ne = boxAndRewriteExpr(ep.expr)
+			if ne != null { ep.expr = ne }
+			return expr
+		} else if expr is ErrorOr {
+			var eo = expr as ErrorOr
+			var ne = boxAndRewriteExpr(eo.expr)
+			if ne != null { eo.expr = ne }
+			var nh = boxAndRewriteStmt(eo.handler)
+			if nh != null { eo.handler = nh }
+			return expr
+		} else if expr is If {
+			var ifn = expr
+			var nc = boxAndRewriteExpr(ifn.condition)
+			if nc != null { ifn.condition = nc }
+			var nt = boxAndRewriteStmt(ifn.thenBranch)
+			if nt != null { ifn.thenBranch = nt }
+			var eb = ifn.elseBranch
+			if eb != null {
+				ifn.elseBranch = boxAndRewriteStmt(eb)
+			}
+			return expr
+		} else if expr is Switch {
+			var sw = expr
+			var nt = boxAndRewriteExpr(sw.target)
+			if nt != null { sw.target = nt }
+			for sc in sw.cases {
+				var j = 0
+				while j < sc.patterns.count {
+					var np = boxAndRewriteExpr(sc.patterns[j])
+					if np != null { sc.patterns[j] = np }
+					j += 1
 				}
-				return expr
+				var nb = boxAndRewriteStmt(sc.body)
+				if nb != null { sc.body = nb }
 			}
-			case .ListLiteral {
-				var ll = expr as ListLiteral
-				var i = 0
-				while i < ll.items.count {
-					var ni = boxAndRewriteExpr(ll.items[i])
-					if ni != null { ll.items[i] = ni }
-					i += 1
-				}
-				return expr
-			}
-			case .HashTableLiteral {
-				var ht = expr as HashTableLiteral
-				for ent in ht.entries {
-					var nk = boxAndRewriteExpr(ent.key)
-					if nk != null { ent.key = nk }
-					var nv = boxAndRewriteExpr(ent.value)
-					if nv != null { ent.value = nv }
-				}
-				return expr
-			}
-			case .TupleLiteral {
-				var tp = expr as TupleLiteral
-				for ent in tp.entries {
-					var nv = boxAndRewriteExpr(ent.value)
-					if nv != null { ent.value = nv }
-				}
-				return expr
-			}
-			case .ParenExpr {
-				var pr = expr as ParenExpr
-				var ne = boxAndRewriteExpr(pr.expr)
-				if ne != null { pr.expr = ne }
-				return expr
-			}
-			case .ClosureLiteral {
-				var cl = expr as ClosureLiteral
-				var nb = boxAndRewriteStmt(cl.body)
-				if nb != null { cl.body = nb }
-				return expr
-			}
-			case .BinOp {
-				var bo = expr as BinOp
-				var nl = boxAndRewriteExpr(bo.left)
-				if nl != null { bo.left = nl }
-				var nr = boxAndRewriteExpr(bo.right)
-				if nr != null { bo.right = nr }
-				return expr
-			}
-			case .UnOp {
-				var uo = expr as UnOp
-				var ne = boxAndRewriteExpr(uo.expr)
-				if ne != null { uo.expr = ne }
-				return expr
-			}
-			case .TypeCheck {
-				var tc = expr as TypeCheck
-				var ne = boxAndRewriteExpr(tc.expr)
-				if ne != null { tc.expr = ne }
-				return expr
-			}
-			case .TypeCast {
-				var tc = expr as TypeCast
-				var ne = boxAndRewriteExpr(tc.expr)
-				if ne != null { tc.expr = ne }
-				return expr
-			}
-			case .MemberAccess {
-				var ma = expr as MemberAccess
-				var nt = boxAndRewriteExpr(ma.target)
-				if nt != null { ma.target = nt }
-				return expr
-			}
-			case .GenericArgs {
-				var ga = expr as GenericArgs
-				var nt = boxAndRewriteExpr(ga.target)
-				if nt != null { ga.target = nt }
-				return expr
-			}
-			case .Call {
-				var c = expr as Call
-				var nc = boxAndRewriteExpr(c.callee)
-				if nc != null { c.callee = nc }
-				var i = 0
-				while i < c.args.count {
-					var na = boxAndRewriteExpr(c.args[i])
-					if na != null { c.args[i] = na }
-					i += 1
-				}
-				return expr
-			}
-			case .Subscript {
-				var sub = expr as Subscript
-				var nt = boxAndRewriteExpr(sub.target)
-				if nt != null { sub.target = nt }
-				var ni = boxAndRewriteExpr(sub.index)
-				if ni != null { sub.index = ni }
-				return expr
-			}
-			case .ErrorPropagate {
-				var ep = expr as ErrorPropagate
-				var ne = boxAndRewriteExpr(ep.expr)
-				if ne != null { ep.expr = ne }
-				return expr
-			}
-			case .ErrorOr {
-				var eo = expr as ErrorOr
-				var ne = boxAndRewriteExpr(eo.expr)
-				if ne != null { eo.expr = ne }
-				var nh = boxAndRewriteStmt(eo.handler)
-				if nh != null { eo.handler = nh }
-				return expr
-			}
-			case .If {
-				var ifn = expr as If
-				var nc = boxAndRewriteExpr(ifn.condition)
-				if nc != null { ifn.condition = nc }
-				var nt = boxAndRewriteStmt(ifn.thenBranch)
-				if nt != null { ifn.thenBranch = nt }
-				var eb = ifn.elseBranch
-				if eb != null {
-					ifn.elseBranch = boxAndRewriteStmt(eb)
-				}
-				return expr
-			}
-			case .Switch {
-				var sw = expr as Switch
-				var nt = boxAndRewriteExpr(sw.target)
-				if nt != null { sw.target = nt }
-				for sc in sw.cases {
-					var j = 0
-					while j < sc.patterns.count {
-						var np = boxAndRewriteExpr(sc.patterns[j])
-						if np != null { sc.patterns[j] = np }
-						j += 1
-					}
-					var nb = boxAndRewriteStmt(sc.body)
-					if nb != null { sc.body = nb }
-				}
-				return expr
-			}
-			case {
-				return expr
-			}
+			return expr
+		} else {
+			return expr
 		}
 	}
 
@@ -1041,618 +933,557 @@ class LowerClosureImpl {
 
 	func rewriteCapturedIds(node Node?, info ClosureInfo, closureClassType Type) Node? {
 		if node == null { return null }
-		switch node.kind {
-			case .ID {
-				var k = ptrKey(node)
-				if idToBinding.has(k) {
-					var b = idToBinding[k]
-					if containsBinding(info.captures, b) {
-						var r = node.range
-						var selfId = ID(r, "self")
-						selfId.type = closureClassType
-						var ma = MemberAccess(r, selfId, captureFieldName(b))
-						ma.type = captureFieldType(b)
-						ma.isGenerated = b.isSelf || (b.isValueType && b.isParamOrForVar)
-						return ma
-					}
+		if node is ID {
+			var k = ptrKey(node)
+			if idToBinding.has(k) {
+				var b = idToBinding[k]
+				if containsBinding(info.captures, b) {
+					var r = node.range
+					var selfId = ID(r, "self")
+					selfId.type = closureClassType
+					var ma = MemberAccess(r, selfId, captureFieldName(b))
+					ma.type = captureFieldType(b)
+					ma.isGenerated = b.isSelf || (b.isValueType && b.isParamOrForVar)
+					return ma
 				}
-				return node
 			}
-			case .Block {
-				var blk = node as Block
-				var i = 0
-				while i < blk.body.count {
-					var nb = rewriteCapturedIds(blk.body[i], info, closureClassType)
-					if nb != null { blk.body[i] = nb }
-					i += 1
+			return node
+		} else if node is Block {
+			var blk = node
+			var i = 0
+			while i < blk.body.count {
+				var nb = rewriteCapturedIds(blk.body[i], info, closureClassType)
+				if nb != null { blk.body[i] = nb }
+				i += 1
+			}
+			return node
+		} else if node is Decl {
+			var dl = node
+			dl.value = rewriteCapturedIds(dl.value, info, closureClassType)
+			return node
+		} else if node is Assign {
+			var asgn = node
+			var nt = rewriteCapturedIds(asgn.target, info, closureClassType)
+			if nt != null { asgn.target = nt }
+			var nv = rewriteCapturedIds(asgn.value, info, closureClassType)
+			if nv != null { asgn.value = nv }
+			return node
+		} else if node is Return {
+			var ret = node
+			ret.value = rewriteCapturedIds(ret.value, info, closureClassType)
+			return node
+		} else if node is While {
+			var wh = node
+			var nc = rewriteCapturedIds(wh.condition, info, closureClassType)
+			if nc != null { wh.condition = nc }
+			var nb = rewriteCapturedIds(wh.body, info, closureClassType)
+			if nb != null { wh.body = nb }
+			return node
+		} else if node is For {
+			var fr = node
+			var ni = rewriteCapturedIds(fr.iterable, info, closureClassType)
+			if ni != null { fr.iterable = ni }
+			var nb = rewriteCapturedIds(fr.body, info, closureClassType)
+			if nb != null { fr.body = nb }
+			return node
+		} else if node is StringInterp {
+			var si = node
+			var i = 0
+			while i < si.parts.count {
+				var np = rewriteCapturedIds(si.parts[i], info, closureClassType)
+				if np != null { si.parts[i] = np }
+				i += 1
+			}
+			return node
+		} else if node is ListLiteral {
+			var ll = node
+			var i = 0
+			while i < ll.items.count {
+				var ni = rewriteCapturedIds(ll.items[i], info, closureClassType)
+				if ni != null { ll.items[i] = ni }
+				i += 1
+			}
+			return node
+		} else if node is HashTableLiteral {
+			var ht = node
+			for ent in ht.entries {
+				var nk = rewriteCapturedIds(ent.key, info, closureClassType)
+				if nk != null { ent.key = nk }
+				var nv = rewriteCapturedIds(ent.value, info, closureClassType)
+				if nv != null { ent.value = nv }
+			}
+			return node
+		} else if node is TupleLiteral {
+			var tp = node
+			for ent in tp.entries {
+				var nv = rewriteCapturedIds(ent.value, info, closureClassType)
+				if nv != null { ent.value = nv }
+			}
+			return node
+		} else if node is ParenExpr {
+			var pr = node
+			var ne = rewriteCapturedIds(pr.expr, info, closureClassType)
+			if ne != null { pr.expr = ne }
+			return node
+		} else if node is BinOp {
+			var bo = node
+			var nl = rewriteCapturedIds(bo.left, info, closureClassType)
+			if nl != null { bo.left = nl }
+			var nr = rewriteCapturedIds(bo.right, info, closureClassType)
+			if nr != null { bo.right = nr }
+			return node
+		} else if node is UnOp {
+			var uo = node
+			var ne = rewriteCapturedIds(uo.expr, info, closureClassType)
+			if ne != null { uo.expr = ne }
+			return node
+		} else if node is TypeCheck {
+			var tc = node
+			var ne = rewriteCapturedIds(tc.expr, info, closureClassType)
+			if ne != null { tc.expr = ne }
+			return node
+		} else if node is TypeCast {
+			var tc = node
+			var ne = rewriteCapturedIds(tc.expr, info, closureClassType)
+			if ne != null { tc.expr = ne }
+			return node
+		} else if node is MemberAccess {
+			var ma = node
+			var nt = rewriteCapturedIds(ma.target, info, closureClassType)
+			if nt != null { ma.target = nt }
+			return node
+		} else if node is GenericArgs {
+			var ga = node
+			var nt = rewriteCapturedIds(ga.target, info, closureClassType)
+			if nt != null { ga.target = nt }
+			return node
+		} else if node is Call {
+			var c = node
+			var nc = rewriteCapturedIds(c.callee, info, closureClassType)
+			if nc != null { c.callee = nc }
+			var i = 0
+			while i < c.args.count {
+				var na = rewriteCapturedIds(c.args[i], info, closureClassType)
+				if na != null { c.args[i] = na }
+				i += 1
+			}
+			return node
+		} else if node is Subscript {
+			var sub = node
+			var nt = rewriteCapturedIds(sub.target, info, closureClassType)
+			if nt != null { sub.target = nt }
+			var ni = rewriteCapturedIds(sub.index, info, closureClassType)
+			if ni != null { sub.index = ni }
+			return node
+		} else if node is ErrorPropagate {
+			var ep = node
+			var ne = rewriteCapturedIds(ep.expr, info, closureClassType)
+			if ne != null { ep.expr = ne }
+			return node
+		} else if node is ErrorOr {
+			var eo = node
+			var ne = rewriteCapturedIds(eo.expr, info, closureClassType)
+			if ne != null { eo.expr = ne }
+			var nh = rewriteCapturedIds(eo.handler, info, closureClassType)
+			if nh != null { eo.handler = nh }
+			return node
+		} else if node is If {
+			var ifn = node
+			var nc = rewriteCapturedIds(ifn.condition, info, closureClassType)
+			if nc != null { ifn.condition = nc }
+			var nt = rewriteCapturedIds(ifn.thenBranch, info, closureClassType)
+			if nt != null { ifn.thenBranch = nt }
+			var eb = ifn.elseBranch
+			if eb != null {
+				ifn.elseBranch = rewriteCapturedIds(eb, info, closureClassType)
+			}
+			return node
+		} else if node is Switch {
+			var sw = node
+			var nt = rewriteCapturedIds(sw.target, info, closureClassType)
+			if nt != null { sw.target = nt }
+			for sc in sw.cases {
+				var j = 0
+				while j < sc.patterns.count {
+					var np = rewriteCapturedIds(sc.patterns[j], info, closureClassType)
+					if np != null { sc.patterns[j] = np }
+					j += 1
 				}
-				return node
+				var nb = rewriteCapturedIds(sc.body, info, closureClassType)
+				if nb != null { sc.body = nb }
 			}
-			case .Decl {
-				var dl = node as Decl
-				dl.value = rewriteCapturedIds(dl.value, info, closureClassType)
-				return node
-			}
-			case .Assign {
-				var asgn = node as Assign
-				var nt = rewriteCapturedIds(asgn.target, info, closureClassType)
-				if nt != null { asgn.target = nt }
-				var nv = rewriteCapturedIds(asgn.value, info, closureClassType)
-				if nv != null { asgn.value = nv }
-				return node
-			}
-			case .Return {
-				var ret = node as Return
-				ret.value = rewriteCapturedIds(ret.value, info, closureClassType)
-				return node
-			}
-			case .While {
-				var wh = node as While
-				var nc = rewriteCapturedIds(wh.condition, info, closureClassType)
-				if nc != null { wh.condition = nc }
-				var nb = rewriteCapturedIds(wh.body, info, closureClassType)
-				if nb != null { wh.body = nb }
-				return node
-			}
-			case .For {
-				var fr = node as For
-				var ni = rewriteCapturedIds(fr.iterable, info, closureClassType)
-				if ni != null { fr.iterable = ni }
-				var nb = rewriteCapturedIds(fr.body, info, closureClassType)
-				if nb != null { fr.body = nb }
-				return node
-			}
-			case .StringInterp {
-				var si = node as StringInterp
-				var i = 0
-				while i < si.parts.count {
-					var np = rewriteCapturedIds(si.parts[i], info, closureClassType)
-					if np != null { si.parts[i] = np }
-					i += 1
-				}
-				return node
-			}
-			case .ListLiteral {
-				var ll = node as ListLiteral
-				var i = 0
-				while i < ll.items.count {
-					var ni = rewriteCapturedIds(ll.items[i], info, closureClassType)
-					if ni != null { ll.items[i] = ni }
-					i += 1
-				}
-				return node
-			}
-			case .HashTableLiteral {
-				var ht = node as HashTableLiteral
-				for ent in ht.entries {
-					var nk = rewriteCapturedIds(ent.key, info, closureClassType)
-					if nk != null { ent.key = nk }
-					var nv = rewriteCapturedIds(ent.value, info, closureClassType)
-					if nv != null { ent.value = nv }
-				}
-				return node
-			}
-			case .TupleLiteral {
-				var tp = node as TupleLiteral
-				for ent in tp.entries {
-					var nv = rewriteCapturedIds(ent.value, info, closureClassType)
-					if nv != null { ent.value = nv }
-				}
-				return node
-			}
-			case .ParenExpr {
-				var pr = node as ParenExpr
-				var ne = rewriteCapturedIds(pr.expr, info, closureClassType)
-				if ne != null { pr.expr = ne }
-				return node
-			}
-			case .BinOp {
-				var bo = node as BinOp
-				var nl = rewriteCapturedIds(bo.left, info, closureClassType)
-				if nl != null { bo.left = nl }
-				var nr = rewriteCapturedIds(bo.right, info, closureClassType)
-				if nr != null { bo.right = nr }
-				return node
-			}
-			case .UnOp {
-				var uo = node as UnOp
-				var ne = rewriteCapturedIds(uo.expr, info, closureClassType)
-				if ne != null { uo.expr = ne }
-				return node
-			}
-			case .TypeCheck {
-				var tc = node as TypeCheck
-				var ne = rewriteCapturedIds(tc.expr, info, closureClassType)
-				if ne != null { tc.expr = ne }
-				return node
-			}
-			case .TypeCast {
-				var tc = node as TypeCast
-				var ne = rewriteCapturedIds(tc.expr, info, closureClassType)
-				if ne != null { tc.expr = ne }
-				return node
-			}
-			case .MemberAccess {
-				var ma = node as MemberAccess
-				var nt = rewriteCapturedIds(ma.target, info, closureClassType)
-				if nt != null { ma.target = nt }
-				return node
-			}
-			case .GenericArgs {
-				var ga = node as GenericArgs
-				var nt = rewriteCapturedIds(ga.target, info, closureClassType)
-				if nt != null { ga.target = nt }
-				return node
-			}
-			case .Call {
-				var c = node as Call
-				var nc = rewriteCapturedIds(c.callee, info, closureClassType)
-				if nc != null { c.callee = nc }
-				var i = 0
-				while i < c.args.count {
-					var na = rewriteCapturedIds(c.args[i], info, closureClassType)
-					if na != null { c.args[i] = na }
-					i += 1
-				}
-				return node
-			}
-			case .Subscript {
-				var sub = node as Subscript
-				var nt = rewriteCapturedIds(sub.target, info, closureClassType)
-				if nt != null { sub.target = nt }
-				var ni = rewriteCapturedIds(sub.index, info, closureClassType)
-				if ni != null { sub.index = ni }
-				return node
-			}
-			case .ErrorPropagate {
-				var ep = node as ErrorPropagate
-				var ne = rewriteCapturedIds(ep.expr, info, closureClassType)
-				if ne != null { ep.expr = ne }
-				return node
-			}
-			case .ErrorOr {
-				var eo = node as ErrorOr
-				var ne = rewriteCapturedIds(eo.expr, info, closureClassType)
-				if ne != null { eo.expr = ne }
-				var nh = rewriteCapturedIds(eo.handler, info, closureClassType)
-				if nh != null { eo.handler = nh }
-				return node
-			}
-			case .If {
-				var ifn = node as If
-				var nc = rewriteCapturedIds(ifn.condition, info, closureClassType)
-				if nc != null { ifn.condition = nc }
-				var nt = rewriteCapturedIds(ifn.thenBranch, info, closureClassType)
-				if nt != null { ifn.thenBranch = nt }
-				var eb = ifn.elseBranch
-				if eb != null {
-					ifn.elseBranch = rewriteCapturedIds(eb, info, closureClassType)
-				}
-				return node
-			}
-			case .Switch {
-				var sw = node as Switch
-				var nt = rewriteCapturedIds(sw.target, info, closureClassType)
-				if nt != null { sw.target = nt }
-				for sc in sw.cases {
-					var j = 0
-					while j < sc.patterns.count {
-						var np = rewriteCapturedIds(sc.patterns[j], info, closureClassType)
-						if np != null { sc.patterns[j] = np }
-						j += 1
-					}
-					var nb = rewriteCapturedIds(sc.body, info, closureClassType)
-					if nb != null { sc.body = nb }
-				}
-				return node
-			}
-			case {
-				return node
-			}
+			return node
+		} else {
+			return node
 		}
 	}
 
 	func lowerStmt(stmt Node?) Node? {
 		if stmt == null { return null }
-		switch stmt.kind {
-			case .Block {
-				var blk = stmt as Block
-				var i = 0
-				while i < blk.body.count {
-					var ns = lowerStmt(blk.body[i])
-					if ns != null { blk.body[i] = ns }
-					i += 1
-				}
-				return stmt
+		if stmt is Block {
+			var blk = stmt
+			var i = 0
+			while i < blk.body.count {
+				var ns = lowerStmt(blk.body[i])
+				if ns != null { blk.body[i] = ns }
+				i += 1
 			}
-			case .Decl {
-				var dl = stmt as Decl
-				var dv = dl.value
-				if dv != null { dl.value = lowerExpr(dv) }
-				return stmt
+			return stmt
+		} else if stmt is Decl {
+			var dl = stmt
+			var dv = dl.value
+			if dv != null { dl.value = lowerExpr(dv) }
+			return stmt
+		} else if stmt is Assign {
+			var asgn = stmt
+			var nt = lowerExpr(asgn.target)
+			if nt != null { asgn.target = nt }
+			var nv = lowerExpr(asgn.value)
+			if nv != null { asgn.value = nv }
+			return stmt
+		} else if stmt is Return {
+			var ret = stmt
+			var rv = ret.value
+			if rv != null { ret.value = lowerExpr(rv) }
+			return stmt
+		} else if stmt is While {
+			var wh = stmt
+			var nc = lowerExpr(wh.condition)
+			if nc != null { wh.condition = nc }
+			var nb = lowerStmt(wh.body)
+			if nb != null { wh.body = nb }
+			return stmt
+		} else if stmt is For {
+			var fr = stmt
+			var ni = lowerExpr(fr.iterable)
+			if ni != null { fr.iterable = ni }
+			var nb = lowerStmt(fr.body)
+			if nb != null { fr.body = nb }
+			return stmt
+		} else if stmt is FuncDecl {
+			var fn = stmt
+			if fn.typeParams.count > 0 { return stmt }
+			var nb = lowerStmt(fn.body)
+			if nb != null { fn.body = nb }
+			return stmt
+		} else if stmt is CreateDecl {
+			var cr = stmt
+			var nb = lowerStmt(cr.body)
+			if nb != null { cr.body = nb }
+			return stmt
+		} else if stmt is DestroyDecl {
+			var ds = stmt
+			var nb = lowerStmt(ds.body)
+			if nb != null { ds.body = nb }
+			return stmt
+		} else if stmt is PropertyDecl {
+			var prop = stmt
+			var gb = prop.getterBody
+			if prop.hasGetter && gb != null {
+				prop.getterBody = lowerStmt(gb)
 			}
-			case .Assign {
-				var asgn = stmt as Assign
-				var nt = lowerExpr(asgn.target)
-				if nt != null { asgn.target = nt }
-				var nv = lowerExpr(asgn.value)
-				if nv != null { asgn.value = nv }
-				return stmt
+			var sb = prop.setterBody
+			if prop.hasSetter && sb != null {
+				prop.setterBody = lowerStmt(sb)
 			}
-			case .Return {
-				var ret = stmt as Return
-				var rv = ret.value
-				if rv != null { ret.value = lowerExpr(rv) }
-				return stmt
+			return stmt
+		} else if stmt is ClassDecl {
+			var cl = stmt
+			if cl.typeParams.count > 0 { return stmt }
+			var i = 0
+			while i < cl.members.count {
+				var nm = lowerStmt(cl.members[i])
+				if nm != null { cl.members[i] = nm }
+				i += 1
 			}
-			case .While {
-				var wh = stmt as While
-				var nc = lowerExpr(wh.condition)
-				if nc != null { wh.condition = nc }
-				var nb = lowerStmt(wh.body)
-				if nb != null { wh.body = nb }
-				return stmt
+			return stmt
+		} else if stmt is StructDecl {
+			var st = stmt
+			if st.typeParams.count > 0 { return stmt }
+			var i = 0
+			while i < st.members.count {
+				var nm = lowerStmt(st.members[i])
+				if nm != null { st.members[i] = nm }
+				i += 1
 			}
-			case .For {
-				var fr = stmt as For
-				var ni = lowerExpr(fr.iterable)
-				if ni != null { fr.iterable = ni }
-				var nb = lowerStmt(fr.body)
-				if nb != null { fr.body = nb }
-				return stmt
+			return stmt
+		} else if stmt is UnionDecl {
+			var un = stmt
+			var i = 0
+			while i < un.members.count {
+				var nm = lowerStmt(un.members[i])
+				if nm != null { un.members[i] = nm }
+				i += 1
 			}
-			case .FuncDecl {
-				var fn = stmt as FuncDecl
-				if fn.typeParams.count > 0 { return stmt }
-				var nb = lowerStmt(fn.body)
-				if nb != null { fn.body = nb }
-				return stmt
-			}
-			case .CreateDecl {
-				var cr = stmt as CreateDecl
-				var nb = lowerStmt(cr.body)
-				if nb != null { cr.body = nb }
-				return stmt
-			}
-			case .DestroyDecl {
-				var ds = stmt as DestroyDecl
-				var nb = lowerStmt(ds.body)
-				if nb != null { ds.body = nb }
-				return stmt
-			}
-			case .PropertyDecl {
-				var prop = stmt as PropertyDecl
-				var gb = prop.getterBody
-				if prop.hasGetter && gb != null {
-					prop.getterBody = lowerStmt(gb)
-				}
-				var sb = prop.setterBody
-				if prop.hasSetter && sb != null {
-					prop.setterBody = lowerStmt(sb)
-				}
-				return stmt
-			}
-			case .ClassDecl {
-				var cl = stmt as ClassDecl
-				if cl.typeParams.count > 0 { return stmt }
-				var i = 0
-				while i < cl.members.count {
-					var nm = lowerStmt(cl.members[i])
-					if nm != null { cl.members[i] = nm }
-					i += 1
-				}
-				return stmt
-			}
-			case .StructDecl {
-				var st = stmt as StructDecl
-				if st.typeParams.count > 0 { return stmt }
-				var i = 0
-				while i < st.members.count {
-					var nm = lowerStmt(st.members[i])
-					if nm != null { st.members[i] = nm }
-					i += 1
-				}
-				return stmt
-			}
-			case .UnionDecl {
-				var un = stmt as UnionDecl
-				var i = 0
-				while i < un.members.count {
-					var nm = lowerStmt(un.members[i])
-					if nm != null { un.members[i] = nm }
-					i += 1
-				}
-				return stmt
-			}
-			case {
-				return lowerExpr(stmt)
-			}
+			return stmt
+		} else {
+			return lowerExpr(stmt)
 		}
 	}
 
 	func lowerExpr(expr Node?) Node? {
 		if expr == null { return null }
-		switch expr.kind {
-			case .StringInterp {
-				var si = expr as StringInterp
-				var i = 0
-				while i < si.parts.count {
-					var np = lowerExpr(si.parts[i])
-					if np != null { si.parts[i] = np }
-					i += 1
+		if expr is StringInterp {
+			var si = expr
+			var i = 0
+			while i < si.parts.count {
+				var np = lowerExpr(si.parts[i])
+				if np != null { si.parts[i] = np }
+				i += 1
+			}
+			return expr
+		} else if expr is ListLiteral {
+			var ll = expr
+			var i = 0
+			while i < ll.items.count {
+				var ni = lowerExpr(ll.items[i])
+				if ni != null { ll.items[i] = ni }
+				i += 1
+			}
+			return expr
+		} else if expr is HashTableLiteral {
+			var ht = expr
+			for ent in ht.entries {
+				var nk = lowerExpr(ent.key)
+				if nk != null { ent.key = nk }
+				var nv = lowerExpr(ent.value)
+				if nv != null { ent.value = nv }
+			}
+			return expr
+		} else if expr is TupleLiteral {
+			var tp = expr
+			for ent in tp.entries {
+				var nv = lowerExpr(ent.value)
+				if nv != null { ent.value = nv }
+			}
+			return expr
+		} else if expr is ParenExpr {
+			var pr = expr as ParenExpr
+			var ne = lowerExpr(pr.expr)
+			if ne != null { pr.expr = ne }
+			return expr
+		} else if expr is ClosureLiteral {
+			var cl = expr
+			var lb = lowerStmt(cl.body)
+			if lb != null { cl.body = lb }
+
+			var ck = ptrKey(cl)
+			if !closureMap.has(ck) { return expr }
+			var info = closureMap[ck]
+
+			var r = cl.range
+			var classUnitType = UnitType(info.className)
+			var closureSigType = cl.type
+			var retType Type = ctx.typeVoid
+			var paramTypes [Type] = []
+			if closureSigType != null && closureSigType is ClosureType {
+				var ct = closureSigType as ClosureType
+				paramTypes = ct.params
+				retType = ct.returnType
+			}
+
+			var rwb = rewriteCapturedIds(cl.body, info, classUnitType)
+			if rwb != null { cl.body = rwb }
+
+			var members [Node] = []
+			var ctorParams [FuncParam] = []
+			var ctorAssigns [Node] = []
+			var ctorArgs [Node] = []
+
+			for b in info.captures {
+				var fName = captureFieldName(b)
+				var fType = captureFieldType(b)
+				var fTL = TypeLiteral(r, fType)
+				var isGenField = b.isSelf || (b.isValueType && b.isParamOrForVar)
+
+				var fieldDecl = Decl(r, fName, fTL, null)
+				fieldDecl.type = fType
+				fieldDecl.isGenerated = isGenField
+				members.append(fieldDecl)
+
+				var cp = FuncParam(r, fName, fTL, null)
+				cp.isGenerated = isGenField
+				ctorParams.append(cp)
+
+				var selfId = ID(r, "self")
+				selfId.type = classUnitType
+				var lhs = MemberAccess(r, selfId, fName)
+				lhs.type = fType
+				lhs.isGenerated = isGenField
+				var rhs = ID(r, fName)
+				rhs.type = fType
+				rhs.isGenerated = isGenField
+				var asgn = Assign(r, lhs, rhs)
+				asgn.type = fType
+				ctorAssigns.append(asgn)
+
+				var argSym = if b.isSelf: "self" else: (if b.isValueType: b.boxVarName else: b.name)
+				var argId = ID(r, argSym)
+				argId.type = fType
+				if !b.isSelf && b.isValueType && b.isParamOrForVar {
+					argId.isGenerated = true
 				}
-				return expr
+				idToBinding[ptrKey(argId)] = b
+				ctorArgs.append(argId)
 			}
-			case .ListLiteral {
-				var ll = expr as ListLiteral
-				var i = 0
-				while i < ll.items.count {
-					var ni = lowerExpr(ll.items[i])
-					if ni != null { ll.items[i] = ni }
-					i += 1
+
+			members.append(CreateDecl(r, ctorParams, false, Block(r, ctorAssigns)))
+
+			var callParams [FuncParam] = []
+			var i = 0
+			while i < cl.params.count {
+				var pt Type
+				if i < paramTypes.count {
+					pt = paramTypes[i]
+				} else if cl.params[i].typeLiteral != null {
+					var ptl = cl.params[i].typeLiteral
+					pt = if ptl != null && ptl.type != null: ptl.type else: ctx.typeUnknown
+				} else {
+					pt = ctx.typeUnknown
 				}
-				return expr
+				callParams.append(FuncParam(
+					cl.params[i].range,
+					cl.params[i].name,
+					TypeLiteral(cl.params[i].range, pt),
+					null
+				))
+				i += 1
 			}
-			case .HashTableLiteral {
-				var ht = expr as HashTableLiteral
-				for ent in ht.entries {
-					var nk = lowerExpr(ent.key)
-					if nk != null { ent.key = nk }
-					var nv = lowerExpr(ent.value)
-					if nv != null { ent.value = nv }
+
+			var callBody = cl.body
+			if !(callBody is Block) {
+				var stmts [Node] = []
+				if ctx.isVoidType(retType) {
+					stmts.append(callBody)
+				} else {
+					stmts.append(Return(callBody.range, callBody))
 				}
-				return expr
+				callBody = Block(callBody.range, stmts)
 			}
-			case .TupleLiteral {
-				var tp = expr as TupleLiteral
-				for ent in tp.entries {
-					var nv = lowerExpr(ent.value)
-					if nv != null { ent.value = nv }
+
+			var callFn = FuncDecl(
+				r,
+				"call",
+				[],
+				callParams,
+				TypeLiteral(r, retType),
+				ctx.isErrorType(retType),
+				false,
+				false,
+				callBody
+			)
+			callFn.type = closureSigType
+			members.append(callFn)
+
+			var cls = ClassDecl(r, info.className, [], false, null, members)
+			cls.type = classUnitType
+			info.generatedClass = cls
+			pendingClasses.append(cls)
+
+			var calleeId = ID(r, info.className)
+			calleeId.type = classUnitType
+			var ctorCall = Call(r, calleeId, ctorArgs)
+			ctorCall.type = closureSigType
+			return ctorCall
+		} else if expr is BinOp {
+			var bo = expr
+			var nl = lowerExpr(bo.left)
+			if nl != null { bo.left = nl }
+			var nr = lowerExpr(bo.right)
+			if nr != null { bo.right = nr }
+			return expr
+		} else if expr is UnOp {
+			var uo = expr as UnOp
+			var ne = lowerExpr(uo.expr)
+			if ne != null { uo.expr = ne }
+			return expr
+		} else if expr is TypeCheck {
+			var tc = expr as TypeCheck
+			var ne = lowerExpr(tc.expr)
+			if ne != null { tc.expr = ne }
+			return expr
+		} else if expr is TypeCast {
+			var tc = expr as TypeCast
+			var ne = lowerExpr(tc.expr)
+			if ne != null { tc.expr = ne }
+			return expr
+		} else if expr is MemberAccess {
+			var ma = expr
+			var nt = lowerExpr(ma.target)
+			if nt != null { ma.target = nt }
+			return expr
+		} else if expr is GenericArgs {
+			var ga = expr
+			var nt = lowerExpr(ga.target)
+			if nt != null { ga.target = nt }
+			return expr
+		} else if expr is Call {
+			var c = expr
+			var isDirect = directFuncCallNodes.has(ptrKey(c))
+			var nc = lowerExpr(c.callee)
+			if nc != null { c.callee = nc }
+			var i = 0
+			while i < c.args.count {
+				var na = lowerExpr(c.args[i])
+				if na != null { c.args[i] = na }
+				i += 1
+			}
+			if !isDirect && c.callee.type != null {
+				var ct = ctx.canonicalizeType(c.callee.type)
+				if ct != null && ct is ClosureType {
+					var callAccess = MemberAccess(c.callee.range, c.callee, "call")
+					callAccess.type = ct
+					c.callee = callAccess
 				}
-				return expr
 			}
-			case .ParenExpr {
-				var pr = expr as ParenExpr
-				var ne = lowerExpr(pr.expr)
-				if ne != null { pr.expr = ne }
-				return expr
+			return expr
+		} else if expr is Subscript {
+			var sub = expr
+			var nt = lowerExpr(sub.target)
+			if nt != null { sub.target = nt }
+			var ni = lowerExpr(sub.index)
+			if ni != null { sub.index = ni }
+			return expr
+		} else if expr is ErrorPropagate {
+			var ep = expr as ErrorPropagate
+			var ne = lowerExpr(ep.expr)
+			if ne != null { ep.expr = ne }
+			return expr
+		} else if expr is ErrorOr {
+			var eo = expr as ErrorOr
+			var ne = lowerExpr(eo.expr)
+			if ne != null { eo.expr = ne }
+			var nh = lowerStmt(eo.handler)
+			if nh != null { eo.handler = nh }
+			return expr
+		} else if expr is If {
+			var ifn = expr
+			var nc = lowerExpr(ifn.condition)
+			if nc != null { ifn.condition = nc }
+			var nt = lowerStmt(ifn.thenBranch)
+			if nt != null { ifn.thenBranch = nt }
+			var eb = ifn.elseBranch
+			if eb != null {
+				ifn.elseBranch = lowerStmt(eb)
 			}
-			case .ClosureLiteral {
-				var cl = expr as ClosureLiteral
-				var lb = lowerStmt(cl.body)
-				if lb != null { cl.body = lb }
-
-				var ck = ptrKey(cl)
-				if !closureMap.has(ck) { return expr }
-				var info = closureMap[ck]
-
-				var r = cl.range
-				var classUnitType = UnitType(info.className)
-				var closureSigType = cl.type
-				var retType Type = ctx.typeVoid
-				var paramTypes [Type] = []
-				if closureSigType != null && closureSigType is ClosureType {
-					var ct = closureSigType as ClosureType
-					paramTypes = ct.params
-					retType = ct.returnType
+			return expr
+		} else if expr is Switch {
+			var sw = expr
+			var nt = lowerExpr(sw.target)
+			if nt != null { sw.target = nt }
+			for sc in sw.cases {
+				var j = 0
+				while j < sc.patterns.count {
+					var np = lowerExpr(sc.patterns[j])
+					if np != null { sc.patterns[j] = np }
+					j += 1
 				}
-
-				var rwb = rewriteCapturedIds(cl.body, info, classUnitType)
-				if rwb != null { cl.body = rwb }
-
-				var members [Node] = []
-				var ctorParams [FuncParam] = []
-				var ctorAssigns [Node] = []
-				var ctorArgs [Node] = []
-
-				for b in info.captures {
-					var fName = captureFieldName(b)
-					var fType = captureFieldType(b)
-					var fTL = TypeLiteral(r, fType)
-					var isGenField = b.isSelf || (b.isValueType && b.isParamOrForVar)
-
-					var fieldDecl = Decl(r, fName, fTL, null)
-					fieldDecl.type = fType
-					fieldDecl.isGenerated = isGenField
-					members.append(fieldDecl)
-
-					var cp = FuncParam(r, fName, fTL, null)
-					cp.isGenerated = isGenField
-					ctorParams.append(cp)
-
-					var selfId = ID(r, "self")
-					selfId.type = classUnitType
-					var lhs = MemberAccess(r, selfId, fName)
-					lhs.type = fType
-					lhs.isGenerated = isGenField
-					var rhs = ID(r, fName)
-					rhs.type = fType
-					rhs.isGenerated = isGenField
-					var asgn = Assign(r, lhs, rhs)
-					asgn.type = fType
-					ctorAssigns.append(asgn)
-
-					var argSym = if b.isSelf: "self" else: (if b.isValueType: b.boxVarName else: b.name)
-					var argId = ID(r, argSym)
-					argId.type = fType
-					if !b.isSelf && b.isValueType && b.isParamOrForVar {
-						argId.isGenerated = true
-					}
-					idToBinding[ptrKey(argId)] = b
-					ctorArgs.append(argId)
-				}
-
-				members.append(CreateDecl(r, ctorParams, false, Block(r, ctorAssigns)))
-
-				var callParams [FuncParam] = []
-				var i = 0
-				while i < cl.params.count {
-					var pt Type
-					if i < paramTypes.count {
-						pt = paramTypes[i]
-					} else if cl.params[i].typeLiteral != null {
-						var ptl = cl.params[i].typeLiteral
-						pt = if ptl != null && ptl.type != null: ptl.type else: ctx.typeUnknown
-					} else {
-						pt = ctx.typeUnknown
-					}
-					callParams.append(FuncParam(
-						cl.params[i].range,
-						cl.params[i].name,
-						TypeLiteral(cl.params[i].range, pt),
-						null
-					))
-					i += 1
-				}
-
-				var callBody = cl.body
-				if !(callBody is Block) {
-					var stmts [Node] = []
-					if ctx.isVoidType(retType) {
-						stmts.append(callBody)
-					} else {
-						stmts.append(Return(callBody.range, callBody))
-					}
-					callBody = Block(callBody.range, stmts)
-				}
-
-				var callFn = FuncDecl(
-					r,
-					"call",
-					[],
-					callParams,
-					TypeLiteral(r, retType),
-					ctx.isErrorType(retType),
-					false,
-					false,
-					callBody
-				)
-				callFn.type = closureSigType
-				members.append(callFn)
-
-				var cls = ClassDecl(r, info.className, [], false, null, members)
-				cls.type = classUnitType
-				info.generatedClass = cls
-				pendingClasses.append(cls)
-
-				var calleeId = ID(r, info.className)
-				calleeId.type = classUnitType
-				var ctorCall = Call(r, calleeId, ctorArgs)
-				ctorCall.type = closureSigType
-				return ctorCall
+				var nb = lowerStmt(sc.body)
+				if nb != null { sc.body = nb }
 			}
-			case .BinOp {
-				var bo = expr as BinOp
-				var nl = lowerExpr(bo.left)
-				if nl != null { bo.left = nl }
-				var nr = lowerExpr(bo.right)
-				if nr != null { bo.right = nr }
-				return expr
-			}
-			case .UnOp {
-				var uo = expr as UnOp
-				var ne = lowerExpr(uo.expr)
-				if ne != null { uo.expr = ne }
-				return expr
-			}
-			case .TypeCheck {
-				var tc = expr as TypeCheck
-				var ne = lowerExpr(tc.expr)
-				if ne != null { tc.expr = ne }
-				return expr
-			}
-			case .TypeCast {
-				var tc = expr as TypeCast
-				var ne = lowerExpr(tc.expr)
-				if ne != null { tc.expr = ne }
-				return expr
-			}
-			case .MemberAccess {
-				var ma = expr as MemberAccess
-				var nt = lowerExpr(ma.target)
-				if nt != null { ma.target = nt }
-				return expr
-			}
-			case .GenericArgs {
-				var ga = expr as GenericArgs
-				var nt = lowerExpr(ga.target)
-				if nt != null { ga.target = nt }
-				return expr
-			}
-			case .Call {
-				var c = expr as Call
-				var isDirect = directFuncCallNodes.has(ptrKey(c))
-				var nc = lowerExpr(c.callee)
-				if nc != null { c.callee = nc }
-				var i = 0
-				while i < c.args.count {
-					var na = lowerExpr(c.args[i])
-					if na != null { c.args[i] = na }
-					i += 1
-				}
-				if !isDirect && c.callee.type != null {
-					var ct = ctx.canonicalizeType(c.callee.type)
-					if ct != null && ct is ClosureType {
-						var callAccess = MemberAccess(c.callee.range, c.callee, "call")
-						callAccess.type = ct
-						c.callee = callAccess
-					}
-				}
-				return expr
-			}
-			case .Subscript {
-				var sub = expr as Subscript
-				var nt = lowerExpr(sub.target)
-				if nt != null { sub.target = nt }
-				var ni = lowerExpr(sub.index)
-				if ni != null { sub.index = ni }
-				return expr
-			}
-			case .ErrorPropagate {
-				var ep = expr as ErrorPropagate
-				var ne = lowerExpr(ep.expr)
-				if ne != null { ep.expr = ne }
-				return expr
-			}
-			case .ErrorOr {
-				var eo = expr as ErrorOr
-				var ne = lowerExpr(eo.expr)
-				if ne != null { eo.expr = ne }
-				var nh = lowerStmt(eo.handler)
-				if nh != null { eo.handler = nh }
-				return expr
-			}
-			case .If {
-				var ifn = expr as If
-				var nc = lowerExpr(ifn.condition)
-				if nc != null { ifn.condition = nc }
-				var nt = lowerStmt(ifn.thenBranch)
-				if nt != null { ifn.thenBranch = nt }
-				var eb = ifn.elseBranch
-				if eb != null {
-					ifn.elseBranch = lowerStmt(eb)
-				}
-				return expr
-			}
-			case .Switch {
-				var sw = expr as Switch
-				var nt = lowerExpr(sw.target)
-				if nt != null { sw.target = nt }
-				for sc in sw.cases {
-					var j = 0
-					while j < sc.patterns.count {
-						var np = lowerExpr(sc.patterns[j])
-						if np != null { sc.patterns[j] = np }
-						j += 1
-					}
-					var nb = lowerStmt(sc.body)
-					if nb != null { sc.body = nb }
-				}
-				return expr
-			}
-			case {
-				return expr
-			}
+			return expr
+		} else {
+			return expr
 		}
 	}
 
@@ -1664,7 +1495,7 @@ class LowerClosureImpl {
 		var modScope = newScope(null, null)
 		for r in roots {
 			if r is Source {
-				var src = r as Source
+				var src = r
 				for s in src.body {
 					predeclareTopLevel(modScope, s)
 				}
@@ -1672,7 +1503,7 @@ class LowerClosureImpl {
 		}
 		for r in roots {
 			if r is Source {
-				var src = r as Source
+				var src = r
 				for s in src.body {
 					analyzeStmt(modScope, null, s)
 				}
@@ -1680,7 +1511,7 @@ class LowerClosureImpl {
 		}
 		for r in roots {
 			if r is Source {
-				var src = r as Source
+				var src = r
 				var i = 0
 				while i < src.body.count {
 					var nb = boxAndRewriteStmt(src.body[i])
@@ -1691,7 +1522,7 @@ class LowerClosureImpl {
 		}
 		for r in roots {
 			if r is Source {
-				var src = r as Source
+				var src = r
 				var i = 0
 				while i < src.body.count {
 					var nl = lowerStmt(src.body[i])

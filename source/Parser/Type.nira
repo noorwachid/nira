@@ -1,41 +1,11 @@
-enum TypeKind {
-	Unknown,
-	Unit,
-	Member,
-	Generic,
-	Optional,
-	Error,
-	Array,
-	HashTable,
-	Paren,
-	Tuple,
-	Closure,
-	ConstInt,
-}
-
-func typeKindName(kind TypeKind) String {
-	switch kind {
-		case .Unknown { return "Unknown" }
-		case .Unit { return "Unit" }
-		case .Member { return "Member" }
-		case .Generic { return "Generic" }
-		case .Optional { return "Optional" }
-		case .Error { return "Error" }
-		case .Array { return "Array" }
-		case .HashTable { return "HashTable" }
-		case .Paren { return "Paren" }
-		case .Tuple { return "Tuple" }
-		case .Closure { return "Closure" }
-		case .ConstInt { return "ConstInt" }
-	}
-	return "Unknown"
-}
-
 open class Type {
-	var kind TypeKind
+	create() {
+	}
+}
 
-	create(kind TypeKind) {
-		self.kind = kind
+class UnknownType : Type {
+	create() {
+		base()
 	}
 }
 
@@ -43,7 +13,7 @@ class UnitType : Type {
 	var symbol String
 
 	create(symbol String) {
-		base(TypeKind.Unit)
+		base()
 		self.symbol = symbol
 	}
 }
@@ -53,7 +23,7 @@ class MemberType : Type {
 	var member String
 
 	create(baseType Type, member String) {
-		base(TypeKind.Member)
+		base()
 		self.baseType = baseType
 		self.member = member
 	}
@@ -64,7 +34,7 @@ class GenericType : Type {
 	var args [Type]
 
 	create(baseType Type, args [Type]) {
-		base(TypeKind.Generic)
+		base()
 		self.baseType = baseType
 		self.args = args
 	}
@@ -74,7 +44,7 @@ class OptionalType : Type {
 	var inner Type
 
 	create(inner Type) {
-		base(TypeKind.Optional)
+		base()
 		self.inner = inner
 	}
 }
@@ -83,7 +53,7 @@ class ErrorType : Type {
 	var inner Type?
 
 	create(inner Type?) {
-		base(TypeKind.Error)
+		base()
 		self.inner = inner
 	}
 }
@@ -92,7 +62,7 @@ class ArrayType : Type {
 	var element Type
 
 	create(element Type) {
-		base(TypeKind.Array)
+		base()
 		self.element = element
 	}
 }
@@ -102,7 +72,7 @@ class HashTableType : Type {
 	var value Type
 
 	create(key Type, value Type) {
-		base(TypeKind.HashTable)
+		base()
 		self.key = key
 		self.value = value
 	}
@@ -112,7 +82,7 @@ class ParenType : Type {
 	var inner Type
 
 	create(inner Type) {
-		base(TypeKind.Paren)
+		base()
 		self.inner = inner
 	}
 }
@@ -133,7 +103,7 @@ class TupleType : Type {
 	var elements [TupleTypeElement]
 
 	create(elements [TupleTypeElement]) {
-		base(TypeKind.Tuple)
+		base()
 		self.elements = elements
 	}
 }
@@ -143,7 +113,7 @@ class ClosureType : Type {
 	var returnType Type
 
 	create(params [Type], returnType Type) {
-		base(TypeKind.Closure)
+		base()
 		self.params = params
 		self.returnType = returnType
 	}
@@ -153,7 +123,7 @@ class ConstIntType : Type {
 	var value Int
 
 	create(value Int) {
-		base(TypeKind.ConstInt)
+		base()
 		self.value = value
 	}
 }

@@ -9,19 +9,19 @@ class TypeWriter {
 			return
 		}
 		if t is UnitType {
-			var u = t as UnitType
+			var u = t
 			buffer.append(u.symbol)
 			return
 		}
 		if t is MemberType {
-			var m = t as MemberType
+			var m = t
 			build(m.baseType)
 			buffer.append(".")
 			buffer.append(m.member)
 			return
 		}
 		if t is GenericType {
-			var g = t as GenericType
+			var g = t
 			build(g.baseType)
 			buffer.append("<")
 			var i = 0
@@ -34,13 +34,13 @@ class TypeWriter {
 			return
 		}
 		if t is OptionalType {
-			var o = t as OptionalType
+			var o = t
 			build(o.inner)
 			buffer.append("?")
 			return
 		}
 		if t is ErrorType {
-			var e = t as ErrorType
+			var e = t
 			if e.inner != null {
 				build(e.inner)
 			}
@@ -48,14 +48,14 @@ class TypeWriter {
 			return
 		}
 		if t is ArrayType {
-			var a = t as ArrayType
+			var a = t
 			buffer.append("[")
 			build(a.element)
 			buffer.append("]")
 			return
 		}
 		if t is HashTableType {
-			var h = t as HashTableType
+			var h = t
 			buffer.append("[")
 			build(h.key)
 			buffer.append(": ")
@@ -64,14 +64,14 @@ class TypeWriter {
 			return
 		}
 		if t is ParenType {
-			var p = t as ParenType
+			var p = t
 			buffer.append("(")
 			build(p.inner)
 			buffer.append(")")
 			return
 		}
 		if t is TupleType {
-			var tp = t as TupleType
+			var tp = t
 			buffer.append("(")
 			var i = 0
 			while i < tp.elements.count {
@@ -91,7 +91,7 @@ class TypeWriter {
 			return
 		}
 		if t is ClosureType {
-			var cl = t as ClosureType
+			var cl = t
 			buffer.append("(")
 			var i = 0
 			while i < cl.params.count {
@@ -104,7 +104,7 @@ class TypeWriter {
 			return
 		}
 		if t is ConstIntType {
-			var ci = t as ConstIntType
+			var ci = t
 			buffer.append("\{ci.value}")
 			return
 		}
