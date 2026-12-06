@@ -34,20 +34,26 @@ class ModuleSourceInput {
 }
 
 class AnalysisResult {
-	var root Node? = null
-	var importedFiles [ModuleSourceInput] = []
-	var errors [SemanticError] = []
+	var root Node?
+	var importedFiles [ModuleSourceInput]
+	var errors [SemanticError]
 
 	create() {
+		self.root = null
+		self.importedFiles = []
+		self.errors = []
 	}
 }
 
 class ModuleAnalysisResult {
-	var files [ModuleSourceInput] = []
-	var importedFiles [ModuleSourceInput] = []
-	var errors [SemanticError] = []
+	var files [ModuleSourceInput]
+	var importedFiles [ModuleSourceInput]
+	var errors [SemanticError]
 
 	create() {
+		self.files = []
+		self.importedFiles = []
+		self.errors = []
 	}
 }
 
@@ -57,6 +63,7 @@ enum SymbolKind {
 	Param,
 	Func,
 	Class,
+	Interface,
 	Struct,
 	Union,
 	Enum,
@@ -83,18 +90,28 @@ class SymbolInfo {
 	var name String
 	var kind SymbolKind
 	var range Range
-	var declNode Node? = null
-	var type Type? = null
-	var memberScope Scope? = null
-	var declScopeRef WeakRef<Scope> = WeakRef<Scope>()
-	var modulePath [String] = []
-	var ownerTypeName String = ""
-	var isOpen Bool = false
-	var isOverride Bool = false
-	var isForeign Bool = false
-	var isInitializing Bool = false
+	var declNode Node?
+	var type Type?
+	var memberScope Scope?
+	var declScopeRef WeakRef<Scope>
+	var modulePath [String]
+	var ownerTypeName String
+	var isOpen Bool
+	var isOverride Bool
+	var isForeign Bool
+	var isInitializing Bool
 
 	create(name String, kind SymbolKind, range Range) {
+		self.declNode = null
+		self.type = null
+		self.memberScope = null
+		self.declScopeRef = WeakRef<Scope>()
+		self.modulePath = []
+		self.ownerTypeName = ""
+		self.isOpen = false
+		self.isOverride = false
+		self.isForeign = false
+		self.isInitializing = false
 		self.name = name
 		self.kind = kind
 		self.range = range
@@ -116,11 +133,14 @@ class SymbolInfo {
 class Scope {
 	var kind ScopeKind
 	var parent Scope?
-	var ownerTypeRef WeakRef<SymbolInfo> = WeakRef<SymbolInfo>()
-	var ownerFuncRef WeakRef<SymbolInfo> = WeakRef<SymbolInfo>()
-	var symbols [String: SymbolInfo] = [:]
+	var ownerTypeRef WeakRef<SymbolInfo>
+	var ownerFuncRef WeakRef<SymbolInfo>
+	var symbols [String: SymbolInfo]
 
 	create(kind ScopeKind, parent Scope? = null) {
+		self.ownerTypeRef = WeakRef<SymbolInfo>()
+		self.ownerFuncRef = WeakRef<SymbolInfo>()
+		self.symbols = [:]
 		self.kind = kind
 		self.parent = parent
 	}
@@ -169,10 +189,12 @@ class ModuleEntry {
 	var fullName String
 	var path [String]
 	var scope Scope
-	var astRoots [Node] = []
-	var filePaths [String] = []
+	var astRoots [Node]
+	var filePaths [String]
 
 	create(fullName String, path [String], scope Scope) {
+		self.astRoots = []
+		self.filePaths = []
 		self.fullName = fullName
 		self.path = path
 		self.scope = scope
@@ -187,29 +209,46 @@ func isGenericTypeAliasSym(sym SymbolInfo?) Bool {
 }
 
 class AnalyzerContext {
-	var errors [SemanticError] = []
-	var currentFilePath String = ""
+	var errors [SemanticError]
+	var currentFilePath String
 
 	var builtinScope Scope
 	var foreignScope Scope
 	var rootScope Scope
-	var moduleScopes [String: Scope] = [:]
-	var loadedModules [ModuleEntry] = []
+	var moduleScopes [String: Scope]
+	var loadedModules [ModuleEntry]
 
-	var typeUnknown Type = UnknownType()
-	var typeVoid Type = UnitType("Void")
-	var typeNull Type = UnitType("Null")
-	var typeBool Type = UnitType("Bool")
-	var typeByte Type = UnitType("Byte")
-	var typeInt Type = UnitType("Int")
-	var typeFloat Type = UnitType("Float")
-	var typeString Type = UnitType("String")
-	var typeError Type = UnitType("Error")
+	var typeUnknown Type
+	var typeVoid Type
+	var typeNull Type
+	var typeBool Type
+	var typeByte Type
+	var typeInt Type
+	var typeFloat Type
+	var typeString Type
+	var typeError Type
+	var typeAny Type
 
-	var globalTypes [String: SymbolInfo] = [:]
-	var typeAliases [String: SymbolInfo] = [:]
+	var globalTypes [String: SymbolInfo]
+	var typeAliases [String: SymbolInfo]
 
 	create() {
+		self.errors = []
+		self.currentFilePath = ""
+		self.moduleScopes = [:]
+		self.loadedModules = []
+		self.typeUnknown = UnknownType()
+		self.typeVoid = UnitType("Void")
+		self.typeNull = UnitType("Null")
+		self.typeBool = UnitType("Bool")
+		self.typeByte = UnitType("Byte")
+		self.typeInt = UnitType("Int")
+		self.typeFloat = UnitType("Float")
+		self.typeString = UnitType("String")
+		self.typeError = UnitType("Error")
+		self.typeAny = UnitType("Any")
+		self.globalTypes = [:]
+		self.typeAliases = [:]
 		var bScope = Scope(ScopeKind.Global, null)
 		var fScope = Scope(ScopeKind.Foreign, bScope)
 		var rScope = Scope(ScopeKind.Global, fScope)
@@ -278,14 +317,18 @@ class AnalyzerContext {
 		addBuiltinTypeHelper("Float32", UnitType("Float32"))
 		addBuiltinTypeHelper("Float64", UnitType("Float64"))
 
-		var strSym = addBuiltinTypeHelper("String", typeString)
-		addTypeFieldHelper(strSym, "count", typeInt)
-		addTypeMethodHelper(strSym, "append", [typeString], typeVoid)
-		addTypeMethodHelper(strSym, "appendByte", [typeByte], typeVoid)
-		addTypeMethodHelper(strSym, "slice", [typeInt, typeInt], typeString)
-		addTypeMethodHelper(strSym, "startsWith", [typeString], typeBool)
-		addTypeMethodHelper(strSym, "endsWith", [typeString], typeBool)
-		addTypeMethodHelper(strSym, "compare", [typeString], typeInt)
+		addBuiltinTypeHelper("String", typeString)
+		addBuiltinTypeHelper("Any", typeAny)
+		var strSym = builtinScope.lookupLocal("String")
+		if strSym != null {
+			addTypeFieldHelper(strSym, "count", typeInt)
+			addTypeMethodHelper(strSym, "append", [typeString], typeVoid)
+			addTypeMethodHelper(strSym, "appendByte", [typeByte], typeVoid)
+			addTypeMethodHelper(strSym, "slice", [typeInt, typeInt], typeString)
+			addTypeMethodHelper(strSym, "startsWith", [typeString], typeBool)
+			addTypeMethodHelper(strSym, "endsWith", [typeString], typeBool)
+			addTypeMethodHelper(strSym, "compare", [typeString], typeInt)
+		}
 
 		var errSym = addBuiltinTypeHelper("Error", typeError)
 		errSym.kind = SymbolKind.Class
@@ -1081,6 +1124,45 @@ class AnalyzerContext {
 		return null
 	}
 
+	func isAnyType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		return c != null && c is UnitType && c.symbol == "Any"
+	}
+
+	func isInterfaceType(t Type?, scope Scope? = null) Bool {
+		var sym = resolveTypeSymbol(t, scope)
+		return sym != null && sym.kind == SymbolKind.Interface
+	}
+
+	func classImplementsInterface(clSym SymbolInfo?, ifaceSym SymbolInfo?) Bool {
+		if clSym == null || ifaceSym == null { return false }
+		var cur SymbolInfo? = clSym
+		var guard = 0
+		while cur != null && guard < 64 {
+			guard += 1
+			if cur.declNode != null && cur.declNode is ClassDecl {
+				var cl = cur.declNode as ClassDecl
+				var ds = cur.getDeclScope()
+				var lookupSc Scope? = if ds != null: ds else: rootScope
+				for it in cl.interfaces {
+					if it.type != null {
+						var iSym = resolveTypeSymbol(it.type, lookupSc)
+						if iSym != null && iSym.name == ifaceSym.name && iSym.kind == SymbolKind.Interface &&
+							joinModulePath(iSym.modulePath) == joinModulePath(ifaceSym.modulePath) {
+							return true
+						}
+					}
+				}
+				if cl.baseType != null && cl.baseType.type != null {
+					cur = resolveTypeSymbol(cl.baseType.type, lookupSc)
+					continue
+				}
+			}
+			break
+		}
+		return false
+	}
+
 	func isManagedType(t Type?, scope Scope? = null) Bool {
 		var visited [String: Bool] = [:]
 		return isManagedTypeImpl(t, scope, visited)
@@ -1105,7 +1187,7 @@ class AnalyzerContext {
 		if c is UnitType || c is MemberType || c is GenericType {
 			if c is UnitType {
 				var name = c.symbol
-				if name == "String" || name == "Error" { return true }
+				if name == "String" || name == "Error" || name == "Any" { return true }
 			}
 			if c is GenericType {
 				if c.baseType is UnitType {
@@ -1116,7 +1198,7 @@ class AnalyzerContext {
 			}
 			var sym = resolveTypeSymbol(c, scope)
 			if sym == null { return false }
-			if sym.kind == SymbolKind.Class { return true }
+			if sym.kind == SymbolKind.Class || sym.kind == SymbolKind.Interface { return true }
 			if sym.kind == SymbolKind.Struct && sym.declNode != null && sym.declNode is StructDecl {
 				var st = sym.declNode as StructDecl
 				if st.name == "Array" || st.name == "HashTable" || st.name == "WeakRef" { return true }
@@ -1218,6 +1300,9 @@ class AnalyzerContext {
 
 		if ct is UnknownType || cv is UnknownType { return true }
 		if typeEquals(ct, cv) { return true }
+		if isAnyType(ct) {
+			return !isVoidType(cv) && !isErrorType(cv)
+		}
 
 		if ct is OptionalType {
 			if typeEquals(cv, typeNull) { return true }
@@ -1246,6 +1331,9 @@ class AnalyzerContext {
 		var valueSym = resolveTypeSymbol(cv)
 		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.Class && valueSym.kind == SymbolKind.Class {
 			if isAssignableTypeChain(ct, cv) { return true }
+		}
+		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.Interface && valueSym.kind == SymbolKind.Class {
+			if classImplementsInterface(valueSym, targetSym) { return true }
 		}
 
 		if (typeEquals(ct, typeBool) && isCBoolType(cv)) || (isCBoolType(ct) && typeEquals(cv, typeBool)) {

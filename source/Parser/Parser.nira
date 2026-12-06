@@ -23,12 +23,16 @@ class StringSegment {
 }
 
 class Parser {
-	var root Node? = null
-	var tokens [Token] = []
-	var errors [SyntaxError] = []
-	var index Int = 0
+	var root Node?
+	var tokens [Token]
+	var errors [SyntaxError]
+	var index Int
 
 	create() {
+		self.root = null
+		self.tokens = []
+		self.errors = []
+		self.index = 0
 	}
 
 	func parseContent(content [Byte], debugTokens Bool = false) {
@@ -96,6 +100,7 @@ class Parser {
 				}
 			}
 			if isSym("class") { return parseClassDecl(false, get().range) }
+			if isSym("interface") { return parseInterfaceDecl() }
 			if isSym("struct") { return parseStructDecl() }
 			if isSym("union") { return parseUnionDecl() }
 			if isSym("enum") { return parseEnumDecl() }
@@ -592,7 +597,7 @@ class Parser {
 		return DestroyDecl(mergeRange(startR, body.range), body)
 	}
 
-	func parseTypeMembers() (ok Bool, items [Node], endR Range) {
+	func parseTypeMembers(allowBodyless Bool = false) (ok Bool, items [Node], endR Range) {
 		var members [Node] = []
 		if !bound() || !isKind(TokenKind.CurlyOpen) {
 			var errR = if bound(): get().range else: lastTokenRange()
@@ -611,7 +616,7 @@ class Parser {
 				} else if isSym("destroy") {
 					member = parseDestroyDecl()
 				} else if isSym("func") {
-					member = parseFuncDecl(false, false, false, false, Range())
+					member = parseFuncDecl(false, false, allowBodyless, false, Range())
 				} else if isSym("open") && peekIsSymbol(1, "func") {
 					var openR = get().range
 					advanceSkipNL()
@@ -694,17 +699,48 @@ class Parser {
 		if !tpRes.ok { return null }
 
 		var baseType TypeLiteral? = null
+		var parents [TypeLiteral] = []
 		if bound() && isKind(TokenKind.Colon) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
-			baseType = parseTypeLiteral()
-			if baseType == null { return null }
+			while true {
+				var pt = parseTypeLiteral()
+				if pt == null { return null }
+				parents.append(pt)
+				if bound() && isKind(TokenKind.Comma) {
+					if !advanceSkipNLBound("unexpected end of line") { return null }
+					continue
+				}
+				break
+			}
+			if parents.count > 0 {
+				baseType = parents[0]
+			}
 		}
 
 		skipNL()
 		var memRes = parseTypeMembers()
 		if !memRes.ok { return null }
 
-		return ClassDecl(mergeRange(startR, memRes.endR), name, tpRes.items, isOpen, baseType, memRes.items)
+		var cl = ClassDecl(mergeRange(startR, memRes.endR), name, tpRes.items, isOpen, baseType, memRes.items)
+		cl.parents = parents
+		return cl
+	}
+
+	func parseInterfaceDecl() Node? {
+		var startR = get().range
+		if !advanceSkipNLBound("unexpected end of line") { return null }
+		if !expectKind(TokenKind.Symbol, "expect interface name") { return null }
+		var name = get().content
+		advance()
+
+		var tpRes = parseTypeParams()
+		if !tpRes.ok { return null }
+
+		skipNL()
+		var memRes = parseTypeMembers(true)
+		if !memRes.ok { return null }
+
+		return InterfaceDecl(mergeRange(startR, memRes.endR), name, tpRes.items, memRes.items)
 	}
 
 	func parseEnumDecl() Node? {

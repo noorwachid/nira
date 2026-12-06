@@ -13,21 +13,33 @@ class NarrowFact {
 class PassTypeCheck {
 	var ctx AnalyzerContext
 
-	var currentOwnerType SymbolInfo? = null
-	var currentReturnType Type? = null
-	var currentCanThrow Bool = true
-	var inFunction Bool = false
-	var narrowStack [NarrowFact] = []
-	var collectedReturnTypes [Type] = []
+	var currentOwnerType SymbolInfo?
+	var currentReturnType Type?
+	var currentCanThrow Bool
+	var inFunction Bool
+	var narrowStack [NarrowFact]
+	var collectedReturnTypes [Type]
 
-	var materializedTypes [String: SymbolInfo] = [:]
-	var materializedFuncs [String: Type] = [:]
-	var materializedTopDecls [Node] = []
-	var checkedTopDecls [String: Bool] = [:]
-	var checkingTopDecls [String: Bool] = [:]
-	var knownNodes [Node] = []
+	var materializedTypes [String: SymbolInfo]
+	var materializedFuncs [String: Type]
+	var materializedTopDecls [Node]
+	var checkedTopDecls [String: Bool]
+	var checkingTopDecls [String: Bool]
+	var knownNodes [Node]
 
 	create(ctx AnalyzerContext) {
+		self.currentOwnerType = null
+		self.currentReturnType = null
+		self.currentCanThrow = true
+		self.inFunction = false
+		self.narrowStack = []
+		self.collectedReturnTypes = []
+		self.materializedTypes = [:]
+		self.materializedFuncs = [:]
+		self.materializedTopDecls = []
+		self.checkedTopDecls = [:]
+		self.checkingTopDecls = [:]
+		self.knownNodes = []
 		self.ctx = ctx
 	}
 
@@ -114,10 +126,13 @@ class PassTypeCheck {
 			}
 			return
 		}
-		if stmt is ClassDecl || stmt is StructDecl || stmt is UnionDecl {
+		if stmt is ClassDecl || stmt is InterfaceDecl || stmt is StructDecl || stmt is UnionDecl {
 			var name = ""
 			var members [Node] = []
 			if stmt is ClassDecl {
+				name = stmt.name
+				members = stmt.members
+			} else if stmt is InterfaceDecl {
 				name = stmt.name
 				members = stmt.members
 			} else if stmt is StructDecl {
@@ -215,7 +230,7 @@ class PassTypeCheck {
 				var i = 0
 				while i < src.body.count {
 					var s = src.body[i]
-					if s is ClassDecl || s is StructDecl || s is UnionDecl || s is FuncDecl {
+					if s is ClassDecl || s is InterfaceDecl || s is StructDecl || s is UnionDecl || s is FuncDecl {
 						var checked = checkStmt(scope, s)
 						if checked != null { src.body[i] = checked }
 					}
@@ -236,7 +251,7 @@ class PassTypeCheck {
 				while i < src.body.count {
 					var s = src.body[i]
 					if !(s is TypeAliasDecl) && !(s is EnumDecl) && !(s is ForeignDecl) && !(s is Decl) &&
-						!(s is ClassDecl) && !(s is StructDecl) && !(s is UnionDecl) && !(s is FuncDecl) {
+						!(s is ClassDecl) && !(s is InterfaceDecl) && !(s is StructDecl) && !(s is UnionDecl) && !(s is FuncDecl) {
 						var checked = checkStmt(scope, s)
 						if checked != null { src.body[i] = checked }
 					}
@@ -398,7 +413,7 @@ class PassTypeCheck {
 			var checkedBody = checkBlockWithScope(loopScope, stmt.body)
 			if checkedBody != null { stmt.body = checkedBody }
 			return stmt
-		} else if stmt is FuncDecl { return checkFuncDecl(scope, stmt) } else if stmt is CreateDecl { return checkCreateDecl(scope, stmt) } else if stmt is DestroyDecl { return checkDestroyDecl(scope, stmt) } else if stmt is PropertyDecl { return checkPropertyDecl(scope, stmt) } else if stmt is ClassDecl { return checkClassDecl(scope, stmt) } else if stmt is StructDecl { return checkStructDecl(scope, stmt) } else if stmt is UnionDecl { return checkUnionDecl(scope, stmt) } else if stmt is EnumDecl {
+		} else if stmt is FuncDecl { return checkFuncDecl(scope, stmt) } else if stmt is CreateDecl { return checkCreateDecl(scope, stmt) } else if stmt is DestroyDecl { return checkDestroyDecl(scope, stmt) } else if stmt is PropertyDecl { return checkPropertyDecl(scope, stmt) } else if stmt is ClassDecl { return checkClassDecl(scope, stmt) } else if stmt is InterfaceDecl { return checkInterfaceDecl(scope, stmt) } else if stmt is StructDecl { return checkStructDecl(scope, stmt) } else if stmt is UnionDecl { return checkUnionDecl(scope, stmt) } else if stmt is EnumDecl {
 			for em in stmt.members {
 				if em.value != null {
 					em.value = checkExpr(scope, em.value, ctx.typeInt)
@@ -754,17 +769,67 @@ class PassTypeCheck {
 			}
 		}
 
+		for it in cl.interfaces {
+			if it.type != null {
+				var cit = ctx.canonicalizeType(it.type, scope)
+				if cit != null { it.type = cit }
+			}
+		}
+
 		var savedOwner = currentOwnerType
 		currentOwnerType = sym
 
 		var i = 0
 		while i < cl.members.count {
+			if cl.members[i] is Decl {
+				var fd = cl.members[i] as Decl
+				if fd.value != null && !fd.isGenerated {
+					ctx.reportError(fd.range, "field initialization is not allowed; initialize in 'create'")
+				}
+			}
 			var cm = checkStmt(typeScope, cl.members[i])
 			if cm != null { cl.members[i] = cm }
 			i += 1
 		}
 
+		if sym != null {
+			for it in cl.interfaces {
+				if it.type != null {
+					var iSym = ctx.resolveTypeSymbol(it.type, scope)
+					if iSym != null && iSym.kind == SymbolKind.Interface && iSym.declNode != null && iSym.declNode is InterfaceDecl {
+						var idl = iSym.declNode as InterfaceDecl
+						for im in idl.members {
+							if im is FuncDecl {
+								var implMem = ctx.lookupMemberInType(sym, im.name)
+								if implMem == null || implMem.kind != SymbolKind.Func {
+									ctx.reportError(cl.range, "class '\{cl.name}' does not implement interface method '\{idl.name}.\{im.name}'")
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
 		currentOwnerType = savedOwner
+		return node
+	}
+
+	func checkInterfaceDecl(scope Scope, node Node) Node {
+		var iface = node as InterfaceDecl
+		var sym = scope.lookupLocal(iface.name)
+		if sym != null && sym.type != null {
+			iface.type = sym.type
+		}
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		for m in iface.members {
+			if m is FuncDecl {
+				var mSym = typeScope.lookupLocal(m.name)
+				if mSym != null && mSym.type != null {
+					m.type = mSym.type
+				}
+			}
+		}
 		return node
 	}
 
@@ -787,6 +852,12 @@ class PassTypeCheck {
 
 		var i = 0
 		while i < st.members.count {
+			if st.members[i] is Decl {
+				var fd = st.members[i] as Decl
+				if fd.value != null && !fd.isGenerated {
+					ctx.reportError(fd.range, "field initialization is not allowed; initialize in 'create'")
+				}
+			}
 			var cm = checkStmt(typeScope, st.members[i])
 			if cm != null { st.members[i] = cm }
 			i += 1

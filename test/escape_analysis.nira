@@ -1,0 +1,35 @@
+import OS
+
+class BoxedVal {
+    var x Int
+    var s String
+    create(x Int, s String) {
+        self.x = x
+        self.s = s
+    }
+}
+
+func main() {
+    # 1. Stack-allocated non-escaping class instance
+    var b = BoxedVal(42, "hello")
+    var v = b.x
+
+    # 2. Constant string interpolation (no release on const strings)
+    var msg = "val=\{v}, flag=\{true}"
+
+    # 3. Unique array & hashtable (skip COW check) vs shared array (COW check)
+    var arr [Int] = []
+    arr.append(1)
+    arr.append(2)
+    arr[0] = 10
+
+    var shared = arr
+    shared.append(3)
+
+    var ht [String: Int] = [:]
+    ht["a"] = 5
+    ht.remove("a")
+
+    OS.writeStdout("\{msg} arr0=\{arr[0]} len=\{arr.count} sh=\{shared.count}\n")
+}
+main()

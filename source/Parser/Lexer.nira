@@ -149,16 +149,24 @@ struct Token {
 }
 
 class Lexer {
-	var tokens [Token] = []
-	var index Int = 0
-	var indexMarked Int = 0
-	var line Int = 0
-	var lineMarked Int = 0
-	var column Int = 0
-	var columnMarked Int = 0
-	var source String = ""
+	var tokens [Token]
+	var index Int
+	var indexMarked Int
+	var line Int
+	var lineMarked Int
+	var column Int
+	var columnMarked Int
+	var source String
 
 	create() {
+		self.tokens = []
+		self.index = 0
+		self.indexMarked = 0
+		self.line = 0
+		self.lineMarked = 0
+		self.column = 0
+		self.columnMarked = 0
+		self.source = ""
 	}
 
 	func setSource(s String) {

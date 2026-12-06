@@ -5,10 +5,12 @@ enum NodeWriterShape {
 }
 
 class NodeWriter {
-	var stack [NodeWriterShape] = []
-	var buf String = ""
+	var stack [NodeWriterShape]
+	var buf String
 
 	create() {
+		self.stack = []
+		self.buf = ""
 	}
 
 	func render(node Node?) {
@@ -318,6 +320,11 @@ class NodeWriter {
 			if node.baseType != null { fieldNode("baseType", node.baseType) }
 			fieldNodes("members", node.members)
 			endNode()
+		} else if node is InterfaceDecl {
+			beginNode(node)
+			fieldStr("name", node.name)
+			emitList(node.members)
+			endNode()
 		} else if node is EnumDecl {
 			beginNode(node)
 			fieldStr("name", node.name)
@@ -617,6 +624,7 @@ class NodeWriter {
 		if node is StructDecl { return "StructDecl" }
 		if node is UnionDecl { return "UnionDecl" }
 		if node is ClassDecl { return "ClassDecl" }
+		if node is InterfaceDecl { return "InterfaceDecl" }
 		if node is EnumDecl { return "EnumDecl" }
 		if node is TypeAliasDecl { return "TypeAliasDecl" }
 		if node is ForeignDecl { return "ForeignDecl" }

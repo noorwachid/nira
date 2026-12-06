@@ -1,7 +1,8 @@
 class TypeWriter {
-	var buffer String = ""
+	var buffer String
 
 	create() {
+		self.buffer = ""
 	}
 
 	func build(t Type?) {

@@ -1,6 +1,6 @@
 struct Pos {
-	var line Int = 0
-	var column Int = 0
+	var line Int
+	var column Int
 
 	create(line Int = 0, column Int = 0) {
 		self.line = line

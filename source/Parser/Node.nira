@@ -66,13 +66,18 @@ func opName(op Op) String {
 
 open class Node {
 	var range Range
-	var type Type? = null
-	var isGenerated Bool = false
-	var astId Int = 0
-	var isStackAlloc Bool = false
-	var isUniqueTarget Bool = false
+	var type Type?
+	var isGenerated Bool
+	var astId Int
+	var isStackAlloc Bool
+	var isUniqueTarget Bool
 
 	create(range Range) {
+		self.type = null
+		self.isGenerated = false
+		self.astId = 0
+		self.isStackAlloc = false
+		self.isUniqueTarget = false
 		self.range = range
 	}
 }
@@ -509,9 +514,10 @@ class FuncParam {
 	var name String
 	var typeLiteral TypeLiteral?
 	var defaultValue Node?
-	var isGenerated Bool = false
+	var isGenerated Bool
 
 	create(range Range, name String, typeLiteral TypeLiteral?, defaultValue Node? = null) {
+		self.isGenerated = false
 		self.range = range
 		self.name = name
 		self.typeLiteral = typeLiteral
@@ -522,8 +528,8 @@ class FuncParam {
 class FuncDecl : Node {
 	var name String
 	var typeParams [String]
-	var materializedTypeArgs [Type] = []
-	var modulePath [String] = []
+	var materializedTypeArgs [Type]
+	var modulePath [String]
 	var params [FuncParam]
 	var returnType TypeLiteral?
 	var canThrow Bool
@@ -543,6 +549,8 @@ class FuncDecl : Node {
 		body Node
 	) {
 		base(range)
+		self.materializedTypeArgs = []
+		self.modulePath = []
 		self.name = name
 		self.typeParams = typeParams
 		self.params = params
@@ -612,12 +620,14 @@ class PropertyDecl : Node {
 class StructDecl : Node {
 	var name String
 	var typeParams [String]
-	var materializedTypeArgs [Type] = []
-	var modulePath [String] = []
+	var materializedTypeArgs [Type]
+	var modulePath [String]
 	var members [Node]
 
 	create(range Range, name String, typeParams [String], members [Node]) {
 		base(range)
+		self.materializedTypeArgs = []
+		self.modulePath = []
 		self.name = name
 		self.typeParams = typeParams
 		self.members = members
@@ -626,11 +636,12 @@ class StructDecl : Node {
 
 class UnionDecl : Node {
 	var name String
-	var modulePath [String] = []
+	var modulePath [String]
 	var members [Node]
 
 	create(range Range, name String, members [Node]) {
 		base(range)
+		self.modulePath = []
 		self.name = name
 		self.members = members
 	}
@@ -639,10 +650,12 @@ class UnionDecl : Node {
 class ClassDecl : Node {
 	var name String
 	var typeParams [String]
-	var materializedTypeArgs [Type] = []
-	var modulePath [String] = []
+	var materializedTypeArgs [Type]
+	var modulePath [String]
 	var isOpen Bool
 	var baseType TypeLiteral?
+	var parents [TypeLiteral]
+	var interfaces [TypeLiteral]
 	var members [Node]
 
 	create(
@@ -654,10 +667,34 @@ class ClassDecl : Node {
 		members [Node]
 	) {
 		base(range)
+		self.materializedTypeArgs = []
+		self.modulePath = []
+		self.parents = []
+		self.interfaces = []
 		self.name = name
 		self.typeParams = typeParams
 		self.isOpen = isOpen
 		self.baseType = baseType
+		self.members = members
+	}
+}
+
+class InterfaceDecl : Node {
+	var name String
+	var typeParams [String]
+	var modulePath [String]
+	var members [Node]
+
+	create(
+		range Range,
+		name String,
+		typeParams [String],
+		members [Node]
+	) {
+		base(range)
+		self.modulePath = []
+		self.name = name
+		self.typeParams = typeParams
 		self.members = members
 	}
 }

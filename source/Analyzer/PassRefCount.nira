@@ -25,16 +25,23 @@ class RcScope {
 }
 
 class RcHoistState {
-	var stmts [Node] = []
-	var tempVars [RcVar] = []
+	var stmts [Node]
+	var tempVars [RcVar]
+
+	create() {
+		self.stmts = []
+		self.tempVars = []
+	}
 }
 
 class PassRefCount {
 	var ctx AnalyzerContext
-	var tempCounter Int = 0
-	var scopeStack [RcScope] = []
+	var tempCounter Int
+	var scopeStack [RcScope]
 
 	create(ctx AnalyzerContext) {
+		self.tempCounter = 0
+		self.scopeStack = []
 		self.ctx = ctx
 	}
 
@@ -438,7 +445,7 @@ class PassRefCount {
 			var s = stmts[i]
 			state.tempVars = []
 
-			if s is Import || s is FuncDecl || s is ClassDecl || s is StructDecl || s is UnionDecl || s is EnumDecl || s is TypeAliasDecl || s is ForeignDecl {
+			if s is Import || s is FuncDecl || s is ClassDecl || s is InterfaceDecl || s is StructDecl || s is UnionDecl || s is EnumDecl || s is TypeAliasDecl || s is ForeignDecl {
 				processTopDecl(s)
 				state.stmts.append(s)
 			} else if s is Block {

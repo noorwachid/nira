@@ -4,16 +4,24 @@ import Analyzer
 import Generator.C
 
 class BuildOptions {
-	var path String = ""
-	var outPath String = ""
-	var emitAst Bool = false
-	var astStage AstStage = AstStage.RefCount
-	var emitC Bool = false
-	var release Bool = false
-	var debug Bool = false
-	var linkLibs [String] = []
+	var path String
+	var outPath String
+	var emitAst Bool
+	var astStage AstStage
+	var emitC Bool
+	var release Bool
+	var debug Bool
+	var linkLibs [String]
 
 	create() {
+		self.path = ""
+		self.outPath = ""
+		self.emitAst = false
+		self.astStage = AstStage.RefCount
+		self.emitC = false
+		self.release = false
+		self.debug = false
+		self.linkLibs = []
 	}
 }
 

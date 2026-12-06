@@ -3,13 +3,13 @@ import Parser
 class VarBinding {
 	var name String
 	var type Type?
-	var isValueType Bool = false
-	var isCaptured Bool = false
-	var isParamOrForVar Bool = false
-	var isSelf Bool = false
-	var boxVarName String = ""
-	var declNode Node? = null
-	var closureDepth Int = 0
+	var isValueType Bool
+	var isCaptured Bool
+	var isParamOrForVar Bool
+	var isSelf Bool
+	var boxVarName String
+	var declNode Node?
+	var closureDepth Int
 
 	create(
 		name String,
@@ -19,6 +19,9 @@ class VarBinding {
 		declNode Node?,
 		closureDepth Int
 	) {
+		self.isValueType = false
+		self.isCaptured = false
+		self.boxVarName = ""
 		self.name = name
 		self.type = type
 		self.isParamOrForVar = isParamOrForVar
@@ -30,14 +33,20 @@ class VarBinding {
 
 class ClosureInfo {
 	var node ClosureLiteral
-	var id Int = 0
-	var className String = ""
-	var depth Int = 0
-	var parent ClosureInfo? = null
-	var captures [VarBinding] = []
-	var generatedClass ClassDecl? = null
+	var id Int
+	var className String
+	var depth Int
+	var parent ClosureInfo?
+	var captures [VarBinding]
+	var generatedClass ClassDecl?
 
 	create(node ClosureLiteral) {
+		self.id = 0
+		self.className = ""
+		self.depth = 0
+		self.parent = null
+		self.captures = []
+		self.generatedClass = null
 		self.node = node
 	}
 }
@@ -45,11 +54,14 @@ class ClosureInfo {
 class LexScope {
 	var parent LexScope?
 	var ownerClosure ClosureInfo?
-	var ownerSelfType Type? = null
-	var vars [String: VarBinding] = [:]
-	var nonCaptureSyms [String: Bool] = [:]
+	var ownerSelfType Type?
+	var vars [String: VarBinding]
+	var nonCaptureSyms [String: Bool]
 
 	create(parent LexScope?, ownerClosure ClosureInfo?) {
+		self.ownerSelfType = null
+		self.vars = [:]
+		self.nonCaptureSyms = [:]
 		self.parent = parent
 		self.ownerClosure = ownerClosure
 	}
@@ -57,25 +69,40 @@ class LexScope {
 
 class PassLowerClosure {
 	var ctx AnalyzerContext
-	var nextClosureId Int = 0
-	var nextNodeId Int = 0
-	var hasAnyCapture Bool = false
+	var nextClosureId Int
+	var nextNodeId Int
+	var hasAnyCapture Bool
 
-	var idToBinding [Int: VarBinding] = [:]
-	var declToBinding [Int: VarBinding] = [:]
-	var forToBinding [Int: VarBinding] = [:]
-	var funcParamToBinding [Int: VarBinding] = [:]
-	var closureSelfToBinding [Int: VarBinding] = [:]
-	var errorOrToBinding [Int: VarBinding] = [:]
-	var propSetterValToBinding [Int: VarBinding] = [:]
-	var closureMap [Int: ClosureInfo] = [:]
-	var directFuncCallNodes [Int: Bool] = [:]
-	var skipBoxRewriteIds [Int: Bool] = [:]
+	var idToBinding [Int: VarBinding]
+	var declToBinding [Int: VarBinding]
+	var forToBinding [Int: VarBinding]
+	var funcParamToBinding [Int: VarBinding]
+	var closureSelfToBinding [Int: VarBinding]
+	var errorOrToBinding [Int: VarBinding]
+	var propSetterValToBinding [Int: VarBinding]
+	var closureMap [Int: ClosureInfo]
+	var directFuncCallNodes [Int: Bool]
+	var skipBoxRewriteIds [Int: Bool]
 
-	var pendingClasses [Node] = []
-	var emittedBoxTypes [String: Bool] = [:]
+	var pendingClasses [Node]
+	var emittedBoxTypes [String: Bool]
 
 	create(ctx AnalyzerContext) {
+		self.nextClosureId = 0
+		self.nextNodeId = 0
+		self.hasAnyCapture = false
+		self.idToBinding = [:]
+		self.declToBinding = [:]
+		self.forToBinding = [:]
+		self.funcParamToBinding = [:]
+		self.closureSelfToBinding = [:]
+		self.errorOrToBinding = [:]
+		self.propSetterValToBinding = [:]
+		self.closureMap = [:]
+		self.directFuncCallNodes = [:]
+		self.skipBoxRewriteIds = [:]
+		self.pendingClasses = []
+		self.emittedBoxTypes = [:]
 		self.ctx = ctx
 	}
 
@@ -250,7 +277,7 @@ class PassLowerClosure {
 
 	func predeclareTopLevel(scope LexScope, stmt Node?) {
 		if stmt == null { return }
-		if stmt is FuncDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is ClassDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is StructDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is UnionDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is EnumDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is TypeAliasDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is Decl {
+		if stmt is FuncDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is ClassDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is InterfaceDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is StructDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is UnionDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is EnumDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is TypeAliasDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is Decl {
 			var b = newBinding(stmt.symbol, stmt.type, false, false, stmt, 0)
 			scope.vars[stmt.symbol] = b
 			declToBinding[nodeKey(stmt)] = b

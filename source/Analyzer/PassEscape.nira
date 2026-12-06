@@ -2,17 +2,32 @@ import Parser
 
 class PassEscape {
 	var ctx AnalyzerContext
-	var stackCandidates [String: Decl] = [:]
-	var uniqueCandidates [String: Decl] = [:]
-	var constStrCandidates [String: Decl] = [:]
-	var declCounts [String: Int] = [:]
-	var escaped [String: Bool] = [:]
-	var reassigned [String: Bool] = [:]
-	var constStrMutated [String: Bool] = [:]
-	var mutatedArrNodes [String: [Node]] = [:]
-	var constStrReleases [String: [RefRemove]] = [:]
+	var stackCandidates [String: Decl]
+	var uniqueCandidates [String: Decl]
+	var constStrCandidates [String: Decl]
+	var declCounts [String: Int]
+	var escaped [String: Bool]
+	var reassigned [String: Bool]
+	var constStrMutated [String: Bool]
+	var mutatedArrNodes [String: [Node]]
+	var constStrReleases [String: [RefRemove]]
+	var uniqueLive [String: Bool]
+	var uniqueDeclLoop [String: Int]
+	var curLoopDepth Int
 
 	create(ctx AnalyzerContext) {
+		self.stackCandidates = [:]
+		self.uniqueCandidates = [:]
+		self.constStrCandidates = [:]
+		self.declCounts = [:]
+		self.escaped = [:]
+		self.reassigned = [:]
+		self.constStrMutated = [:]
+		self.mutatedArrNodes = [:]
+		self.constStrReleases = [:]
+		self.uniqueLive = [:]
+		self.uniqueDeclLoop = [:]
+		self.curLoopDepth = 0
 		self.ctx = ctx
 	}
 
@@ -30,6 +45,9 @@ class PassEscape {
 		constStrMutated = [:]
 		mutatedArrNodes = [:]
 		constStrReleases = [:]
+		uniqueLive = [:]
+		uniqueDeclLoop = [:]
+		curLoopDepth = 0
 	}
 
 	func isNonThrowingClassCtor(dl Decl) Bool {
@@ -98,6 +116,10 @@ class PassEscape {
 	}
 
 	func addMutNode(sym String, n Node) {
+		if uniqueLive.has(sym) && uniqueDeclLoop.has(sym) && uniqueDeclLoop[sym] == curLoopDepth {
+			n.isUniqueTarget = true
+			return
+		}
 		if !mutatedArrNodes.has(sym) {
 			mutatedArrNodes[sym] = [n]
 		} else {
@@ -122,6 +144,7 @@ class PassEscape {
 		if expr is ID {
 			if escaping {
 				escaped[expr.symbol] = true
+				uniqueLive.remove(expr.symbol)
 			}
 		} else if expr is ParenExpr {
 			scanExpr(expr.expr, escaping)
@@ -181,6 +204,7 @@ class PassEscape {
 						}
 					} else {
 						escaped[ma.target.symbol] = true
+						uniqueLive.remove(ma.target.symbol)
 					}
 				} else {
 					scanExpr(ma.target, true)
@@ -241,6 +265,8 @@ class PassEscape {
 					}
 				} else if uniqueCandidates.has(stmt.symbol) && (dv is ListLiteral || dv is HashTableLiteral) {
 					scanExpr(dv, true)
+					uniqueLive[stmt.symbol] = true
+					uniqueDeclLoop[stmt.symbol] = curLoopDepth
 				} else if constStrCandidates.has(stmt.symbol) && dv is StringLiteral {
 					# No-op
 				} else {
@@ -250,6 +276,7 @@ class PassEscape {
 		} else if stmt is Assign {
 			if stmt.target is ID {
 				reassigned[stmt.target.symbol] = true
+				uniqueLive.remove(stmt.target.symbol)
 			} else if stmt.target is Subscript {
 				var sub = stmt.target
 				if sub.target is ID && (ctx.isArrayType(sub.target.type) || ctx.isHashTableType(sub.target.type)) {
@@ -273,20 +300,41 @@ class PassEscape {
 			scanExpr(stmt.value, true)
 		} else if stmt is If {
 			scanExpr(stmt.condition, false)
+			var beforeIf = uniqueLive
 			scanStmt(stmt.thenBranch)
+			var afterThen = uniqueLive
+			uniqueLive = beforeIf
 			scanStmt(stmt.elseBranch)
+			var merged [String: Bool] = [:]
+			for k in afterThen.keys() {
+				if uniqueLive.has(k) { merged[k] = true }
+			}
+			uniqueLive = merged
 		} else if stmt is While {
 			scanExpr(stmt.condition, false)
+			curLoopDepth += 1
 			scanStmt(stmt.body)
+			curLoopDepth -= 1
 		} else if stmt is For {
 			scanExpr(stmt.iterable, false)
+			curLoopDepth += 1
 			scanStmt(stmt.body)
+			curLoopDepth -= 1
 		} else if stmt is Switch {
 			scanExpr(stmt.target, false)
+			var beforeSw = uniqueLive
+			var merged [String: Bool] = beforeSw
 			for sc in stmt.cases {
 				for p in sc.patterns { scanExpr(p, false) }
+				uniqueLive = beforeSw
 				scanStmt(sc.body)
+				var nextMerged [String: Bool] = [:]
+				for k in merged.keys() {
+					if uniqueLive.has(k) { nextMerged[k] = true }
+				}
+				merged = nextMerged
 			}
+			uniqueLive = merged
 		} else if stmt is RefRemove {
 			if stmt.expr is ID {
 				addConstStrRelease(stmt.expr.symbol, stmt)
