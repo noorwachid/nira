@@ -54,14 +54,12 @@ class TypeRegistryEntry {
 	var decl Node
 	var modulePath [String]
 	var mangledName String
-	var typeId Int
 	var baseMangledName String = ""
 
-	create(decl Node, modulePath [String], mangledName String, typeId Int = 0) {
+	create(decl Node, modulePath [String], mangledName String) {
 		self.decl = decl
 		self.modulePath = modulePath
 		self.mangledName = mangledName
-		self.typeId = typeId
 	}
 }
 
@@ -100,7 +98,6 @@ class CGen {
 	var extraProtos = StringBuf()
 	var extraHelpers = StringBuf()
 
-	var nextTypeId Int = 10
 	var tempCounter Int = 0
 	var labelCounter Int = 0
 
@@ -661,9 +658,7 @@ class CGen {
 			var mp = if cl.modulePath.count == 0: modPath else: cl.modulePath
 			var mName = mangleDeclType(mp, cl.name, cl.materializedTypeArgs)
 			if !classTable.has(mName) {
-				var tid = nextTypeId
-				nextTypeId += 1
-				var e = TypeRegistryEntry(cl, mp, mName, tid)
+				var e = TypeRegistryEntry(cl, mp, mName)
 				for mem in cl.members {
 					if mem is CreateDecl {
 						createDeclMap[mName] = mem as CreateDecl
@@ -713,7 +708,7 @@ class CGen {
 			var mName = if isForeign: st.name else: mangleDeclType(mp, st.name, st.materializedTypeArgs)
 			if isForeign { foreignTypeSyms[st.name] = true }
 			if !structTable.has(mName) {
-				var e = TypeRegistryEntry(st, mp, mName, 0)
+				var e = TypeRegistryEntry(st, mp, mName)
 				structTable[mName] = e
 				for mem in st.members {
 					if mem is CreateDecl {
@@ -739,14 +734,14 @@ class CGen {
 			var mName = if isForeign: un.name else: mangleSymbol(mp, un.name)
 			if isForeign { foreignTypeSyms[un.name] = true }
 			if !unionTable.has(mName) {
-				unionTable[mName] = TypeRegistryEntry(un, mp, mName, 0)
+				unionTable[mName] = TypeRegistryEntry(un, mp, mName)
 			}
 		} else if stmt is EnumDecl {
 			var en = stmt
 			var mName = if isForeign: en.name else: mangleSymbol(modPath, en.name)
 			if isForeign { foreignTypeSyms[en.name] = true }
 			if !enumTable.has(mName) {
-				enumTable[mName] = TypeRegistryEntry(en, modPath, mName, 0)
+				enumTable[mName] = TypeRegistryEntry(en, modPath, mName)
 				for mem in en.members {
 					var key = "\{mName}::\{mem.name}"
 					var cMem = if isForeign: mem.name else: "\{mName}_\{mem.name}"
@@ -1286,26 +1281,19 @@ class CGen {
 		}
 		outTypes.append("\n")
 
-		# 3. RTTI subclass table
-		outTypes.append("static bool NrxIsSubclass(uint32_t child, uint32_t parent) {\n")
-		outTypes.append("    if (child == parent) return true;\n")
+		# 3. RTTI type-info descriptors
+		for m in classOrder {
+			outTypes.append("static const NrxTypeInfo Nrti_\{m};\n")
+		}
 		for m in classOrder {
 			var e = classTable[m]
-			if e.baseMangledName.count > 0 {
-				var curBase = e.baseMangledName
-				var guard = 0
-				while curBase.count > 0 && guard < 64 {
-					guard += 1
-					var bid = if curBase == "Nr_Error": 4 else: (if classTable.has(curBase): classTable[curBase].typeId else: 0)
-					if bid != 0 {
-						outTypes.append("    if (child == \{e.typeId} && parent == \{bid}) return true;\n")
-					}
-					if classTable.has(curBase) { curBase = classTable[curBase].baseMangledName }
-					else { break }
-				}
+			var parentPtr = "NULL"
+			if e.baseMangledName.count > 0 && (e.baseMangledName == "Nr_Error" || classTable.has(e.baseMangledName)) {
+				parentPtr = "&Nrti_\{e.baseMangledName}"
 			}
+			outTypes.append("static const NrxTypeInfo Nrti_\{m} = { .parent = \{parentPtr} };\n")
 		}
-		outTypes.append("    return false;\n}\n\n")
+		outTypes.append("\n")
 
 		# 4. Generic Array<T> and HashTable<K, V> structs
 		for m in arrayElemTypes.keys() {
@@ -1954,7 +1942,7 @@ class CGen {
 		outFuncs.append("\{nSig} {\n    \{m}* _obj = (\{m}*)calloc(1, sizeof(\{m}));\n")
 		outFuncs.append("    ((NrxObject*)_obj)->strong_count = 1;\n")
 		outFuncs.append("    ((NrxObject*)_obj)->weak_count = 1;\n")
-		outFuncs.append("    ((NrxObject*)_obj)->type_id = \{e.typeId};\n")
+		outFuncs.append("    ((NrxObject*)_obj)->type_info = &Nrti_\{m};\n")
 		outFuncs.append("    ((NrxObject*)_obj)->destroy_fn = \{dName};\n")
 		if isClos {
 			outFuncs.append("    _obj->_call = (void*)Nrm\{inner}_call;\n")
@@ -3166,14 +3154,14 @@ class CGen {
 			var tc = expr
 			var targetT = tc.typeLiteral.type
 			var targetM = resolveClassMangledFromType(targetT, curModulePath)
-			var tid = if classTable.has(targetM): classTable[targetM].typeId else: (if targetM == "Nr_Error": 4 else: 0)
-			if tid == 0 || !isStrongRefType(tc.expr.type) {
+			var hasTypeInfo = classTable.has(targetM) || targetM == "Nr_Error"
+			if !hasTypeInfo || !isStrongRefType(tc.expr.type) {
 				var lhsK = if tc.expr.type != null: encodeTypeInner(tc.expr.type) else: ""
 				var rhsK = if targetT != null: encodeTypeInner(targetT) else: ""
 				return if lhsK == rhsK && lhsK.count > 0: "1" else: "0"
 			}
 			var objE = emitExpr(tc.expr)
-			return "(\{objE} != NULL && NrxIsSubclass(((NrxObject*)\{objE})->type_id, \{tid}))"
+			return "(\{objE} != NULL && NrxIsSubclass(((NrxObject*)\{objE})->type_info, &Nrti_\{targetM}))"
 		} else if expr is TypeCast {
 			var tc = expr
 			return "((\{cType(tc.type)})\{emitExpr(tc.expr)})"
