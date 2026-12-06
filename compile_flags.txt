@@ -1,5 +1,0 @@
--I./source
--I./vendor/wxcore/source
--std=c++20
--xc++
-
