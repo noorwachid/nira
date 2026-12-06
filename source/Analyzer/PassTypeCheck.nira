@@ -77,44 +77,40 @@ class PassTypeCheck {
 	func populateDeclSignature(scope Scope, stmt Node?) {
 		if stmt == null { return }
 		if stmt is ForeignDecl {
-			var fg = stmt
 			var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
-			for item in fg.body {
+			for item in stmt.body {
 				populateDeclSignature(fScope, item)
 			}
 			return
 		}
 		if stmt is FuncDecl {
-			var fn = stmt
-			var sym = scope.lookupLocal(fn.name)
+			var sym = scope.lookupLocal(stmt.name)
 			if sym != null {
 				var sigScope = Scope(ScopeKind.Function, scope)
-				for tp in fn.typeParams {
-					var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+				for tp in stmt.typeParams {
+					var gp = SymbolInfo(tp, SymbolKind.GenericParam, stmt.range)
 					gp.type = UnitType(tp)
 					sigScope.define(gp)
 				}
-				sym.type = buildFuncType(sigScope, fn)
+				sym.type = buildFuncType(sigScope, stmt)
 			}
 			return
 		}
 		if stmt is TypeAliasDecl {
-			var ta = stmt
-			var sym = scope.lookupLocal(ta.name)
+			var sym = scope.lookupLocal(stmt.name)
 			if sym != null {
-				if ta.typeParams.count == 0 {
-					sym.type = ctx.canonicalizeType(ta.typeLiteral.type, scope)
+				if stmt.typeParams.count == 0 {
+					sym.type = ctx.canonicalizeType(stmt.typeLiteral.type, scope)
 				} else {
-					sym.type = ta.typeLiteral.type
+					sym.type = stmt.typeLiteral.type
 				}
 			}
 			return
 		}
 		if stmt is Decl {
-			var dl = stmt
-			var sym = scope.lookupLocal(dl.symbol)
-			if sym != null && dl.typeLiteral != null {
-				sym.type = ctx.canonicalizeType(dl.typeLiteral.type, scope)
+			var sym = scope.lookupLocal(stmt.symbol)
+			if sym != null && stmt.typeLiteral != null {
+				sym.type = ctx.canonicalizeType(stmt.typeLiteral.type, scope)
 			}
 			return
 		}
@@ -122,13 +118,11 @@ class PassTypeCheck {
 			var name = ""
 			var members [Node] = []
 			if stmt is ClassDecl {
-				var cl = stmt
-				name = cl.name
-				members = cl.members
+				name = stmt.name
+				members = stmt.members
 			} else if stmt is StructDecl {
-				var st = stmt
-				name = st.name
-				members = st.members
+				name = stmt.name
+				members = stmt.members
 			} else {
 				var un = stmt as UnionDecl
 				name = un.name
@@ -139,28 +133,25 @@ class PassTypeCheck {
 				var msScope = typeSym.memberScope
 				for m in members {
 					if m is FuncDecl {
-						var fn = m
-						var ms = msScope.lookupLocal(fn.name)
+						var ms = msScope.lookupLocal(m.name)
 						if ms != null {
 							var sigScope = Scope(ScopeKind.Function, msScope)
-							for tp in fn.typeParams {
-								var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+							for tp in m.typeParams {
+								var gp = SymbolInfo(tp, SymbolKind.GenericParam, m.range)
 								gp.type = UnitType(tp)
 								sigScope.define(gp)
 							}
-							ms.type = buildFuncType(sigScope, fn)
+							ms.type = buildFuncType(sigScope, m)
 						}
 					} else if m is Decl {
-						var dl = m
-						var ms = msScope.lookupLocal(dl.symbol)
-						if ms != null && dl.typeLiteral != null {
-							ms.type = ctx.canonicalizeType(dl.typeLiteral.type, msScope)
+						var ms = msScope.lookupLocal(m.symbol)
+						if ms != null && m.typeLiteral != null {
+							ms.type = ctx.canonicalizeType(m.typeLiteral.type, msScope)
 						}
 					} else if m is PropertyDecl {
-						var prop = m
-						var ms = msScope.lookupLocal(prop.symbol)
-						if ms != null && prop.typeLiteral != null {
-							ms.type = ctx.canonicalizeType(prop.typeLiteral.type, msScope)
+						var ms = msScope.lookupLocal(m.symbol)
+						if ms != null && m.typeLiteral != null {
+							ms.type = ctx.canonicalizeType(m.typeLiteral.type, msScope)
 						}
 					}
 				}
@@ -271,10 +262,9 @@ class PassTypeCheck {
 		if stmt == null { return null }
 
 		if stmt is Import || stmt is Break || stmt is Continue { return stmt } else if stmt is TypeAliasDecl {
-			var ta = stmt
-			if ta.typeParams.count > 0 { return stmt }
-			ensureMaterializedType(scope, ta.typeLiteral.type, ta.typeLiteral.range)
-			checkTypeDefaults(scope, ta.typeLiteral.type)
+			if stmt.typeParams.count > 0 { return stmt }
+			ensureMaterializedType(scope, stmt.typeLiteral.type, stmt.typeLiteral.range)
+			checkTypeDefaults(scope, stmt.typeLiteral.type)
 			return stmt
 		} else if stmt is Block { return checkBlock(scope, stmt, ScopeKind.Block) } else if stmt is Decl {
 			var declKey = ptrKey(stmt)
@@ -338,23 +328,22 @@ class PassTypeCheck {
 			}
 			return stmt
 		} else if stmt is Assign { return checkAssign(scope, stmt as Assign, stmt) } else if stmt is Return {
-			var ret = stmt
 			if !inFunction {
-				if ret.value != null {
-					ret.value = checkExpr(scope, ret.value, null)
+				if stmt.value != null {
+					stmt.value = checkExpr(scope, stmt.value, null)
 				}
 				return stmt
 			}
-			if ret.value == null {
+			if stmt.value == null {
 				if currentReturnType != null && !ctx.isVoidType(currentReturnType) && !ctx.isErrorType(currentReturnType) {
-					reportTypeMismatch(ret.range, currentReturnType, ctx.typeVoid)
+					reportTypeMismatch(stmt.range, currentReturnType, ctx.typeVoid)
 				}
 				return stmt
 			}
-			var checkedRet = checkExpr(scope, ret.value, currentReturnType)
-			ret.value = checkedRet
+			var checkedRet = checkExpr(scope, stmt.value, currentReturnType)
+			stmt.value = checkedRet
 			if currentReturnType != null {
-				if !ctx.isAssignable(currentReturnType, checkedRet.type, ret.value) {
+				if !ctx.isAssignable(currentReturnType, checkedRet.type, stmt.value) {
 					reportTypeMismatch(checkedRet.range, currentReturnType, checkedRet.type)
 				}
 			} else {
@@ -364,9 +353,8 @@ class PassTypeCheck {
 			}
 			return stmt
 		} else if stmt is While {
-			var wh = stmt
-			var cond = checkExpr(scope, wh.condition, ctx.typeBool)
-			wh.condition = cond
+			var cond = checkExpr(scope, stmt.condition, ctx.typeBool)
+			stmt.condition = cond
 			if !ctx.isAssignable(ctx.typeBool, cond.type, cond) {
 				reportTypeMismatch(cond.range, ctx.typeBool, cond.type)
 			}
@@ -375,16 +363,15 @@ class PassTypeCheck {
 			for fact in facts.thenFacts {
 				narrowStack.append(fact)
 			}
-			var checkedBody = checkBlock(scope, wh.body, ScopeKind.Loop)
-			if checkedBody != null { wh.body = checkedBody }
+			var checkedBody = checkBlock(scope, stmt.body, ScopeKind.Loop)
+			if checkedBody != null { stmt.body = checkedBody }
 			while narrowStack.count > savedNarrowCount {
 				narrowStack.remove(narrowStack.count - 1)
 			}
 			return stmt
 		} else if stmt is For {
-			var fr = stmt
-			var iterNode = checkExpr(scope, fr.iterable, null)
-			fr.iterable = iterNode
+			var iterNode = checkExpr(scope, stmt.iterable, null)
+			stmt.iterable = iterNode
 			var elemType Type = ctx.typeUnknown
 			var it = ctx.canonicalizeType(iterNode.type, scope)
 			if it != null {
@@ -401,42 +388,38 @@ class PassTypeCheck {
 						])
 					}
 				} else if it is GenericType {
-					var gt = it
-					if gt.args.count >= 1 { elemType = gt.args[0] }
+					if it.args.count >= 1 { elemType = it.args[0] }
 				}
 			}
 			var loopScope = Scope(ScopeKind.Loop, scope)
-			var lv = SymbolInfo(fr.varName, SymbolKind.Var, fr.range)
+			var lv = SymbolInfo(stmt.varName, SymbolKind.Var, stmt.range)
 			lv.type = elemType
 			loopScope.define(lv)
-			var checkedBody = checkBlockWithScope(loopScope, fr.body)
-			if checkedBody != null { fr.body = checkedBody }
+			var checkedBody = checkBlockWithScope(loopScope, stmt.body)
+			if checkedBody != null { stmt.body = checkedBody }
 			return stmt
 		} else if stmt is FuncDecl { return checkFuncDecl(scope, stmt) } else if stmt is CreateDecl { return checkCreateDecl(scope, stmt) } else if stmt is DestroyDecl { return checkDestroyDecl(scope, stmt) } else if stmt is PropertyDecl { return checkPropertyDecl(scope, stmt) } else if stmt is ClassDecl { return checkClassDecl(scope, stmt) } else if stmt is StructDecl { return checkStructDecl(scope, stmt) } else if stmt is UnionDecl { return checkUnionDecl(scope, stmt) } else if stmt is EnumDecl {
-			var en = stmt
-			for em in en.members {
+			for em in stmt.members {
 				if em.value != null {
 					em.value = checkExpr(scope, em.value, ctx.typeInt)
 				}
 			}
 			return stmt
 		} else if stmt is ForeignDecl {
-			var fg = stmt
 			var fScope = if scope == ctx.rootScope: ctx.foreignScope else: scope
 			var i = 0
-			while i < fg.body.count {
-				var item = fg.body[i]
+			while i < stmt.body.count {
+				var item = stmt.body[i]
 				if item is Decl {
-					var dl = item
 					var dt Type = ctx.typeUnknown
-					if dl.typeLiteral != null {
-						var cdt = ctx.canonicalizeType(dl.typeLiteral.type, fScope)
+					if item.typeLiteral != null {
+						var cdt = ctx.canonicalizeType(item.typeLiteral.type, fScope)
 						if cdt != null { dt = cdt }
 					}
-					dl.type = dt
+					item.type = dt
 				} else {
 					var checkedItem = checkStmt(fScope, item)
-					if checkedItem != null { fg.body[i] = checkedItem }
+					if checkedItem != null { stmt.body[i] = checkedItem }
 				}
 				i += 1
 			}
@@ -556,13 +539,12 @@ class PassTypeCheck {
 			if checkedSt != null { blk.body[i] = checkedSt }
 			var st = blk.body[i]
 			if st is If {
-				var ifn = st
-				var facts = extractNarrowFacts(ifn.condition)
-				if ifn.elseBranch == null && branchAlwaysExits(ifn.thenBranch) {
+				var facts = extractNarrowFacts(st.condition)
+				if st.elseBranch == null && branchAlwaysExits(st.thenBranch) {
 					for fact in facts.elseFacts { narrowStack.append(fact) }
-				} else if ifn.elseBranch != null {
-					var tExits = branchAlwaysExits(ifn.thenBranch)
-					var eExits = branchAlwaysExits(ifn.elseBranch)
+				} else if st.elseBranch != null {
+					var tExits = branchAlwaysExits(st.thenBranch)
+					var eExits = branchAlwaysExits(st.elseBranch)
 					if tExits && !eExits {
 						for fact in facts.elseFacts { narrowStack.append(fact) }
 					} else if eExits && !tExits {
@@ -570,17 +552,16 @@ class PassTypeCheck {
 					}
 				}
 			} else if st is Assign {
-				var asgn = st
-				var path = buildAccessPath(asgn.target)
+				var path = buildAccessPath(st.target)
 				if path.count > 0 {
 					var prefix = "\{path}."
-					var valIsNullOrOpt = asgn.value is NullLiteral || asgn.value.type == null || ctx.isOptionalType(asgn.value.type)
+					var valIsNullOrOpt = st.value is NullLiteral || st.value.type == null || ctx.isOptionalType(st.value.type)
 					var n = narrowStack.count - 1
 					while n >= 0 {
 						if narrowStack[n].path.startsWith(prefix) {
 							narrowStack.remove(n)
 						} else if narrowStack[n].path == path {
-							if valIsNullOrOpt || !ctx.isAssignable(narrowStack[n].type, asgn.value.type, asgn.value) {
+							if valIsNullOrOpt || !ctx.isAssignable(narrowStack[n].type, st.value.type, st.value) {
 								narrowStack.remove(n)
 							}
 						}
@@ -852,26 +833,23 @@ class PassTypeCheck {
 			expr.type = ctx.typeString
 			return expr
 		} else if expr is StringInterp {
-			var interp = expr
 			var i = 0
-			while i < interp.parts.count {
-				interp.parts[i] = checkExpr(scope, interp.parts[i], null)
+			while i < expr.parts.count {
+				expr.parts[i] = checkExpr(scope, expr.parts[i], null)
 				i += 1
 			}
 			expr.type = ctx.typeString
 			return expr
 		} else if expr is TypeLiteral {
-			var tl = expr
-			tl.type = ctx.canonicalizeType(tl.type, scope)
-			ensureMaterializedType(scope, tl.type, tl.range)
+			expr.type = ctx.canonicalizeType(expr.type, scope)
+			ensureMaterializedType(scope, expr.type, expr.range)
 			return expr
 		} else if expr is ID {
-			var id = expr
-			if id.symbol == "self" && currentOwnerType != null {
+			if expr.symbol == "self" && currentOwnerType != null {
 				expr.type = currentOwnerType.type
 				return expr
 			}
-			if id.symbol == "base" && currentOwnerType != null && currentOwnerType.declNode != null &&
+			if expr.symbol == "base" && currentOwnerType != null && currentOwnerType.declNode != null &&
 				currentOwnerType.declNode is ClassDecl {
 				var cl = currentOwnerType.declNode as ClassDecl
 				if cl.baseType != null {
@@ -879,12 +857,12 @@ class PassTypeCheck {
 					return expr
 				}
 			}
-			var narrowed = lookupNarrowedType(id.symbol)
+			var narrowed = lookupNarrowedType(expr.symbol)
 			if narrowed != null {
 				expr.type = narrowed
 				return expr
 			}
-			var sym = ctx.lookupSymbol(scope, id.symbol)
+			var sym = ctx.lookupSymbol(scope, expr.symbol)
 			if sym != null {
 				if sym.kind == SymbolKind.Var && sym.type == null &&
 					sym.declNode != null && sym.declNode is Decl {
@@ -902,33 +880,32 @@ class PassTypeCheck {
 			}
 			return expr
 		} else if expr is ImplicitMember {
-			var im = expr
 			var targetType = if expectedType != null: ctx.unwrapOptional(expectedType) else: null
 			var enumSym = if targetType != null: ctx.resolveTypeSymbol(targetType, scope) else: null
 			if enumSym == null || enumSym.kind != SymbolKind.Enum {
-				ctx.reportError(im.range, "cannot infer enum type for implicit member expression")
+				ctx.reportError(expr.range, "cannot infer enum type for implicit member expression")
 				expr.type = ctx.typeUnknown
 				return expr
 			}
-			if enumSym.memberScope == null || enumSym.memberScope.lookupLocal(im.symbol) == null {
-				ctx.reportError(im.range, "enum '\{enumSym.name}' has no member '\{im.symbol}'")
+			if enumSym.memberScope == null || enumSym.memberScope.lookupLocal(expr.symbol) == null {
+				ctx.reportError(expr.range, "enum '\{enumSym.name}' has no member '\{expr.symbol}'")
 				expr.type = ctx.typeUnknown
 				return expr
 			}
 			var enumBase Node
 			if enumSym.modulePath.count > 0 {
-				enumBase = ID(im.range, enumSym.modulePath[0])
+				enumBase = ID(expr.range, enumSym.modulePath[0])
 				var i = 1
 				while i < enumSym.modulePath.count {
-					enumBase = MemberAccess(im.range, enumBase, enumSym.modulePath[i])
+					enumBase = MemberAccess(expr.range, enumBase, enumSym.modulePath[i])
 					i += 1
 				}
-				enumBase = MemberAccess(im.range, enumBase, enumSym.name)
+				enumBase = MemberAccess(expr.range, enumBase, enumSym.name)
 			} else {
-				enumBase = ID(im.range, enumSym.name)
+				enumBase = ID(expr.range, enumSym.name)
 			}
 			enumBase.type = enumSym.type
-			var desugared = MemberAccess(im.range, enumBase, im.symbol)
+			var desugared = MemberAccess(expr.range, enumBase, expr.symbol)
 			desugared.type = enumSym.type
 			return desugared
 		} else if expr is ParenExpr {
@@ -1137,21 +1114,19 @@ class PassTypeCheck {
 		if expectedType != null {
 			var exp = ctx.canonicalizeType(expectedType, scope)
 			if exp is ClosureType {
-				var fc = exp
-				expParams = fc.params
-				expRet = fc.returnType
+				expParams = exp.params
+				expRet = exp.returnType
 			} else if exp is GenericType {
-				var gt = exp
-				if gt.baseType is MemberType {
-					var mt = gt.baseType
+				if exp.baseType is MemberType {
+					var mt = exp.baseType
 					if mt.baseType is UnitType && mt.baseType.symbol == "C" &&
-						mt.member == "FuncPointer" && gt.args.count >= 1 {
+						mt.member == "FuncPointer" && exp.args.count >= 1 {
 						var j = 0
-						while j < gt.args.count - 1 {
-							expParams.append(gt.args[j])
+						while j < exp.args.count - 1 {
+							expParams.append(exp.args[j])
 							j += 1
 						}
-						expRet = gt.args[gt.args.count - 1]
+						expRet = exp.args[exp.args.count - 1]
 					}
 				}
 			}
@@ -1400,8 +1375,7 @@ class PassTypeCheck {
 
 		# Tuple members
 		if tt is TupleType {
-			var tp = tt
-			for el in tp.elements {
+			for el in tt.elements {
 				if el.name == ma.member {
 					orig.type = el.elemType
 					return orig
@@ -1409,8 +1383,8 @@ class PassTypeCheck {
 			}
 			if ma.member.count == 1 && ma.member[0] >= 'a' && ma.member[0] <= 'z' {
 				var idx = (ma.member[0] as Int) - ('a' as Int)
-				if idx >= 0 && idx < tp.elements.count {
-					orig.type = tp.elements[idx].elemType
+				if idx >= 0 && idx < tt.elements.count {
+					orig.type = tt.elements[idx].elemType
 					return orig
 				}
 			}
@@ -1421,12 +1395,11 @@ class PassTypeCheck {
 
 		# C.Pointer<T>.value
 		if tt is GenericType {
-			var gt = tt
-			if gt.baseType is MemberType {
-				var mt = gt.baseType
+			if tt.baseType is MemberType {
+				var mt = tt.baseType
 				if mt.baseType is UnitType && mt.baseType.symbol == "C" &&
-					mt.member == "Pointer" && ma.member == "value" && gt.args.count >= 1 {
-					orig.type = gt.args[0]
+					mt.member == "Pointer" && ma.member == "value" && tt.args.count >= 1 {
+					orig.type = tt.args[0]
 					return orig
 				}
 			}
@@ -1467,10 +1440,9 @@ class PassTypeCheck {
 			return null
 		}
 		if node is MemberAccess {
-			var ma = node
-			var parentMod = tryResolveModuleScope(scope, ma.target)
+			var parentMod = tryResolveModuleScope(scope, node.target)
 			if parentMod != null {
-				var sub = parentMod.lookupLocal(ma.member)
+				var sub = parentMod.lookupLocal(node.member)
 				if sub != null && sub.kind == SymbolKind.Module {
 					return sub.memberScope
 				}
@@ -1488,10 +1460,9 @@ class PassTypeCheck {
 			return ctx.lookupTypeSymbol(scope, name)
 		}
 		if node is MemberAccess {
-			var ma = node
-			var modScope = tryResolveModuleScope(scope, ma.target)
+			var modScope = tryResolveModuleScope(scope, node.target)
 			if modScope != null {
-				return modScope.lookupLocal(ma.member)
+				return modScope.lookupLocal(node.member)
 			}
 		}
 		return null
@@ -1510,11 +1481,10 @@ class PassTypeCheck {
 
 		# 1. Method call generic args: receiver.method<Args...>
 		if checkedTarget is MemberAccess {
-			var ma = checkedTarget
-			var modScope = tryResolveModuleScope(scope, ma.target)
-			if modScope == null && ma.target.type != null {
-				var recvType = ctx.canonicalizeType(ma.target.type, scope)
-				var res = findMemberAndOwner(scope, recvType, ma.member, ga.range)
+			var modScope = tryResolveModuleScope(scope, checkedTarget.target)
+			if modScope == null && checkedTarget.target.type != null {
+				var recvType = ctx.canonicalizeType(checkedTarget.target.type, scope)
+				var res = findMemberAndOwner(scope, recvType, checkedTarget.member, ga.range)
 				if res.found && res.memSym != null && res.memSym.kind == SymbolKind.Func &&
 					res.memSym.declNode != null && res.memSym.declNode is FuncDecl {
 					orig.type = materializeFunc(scope, res.memSym, res.matOwner, res.origOwner, argTypes, ga.range)
@@ -1904,17 +1874,16 @@ class PassTypeCheck {
 				return sym.declNode as FuncDecl
 			}
 		} else if target is MemberAccess {
-			var ma = target
-			var modScope = tryResolveModuleScope(scope, ma.target)
+			var modScope = tryResolveModuleScope(scope, target.target)
 			if modScope != null {
-				var sym = modScope.lookupLocal(ma.member)
+				var sym = modScope.lookupLocal(target.member)
 				if sym != null && sym.declNode != null && sym.declNode is FuncDecl {
 					return sym.declNode as FuncDecl
 				}
 			}
-			var typeSym = ctx.resolveTypeSymbol(ma.target.type, scope)
+			var typeSym = ctx.resolveTypeSymbol(target.target.type, scope)
 			if typeSym != null {
-				var mem = ctx.lookupMemberInType(typeSym, ma.member)
+				var mem = ctx.lookupMemberInType(typeSym, target.member)
 				if mem != null && mem.declNode != null && mem.declNode is FuncDecl {
 					return mem.declNode as FuncDecl
 				}
@@ -1968,13 +1937,12 @@ class PassTypeCheck {
 			return orig
 		}
 		if tt is GenericType {
-			var gt = tt
-			if gt.baseType is MemberType {
-				var mt = gt.baseType
+			if tt.baseType is MemberType {
+				var mt = tt.baseType
 				if mt.baseType is UnitType && mt.baseType.symbol == "C" &&
-					mt.member == "Array" && gt.args.count >= 1 {
+					mt.member == "Array" && tt.args.count >= 1 {
 					sub.index = checkExpr(scope, sub.index, ctx.typeInt)
-					orig.type = gt.args[0]
+					orig.type = tt.args[0]
 					return orig
 				}
 			}
@@ -2113,10 +2081,9 @@ class PassTypeCheck {
 			return node.symbol
 		}
 		if node is MemberAccess {
-			var ma = node
-			var basePath = buildAccessPath(ma.target)
+			var basePath = buildAccessPath(node.target)
 			if basePath.count == 0 { return "" }
-			return "\{basePath}.\{ma.member}"
+			return "\{basePath}.\{node.member}"
 		}
 		return ""
 	}
@@ -2138,12 +2105,10 @@ class PassTypeCheck {
 			return true
 		}
 		if branch is Block {
-			var blk = branch
-			return blk.body.count > 0 && branchAlwaysExits(blk.body[blk.body.count - 1])
+			return branch.body.count > 0 && branchAlwaysExits(branch.body[branch.body.count - 1])
 		}
 		if branch is If {
-			var ifn = branch
-			return ifn.elseBranch != null && branchAlwaysExits(ifn.thenBranch) && branchAlwaysExits(ifn.elseBranch)
+			return branch.elseBranch != null && branchAlwaysExits(branch.thenBranch) && branchAlwaysExits(branch.elseBranch)
 		}
 		return false
 	}
@@ -2156,45 +2121,42 @@ class PassTypeCheck {
 			return extractNarrowFacts(cond.expr)
 		}
 		if cond is UnOp {
-			var uo = cond
-			if uo.op == Op.LogicNot {
-				var sub = extractNarrowFacts(uo.expr)
+			if cond.op == Op.LogicNot {
+				var sub = extractNarrowFacts(cond.expr)
 				return (thenFacts: sub.elseFacts, elseFacts: sub.thenFacts)
 			}
 			return (thenFacts: thenFacts, elseFacts: elseFacts)
 		}
 		if cond is TypeCheck {
-			var tc = cond
-			var path = buildAccessPath(tc.expr)
-			if path.count > 0 && tc.typeLiteral.type != null {
-				thenFacts.append(NarrowFact(path, tc.typeLiteral.type))
+			var path = buildAccessPath(cond.expr)
+			if path.count > 0 && cond.typeLiteral.type != null {
+				thenFacts.append(NarrowFact(path, cond.typeLiteral.type))
 			}
 			return (thenFacts: thenFacts, elseFacts: elseFacts)
 		}
 		if cond is BinOp {
-			var bo = cond
-			if bo.op == Op.LogicAnd {
-				var l = extractNarrowFacts(bo.left)
-				var r = extractNarrowFacts(bo.right)
+			if cond.op == Op.LogicAnd {
+				var l = extractNarrowFacts(cond.left)
+				var r = extractNarrowFacts(cond.right)
 				for f in l.thenFacts { thenFacts.append(f) }
 				for f in r.thenFacts { thenFacts.append(f) }
 				return (thenFacts: thenFacts, elseFacts: elseFacts)
 			}
-			if bo.op == Op.LogicOr {
-				var l = extractNarrowFacts(bo.left)
-				var r = extractNarrowFacts(bo.right)
+			if cond.op == Op.LogicOr {
+				var l = extractNarrowFacts(cond.left)
+				var r = extractNarrowFacts(cond.right)
 				for f in l.elseFacts { elseFacts.append(f) }
 				for f in r.elseFacts { elseFacts.append(f) }
 				return (thenFacts: thenFacts, elseFacts: elseFacts)
 			}
-			if bo.op == Op.NotEqual || bo.op == Op.Equal {
+			if cond.op == Op.NotEqual || cond.op == Op.Equal {
 				var exprSide Node? = null
 				var isNullCheck = false
-				if bo.right is NullLiteral {
-					exprSide = bo.left
+				if cond.right is NullLiteral {
+					exprSide = cond.left
 					isNullCheck = true
-				} else if bo.left is NullLiteral {
-					exprSide = bo.right
+				} else if cond.left is NullLiteral {
+					exprSide = cond.right
 					isNullCheck = true
 				}
 				if isNullCheck && exprSide != null && ctx.isOptionalType(exprSide.type) {
@@ -2202,7 +2164,7 @@ class PassTypeCheck {
 					if path.count > 0 {
 						var unwrapped = ctx.unwrapOptional(exprSide.type)
 						if unwrapped != null {
-							if bo.op == Op.NotEqual {
+							if cond.op == Op.NotEqual {
 								thenFacts.append(NarrowFact(path, unwrapped))
 							} else {
 								elseFacts.append(NarrowFact(path, unwrapped))
@@ -2218,8 +2180,7 @@ class PassTypeCheck {
 	func checkTypeDefaults(scope Scope, t Type?) {
 		if t == null { return }
 		if t is TupleType {
-			var tt = t
-			for el in tt.elements {
+			for el in t.elements {
 				if el.defaultValue != null {
 					var fieldType = ctx.canonicalizeType(el.elemType, scope)
 					var checkedDef = checkExpr(scope, el.defaultValue, fieldType)
@@ -2436,61 +2397,56 @@ class PassTypeCheck {
 
 		var members [Node] = []
 		if clonedDecl is ClassDecl {
-			var c = clonedDecl
-			c.typeParams = []
-			c.materializedTypeArgs = args
-			c.modulePath = baseSym.modulePath
-			c.type = matSym.type
-			members = c.members
+			clonedDecl.typeParams = []
+			clonedDecl.materializedTypeArgs = args
+			clonedDecl.modulePath = baseSym.modulePath
+			clonedDecl.type = matSym.type
+			members = clonedDecl.members
 		} else if clonedDecl is StructDecl {
-			var s = clonedDecl
-			s.typeParams = []
-			s.materializedTypeArgs = args
-			s.modulePath = baseSym.modulePath
-			s.type = matSym.type
-			members = s.members
+			clonedDecl.typeParams = []
+			clonedDecl.materializedTypeArgs = args
+			clonedDecl.modulePath = baseSym.modulePath
+			clonedDecl.type = matSym.type
+			members = clonedDecl.members
 		}
 
 		for m in members {
 			if m is Decl {
-				var dl = m
-				var ms = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
+				var ms = SymbolInfo(m.symbol, SymbolKind.Var, m.range)
 				ms.declNode = m
 				ms.setDeclScope(memSc)
 				ms.ownerTypeName = matSym.name
 				ms.modulePath = matSym.modulePath
-				if dl.typeLiteral != null {
-					ms.type = ctx.canonicalizeType(dl.typeLiteral.type, memSc)
+				if m.typeLiteral != null {
+					ms.type = ctx.canonicalizeType(m.typeLiteral.type, memSc)
 				}
 				memSc.define(ms)
 			} else if m is PropertyDecl {
-				var prop = m
-				var ms = SymbolInfo(prop.symbol, SymbolKind.Property, prop.range)
+				var ms = SymbolInfo(m.symbol, SymbolKind.Property, m.range)
 				ms.declNode = m
 				ms.setDeclScope(memSc)
 				ms.ownerTypeName = matSym.name
 				ms.modulePath = matSym.modulePath
-				if prop.typeLiteral != null {
-					ms.type = ctx.canonicalizeType(prop.typeLiteral.type, memSc)
+				if m.typeLiteral != null {
+					ms.type = ctx.canonicalizeType(m.typeLiteral.type, memSc)
 				}
 				memSc.define(ms)
 			} else if m is FuncDecl {
-				var fn = m
-				var ms = SymbolInfo(fn.name, SymbolKind.Func, fn.range)
+				var ms = SymbolInfo(m.name, SymbolKind.Func, m.range)
 				ms.declNode = m
 				ms.setDeclScope(memSc)
 				ms.ownerTypeName = matSym.name
 				ms.modulePath = matSym.modulePath
-				ms.isOpen = fn.isOpen
-				ms.isOverride = fn.isOverride
+				ms.isOpen = m.isOpen
+				ms.isOverride = m.isOverride
 
 				var sigScope = Scope(ScopeKind.Function, memSc)
-				for tp in fn.typeParams {
-					var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+				for tp in m.typeParams {
+					var gp = SymbolInfo(tp, SymbolKind.GenericParam, m.range)
 					gp.type = UnitType(tp)
 					sigScope.define(gp)
 				}
-				ms.type = buildFuncType(sigScope, fn)
+				ms.type = buildFuncType(sigScope, m)
 				memSc.define(ms)
 			}
 		}
@@ -2676,41 +2632,38 @@ class PassTypeCheck {
 
 	func cloneAndSubRootDecl(node Node, bindings [String: Type]) Node {
 		if node is FuncDecl {
-			var fn = node
 			return FuncDecl(
-				fn.range,
-				fn.name,
-				fn.typeParams,
-				cloneAndSubParams(fn.params, bindings),
-				cloneAndSubTypeLit(fn.returnType, bindings),
-				fn.canThrow,
-				fn.isOpen,
-				fn.isOverride,
-				cloneAndSubNode(fn.body, bindings)
+				node.range,
+				node.name,
+				node.typeParams,
+				cloneAndSubParams(node.params, bindings),
+				cloneAndSubTypeLit(node.returnType, bindings),
+				node.canThrow,
+				node.isOpen,
+				node.isOverride,
+				cloneAndSubNode(node.body, bindings)
 			)
 		}
 		if node is ClassDecl {
-			var cl = node
 			var members [Node] = []
-			for m in cl.members {
+			for m in node.members {
 				members.append(cloneAndSubNode(m, bindings))
 			}
 			return ClassDecl(
-				cl.range,
-				cl.name,
-				cl.typeParams,
-				cl.isOpen,
-				cloneAndSubTypeLit(cl.baseType, bindings),
+				node.range,
+				node.name,
+				node.typeParams,
+				node.isOpen,
+				cloneAndSubTypeLit(node.baseType, bindings),
 				members
 			)
 		}
 		if node is StructDecl {
-			var st = node
 			var members [Node] = []
-			for m in st.members {
+			for m in node.members {
 				members.append(cloneAndSubNode(m, bindings))
 			}
-			return StructDecl(st.range, st.name, st.typeParams, members)
+			return StructDecl(node.range, node.name, node.typeParams, members)
 		}
 		return cloneAndSubNode(node, bindings)
 	}
@@ -2718,177 +2671,147 @@ class PassTypeCheck {
 	func cloneAndSubNode(node Node, bindings [String: Type]) Node {
 		var r = node.range
 		if node is Block {
-			var b = node
 			var body [Node] = []
-			for st in b.body {
+			for st in node.body {
 				body.append(cloneAndSubNode(st, bindings))
 			}
 			return Block(r, body)
 		} else if node is NullLiteral { return NullLiteral(r) } else if node is BoolLiteral { return BoolLiteral(r, node.value) } else if node is ByteLiteral { return ByteLiteral(r, node.value) } else if node is IntLiteral { return IntLiteral(r, node.value) } else if node is FloatLiteral { return FloatLiteral(r, node.value) } else if node is StringLiteral { return StringLiteral(r, node.value) } else if node is StringInterp {
-			var s = node
 			var parts [Node] = []
-			for p in s.parts {
+			for p in node.parts {
 				parts.append(cloneAndSubNode(p, bindings))
 			}
 			return StringInterp(r, parts)
 		} else if node is ListLiteral {
-			var l = node
 			var items [Node] = []
-			for it in l.items {
+			for it in node.items {
 				items.append(cloneAndSubNode(it, bindings))
 			}
 			return ListLiteral(r, items)
 		} else if node is HashTableLiteral {
-			var h = node
 			var entries [HashTableEntry] = []
-			for ent in h.entries {
+			for ent in node.entries {
 				entries.append(HashTableEntry(cloneAndSubNode(ent.key, bindings), cloneAndSubNode(ent.value, bindings)))
 			}
 			return HashTableLiteral(r, entries)
 		} else if node is TupleLiteral {
-			var t = node
 			var entries [TupleEntry] = []
-			for ent in t.entries {
+			for ent in node.entries {
 				entries.append(TupleEntry(ent.name, cloneAndSubNode(ent.value, bindings)))
 			}
 			return TupleLiteral(r, entries)
 		} else if node is ParenExpr { return ParenExpr(r, cloneAndSubNode(node.expr, bindings)) } else if node is TypeLiteral { return cloneAndSubReqTypeLit(node as TypeLiteral, bindings) } else if node is ClosureLiteral {
-			var c = node
 			var ps [ClosureParam] = []
-			for p in c.params {
+			for p in node.params {
 				ps.append(ClosureParam(p.range, p.name, cloneAndSubTypeLit(p.typeLiteral, bindings)))
 			}
-			return ClosureLiteral(r, ps, cloneAndSubTypeLit(c.returnType, bindings), cloneAndSubNode(c.body, bindings))
+			return ClosureLiteral(r, ps, cloneAndSubTypeLit(node.returnType, bindings), cloneAndSubNode(node.body, bindings))
 		} else if node is ID { return ID(r, node.symbol) } else if node is ImplicitMember { return ImplicitMember(r, node.symbol) } else if node is BinOp {
-			var bo = node
-			return BinOp(r, bo.op, cloneAndSubNode(bo.left, bindings), cloneAndSubNode(bo.right, bindings))
+			return BinOp(r, node.op, cloneAndSubNode(node.left, bindings), cloneAndSubNode(node.right, bindings))
 		} else if node is UnOp {
-			var uo = node
-			return UnOp(r, uo.op, cloneAndSubNode(uo.expr, bindings))
+			return UnOp(r, node.op, cloneAndSubNode(node.expr, bindings))
 		} else if node is TypeCheck {
-			var tc = node
-			return TypeCheck(r, cloneAndSubNode(tc.expr, bindings), cloneAndSubReqTypeLit(tc.typeLiteral, bindings))
+			return TypeCheck(r, cloneAndSubNode(node.expr, bindings), cloneAndSubReqTypeLit(node.typeLiteral, bindings))
 		} else if node is TypeCast {
-			var tc = node
-			return TypeCast(r, cloneAndSubNode(tc.expr, bindings), cloneAndSubReqTypeLit(tc.typeLiteral, bindings))
+			return TypeCast(r, cloneAndSubNode(node.expr, bindings), cloneAndSubReqTypeLit(node.typeLiteral, bindings))
 		} else if node is MemberAccess {
-			var ma = node
-			return MemberAccess(r, cloneAndSubNode(ma.target, bindings), ma.member)
+			return MemberAccess(r, cloneAndSubNode(node.target, bindings), node.member)
 		} else if node is GenericArgs {
-			var ga = node
 			var args [TypeLiteral] = []
-			for a in ga.args {
+			for a in node.args {
 				args.append(cloneAndSubReqTypeLit(a, bindings))
 			}
-			return GenericArgs(r, cloneAndSubNode(ga.target, bindings), args)
+			return GenericArgs(r, cloneAndSubNode(node.target, bindings), args)
 		} else if node is Call {
-			var c = node
 			var args [Node] = []
-			for a in c.args {
+			for a in node.args {
 				args.append(cloneAndSubNode(a, bindings))
 			}
-			return Call(r, cloneAndSubNode(c.callee, bindings), args)
+			return Call(r, cloneAndSubNode(node.callee, bindings), args)
 		} else if node is Subscript {
-			var s = node
-			return Subscript(r, cloneAndSubNode(s.target, bindings), cloneAndSubNode(s.index, bindings))
+			return Subscript(r, cloneAndSubNode(node.target, bindings), cloneAndSubNode(node.index, bindings))
 		} else if node is ErrorPropagate {
 			return ErrorPropagate(r, cloneAndSubNode(node.expr, bindings))
 		} else if node is ErrorOr {
-			var eo = node
-			return ErrorOr(r, cloneAndSubNode(eo.expr, bindings), cloneAndSubNode(eo.handler, bindings))
+			return ErrorOr(r, cloneAndSubNode(node.expr, bindings), cloneAndSubNode(node.handler, bindings))
 		} else if node is Decl {
-			var dl = node
-			return Decl(r, dl.symbol, cloneAndSubTypeLit(dl.typeLiteral, bindings), cloneAndSubOptNode(dl.value, bindings))
+			return Decl(r, node.symbol, cloneAndSubTypeLit(node.typeLiteral, bindings), cloneAndSubOptNode(node.value, bindings))
 		} else if node is Assign {
-			var asgn = node
-			return Assign(r, cloneAndSubNode(asgn.target, bindings), cloneAndSubNode(asgn.value, bindings))
+			return Assign(r, cloneAndSubNode(node.target, bindings), cloneAndSubNode(node.value, bindings))
 		} else if node is AssignSelf {
-			var asgn = node
-			return AssignSelf(r, asgn.op, cloneAndSubNode(asgn.target, bindings), cloneAndSubNode(asgn.value, bindings))
+			return AssignSelf(r, node.op, cloneAndSubNode(node.target, bindings), cloneAndSubNode(node.value, bindings))
 		} else if node is Return { return Return(r, cloneAndSubOptNode(node.value, bindings)) } else if node is Break { return Break(r, cloneAndSubOptNode(node.depth, bindings)) } else if node is Continue { return Continue(r, cloneAndSubOptNode(node.depth, bindings)) } else if node is If {
-			var ifn = node
-			return If(r, cloneAndSubNode(ifn.condition, bindings), cloneAndSubNode(ifn.thenBranch, bindings), cloneAndSubOptNode(ifn.elseBranch, bindings))
+			return If(r, cloneAndSubNode(node.condition, bindings), cloneAndSubNode(node.thenBranch, bindings), cloneAndSubOptNode(node.elseBranch, bindings))
 		} else if node is Switch {
-			var sw = node
 			var cases [SwitchCase] = []
-			for sc in sw.cases {
+			for sc in node.cases {
 				var pats [Node] = []
 				for pat in sc.patterns {
 					pats.append(cloneAndSubNode(pat, bindings))
 				}
 				cases.append(SwitchCase(sc.range, pats, cloneAndSubNode(sc.body, bindings)))
 			}
-			return Switch(r, cloneAndSubNode(sw.target, bindings), cases)
+			return Switch(r, cloneAndSubNode(node.target, bindings), cases)
 		} else if node is While {
-			var wh = node
-			return While(r, cloneAndSubNode(wh.condition, bindings), cloneAndSubNode(wh.body, bindings))
+			return While(r, cloneAndSubNode(node.condition, bindings), cloneAndSubNode(node.body, bindings))
 		} else if node is For {
-			var fr = node
-			return For(r, fr.varName, cloneAndSubNode(fr.iterable, bindings), cloneAndSubNode(fr.body, bindings))
+			return For(r, node.varName, cloneAndSubNode(node.iterable, bindings), cloneAndSubNode(node.body, bindings))
 		} else if node is FuncDecl {
-			var fn = node
-			var inner = filterBindings(bindings, fn.typeParams)
+			var inner = filterBindings(bindings, node.typeParams)
 			return FuncDecl(
 				r,
-				fn.name,
-				fn.typeParams,
-				cloneAndSubParams(fn.params, inner),
-				cloneAndSubTypeLit(fn.returnType, inner),
-				fn.canThrow,
-				fn.isOpen,
-				fn.isOverride,
-				cloneAndSubNode(fn.body, inner)
+				node.name,
+				node.typeParams,
+				cloneAndSubParams(node.params, inner),
+				cloneAndSubTypeLit(node.returnType, inner),
+				node.canThrow,
+				node.isOpen,
+				node.isOverride,
+				cloneAndSubNode(node.body, inner)
 			)
 		} else if node is CreateDecl {
-			var cr = node
-			return CreateDecl(r, cloneAndSubParams(cr.params, bindings), cr.canThrow, cloneAndSubNode(cr.body, bindings))
+			return CreateDecl(r, cloneAndSubParams(node.params, bindings), node.canThrow, cloneAndSubNode(node.body, bindings))
 		} else if node is DestroyDecl { return DestroyDecl(r, cloneAndSubNode(node.body, bindings)) } else if node is PropertyDecl {
-			var p = node
 			return PropertyDecl(
 				r,
-				p.symbol,
-				cloneAndSubTypeLit(p.typeLiteral, bindings),
-				p.hasGetter,
-				p.getterCanThrow,
-				cloneAndSubOptNode(p.getterBody, bindings),
-				p.hasSetter,
-				p.setterCanThrow,
-				cloneAndSubOptNode(p.setterBody, bindings)
+				node.symbol,
+				cloneAndSubTypeLit(node.typeLiteral, bindings),
+				node.hasGetter,
+				node.getterCanThrow,
+				cloneAndSubOptNode(node.getterBody, bindings),
+				node.hasSetter,
+				node.setterCanThrow,
+				cloneAndSubOptNode(node.setterBody, bindings)
 			)
 		} else if node is StructDecl {
-			var st = node
-			var inner = filterBindings(bindings, st.typeParams)
+			var inner = filterBindings(bindings, node.typeParams)
 			var members [Node] = []
-			for m in st.members {
+			for m in node.members {
 				members.append(cloneAndSubNode(m, inner))
 			}
-			return StructDecl(r, st.name, st.typeParams, members)
+			return StructDecl(r, node.name, node.typeParams, members)
 		} else if node is UnionDecl {
-			var un = node
 			var members [Node] = []
-			for m in un.members {
+			for m in node.members {
 				members.append(cloneAndSubNode(m, bindings))
 			}
-			return UnionDecl(r, un.name, members)
+			return UnionDecl(r, node.name, members)
 		} else if node is ClassDecl {
-			var cl = node
-			var inner = filterBindings(bindings, cl.typeParams)
+			var inner = filterBindings(bindings, node.typeParams)
 			var members [Node] = []
-			for m in cl.members {
+			for m in node.members {
 				members.append(cloneAndSubNode(m, inner))
 			}
-			return ClassDecl(r, cl.name, cl.typeParams, cl.isOpen, cloneAndSubTypeLit(cl.baseType, inner), members)
+			return ClassDecl(r, node.name, node.typeParams, node.isOpen, cloneAndSubTypeLit(node.baseType, inner), members)
 		} else if node is EnumDecl {
-			var en = node
 			var members [EnumMember] = []
-			for m in en.members {
+			for m in node.members {
 				members.append(EnumMember(m.range, m.name, cloneAndSubOptNode(m.value, bindings)))
 			}
-			return EnumDecl(r, en.name, members)
+			return EnumDecl(r, node.name, members)
 		} else if node is TypeAliasDecl {
-			var ta = node
-			var inner = filterBindings(bindings, ta.typeParams)
-			return TypeAliasDecl(r, ta.name, ta.typeParams, cloneAndSubReqTypeLit(ta.typeLiteral, inner))
+			var inner = filterBindings(bindings, node.typeParams)
+			return TypeAliasDecl(r, node.name, node.typeParams, cloneAndSubReqTypeLit(node.typeLiteral, inner))
 		} else {
 			return node
 		}

@@ -9,74 +9,65 @@ class TypeWriter {
 			return
 		}
 		if t is UnitType {
-			var u = t
-			buffer.append(u.symbol)
+			buffer.append(t.symbol)
 			return
 		}
 		if t is MemberType {
-			var m = t
-			build(m.baseType)
+			build(t.baseType)
 			buffer.append(".")
-			buffer.append(m.member)
+			buffer.append(t.member)
 			return
 		}
 		if t is GenericType {
-			var g = t
-			build(g.baseType)
+			build(t.baseType)
 			buffer.append("<")
 			var i = 0
-			while i < g.args.count {
+			while i < t.args.count {
 				if i > 0 { buffer.append(", ") }
-				build(g.args[i])
+				build(t.args[i])
 				i += 1
 			}
 			buffer.append(">")
 			return
 		}
 		if t is OptionalType {
-			var o = t
-			build(o.inner)
+			build(t.inner)
 			buffer.append("?")
 			return
 		}
 		if t is ErrorType {
-			var e = t
-			if e.inner != null {
-				build(e.inner)
+			if t.inner != null {
+				build(t.inner)
 			}
 			buffer.append("!")
 			return
 		}
 		if t is ArrayType {
-			var a = t
 			buffer.append("[")
-			build(a.element)
+			build(t.element)
 			buffer.append("]")
 			return
 		}
 		if t is HashTableType {
-			var h = t
 			buffer.append("[")
-			build(h.key)
+			build(t.key)
 			buffer.append(": ")
-			build(h.value)
+			build(t.value)
 			buffer.append("]")
 			return
 		}
 		if t is ParenType {
-			var p = t
 			buffer.append("(")
-			build(p.inner)
+			build(t.inner)
 			buffer.append(")")
 			return
 		}
 		if t is TupleType {
-			var tp = t
 			buffer.append("(")
 			var i = 0
-			while i < tp.elements.count {
+			while i < t.elements.count {
 				if i > 0 { buffer.append(", ") }
-				var el = tp.elements[i]
+				var el = t.elements[i]
 				if el.name.count > 0 {
 					buffer.append(el.name)
 					buffer.append(" ")
@@ -91,21 +82,19 @@ class TypeWriter {
 			return
 		}
 		if t is ClosureType {
-			var cl = t
 			buffer.append("(")
 			var i = 0
-			while i < cl.params.count {
+			while i < t.params.count {
 				if i > 0 { buffer.append(", ") }
-				build(cl.params[i])
+				build(t.params[i])
 				i += 1
 			}
 			buffer.append(") -> ")
-			build(cl.returnType)
+			build(t.returnType)
 			return
 		}
 		if t is ConstIntType {
-			var ci = t
-			buffer.append("\{ci.value}")
+			buffer.append("\{t.value}")
 			return
 		}
 		buffer.append("<Unknown>")

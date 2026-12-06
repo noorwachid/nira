@@ -565,75 +565,65 @@ class AnalyzerContext {
 	func substituteType(t Type?, bindings [String: Type]) Type? {
 		if t == null || bindings.count == 0 { return t }
 		if t is UnitType {
-			var u = t
-			if bindings.has(u.symbol) {
-				return bindings[u.symbol]
+			if bindings.has(t.symbol) {
+				return bindings[t.symbol]
 			}
 			return t
 		}
 		if t is MemberType {
-			var m = t
-			var nb = substituteType(m.baseType, bindings)
+			var nb = substituteType(t.baseType, bindings)
 			if nb == null { return t }
-			return MemberType(nb, m.member)
+			return MemberType(nb, t.member)
 		}
 		if t is GenericType {
-			var g = t
-			var nb = substituteType(g.baseType, bindings)
+			var nb = substituteType(t.baseType, bindings)
 			if nb == null { return t }
 			var args [Type] = []
-			for a in g.args {
+			for a in t.args {
 				var sa = substituteType(a, bindings)
 				if sa != null { args.append(sa) } else { args.append(a) }
 			}
 			return GenericType(nb, args)
 		}
 		if t is OptionalType {
-			var o = t
-			var ni = substituteType(o.inner, bindings)
+			var ni = substituteType(t.inner, bindings)
 			if ni == null { return t }
 			return OptionalType(ni)
 		}
 		if t is ErrorType {
-			var e = t
-			var ni Type? = if e.inner != null: substituteType(e.inner, bindings) else: null
+			var ni Type? = if t.inner != null: substituteType(t.inner, bindings) else: null
 			return ErrorType(ni)
 		}
 		if t is ArrayType {
-			var a = t
-			var ne = substituteType(a.element, bindings)
+			var ne = substituteType(t.element, bindings)
 			if ne == null { return t }
 			return ArrayType(ne)
 		}
 		if t is HashTableType {
-			var h = t
-			var nk = substituteType(h.key, bindings)
-			var nv = substituteType(h.value, bindings)
-			return HashTableType(if nk != null: nk else: h.key, if nv != null: nv else: h.value)
+			var nk = substituteType(t.key, bindings)
+			var nv = substituteType(t.value, bindings)
+			return HashTableType(if nk != null: nk else: t.key, if nv != null: nv else: t.value)
 		}
 		if t is ParenType {
-			var p = t
-			var ni = substituteType(p.inner, bindings)
-			return ParenType(if ni != null: ni else: p.inner)
+			var ni = substituteType(t.inner, bindings)
+			return ParenType(if ni != null: ni else: t.inner)
 		}
 		if t is TupleType {
-			var tp = t
 			var els [TupleTypeElement] = []
-			for el in tp.elements {
+			for el in t.elements {
 				var nt = substituteType(el.elemType, bindings)
 				els.append(TupleTypeElement(el.name, if nt != null: nt else: el.elemType, el.defaultValue))
 			}
 			return TupleType(els)
 		}
 		if t is ClosureType {
-			var cl = t
 			var ps [Type] = []
-			for p in cl.params {
+			for p in t.params {
 				var sp = substituteType(p, bindings)
 				ps.append(if sp != null: sp else: p)
 			}
-			var nr = substituteType(cl.returnType, bindings)
-			return ClosureType(ps, if nr != null: nr else: cl.returnType)
+			var nr = substituteType(t.returnType, bindings)
+			return ClosureType(ps, if nr != null: nr else: t.returnType)
 		}
 		return t
 	}
@@ -646,9 +636,8 @@ class AnalyzerContext {
 		}
 		if t is MemberType { return containsGenericParam(scope, t.baseType) }
 		if t is GenericType {
-			var g = t
-			if containsGenericParam(scope, g.baseType) { return true }
-			for a in g.args {
+			if containsGenericParam(scope, t.baseType) { return true }
+			for a in t.args {
 				if containsGenericParam(scope, a) { return true }
 			}
 			return false
@@ -657,8 +646,7 @@ class AnalyzerContext {
 		if t is ErrorType { return containsGenericParam(scope, t.inner) }
 		if t is ArrayType { return containsGenericParam(scope, t.element) }
 		if t is HashTableType {
-			var h = t
-			return containsGenericParam(scope, h.key) || containsGenericParam(scope, h.value)
+			return containsGenericParam(scope, t.key) || containsGenericParam(scope, t.value)
 		}
 		if t is ParenType { return containsGenericParam(scope, t.inner) }
 		if t is TupleType {
@@ -668,11 +656,10 @@ class AnalyzerContext {
 			return false
 		}
 		if t is ClosureType {
-			var cl = t
-			for p in cl.params {
+			for p in t.params {
 				if containsGenericParam(scope, p) { return true }
 			}
-			return containsGenericParam(scope, cl.returnType)
+			return containsGenericParam(scope, t.returnType)
 		}
 		return false
 	}
@@ -724,19 +711,18 @@ class AnalyzerContext {
 			return sym
 		}
 		if t is MemberType {
-			var mt = t
-			var modScope = extractModuleScopeForBase(mt.baseType)
+			var modScope = extractModuleScopeForBase(t.baseType)
 			if modScope != null {
-				var memSym = modScope.lookupLocal(mt.member)
+				var memSym = modScope.lookupLocal(t.member)
 				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
 					var ds = memSym.getDeclScope()
 					return resolveTypeSymbol(memSym.type, if ds != null: ds else: modScope)
 				}
 				return memSym
 			}
-			var baseSym = resolveTypeSymbol(mt.baseType, scope)
+			var baseSym = resolveTypeSymbol(t.baseType, scope)
 			if baseSym != null && baseSym.memberScope != null {
-				var memSym = baseSym.memberScope.lookupLocal(mt.member)
+				var memSym = baseSym.memberScope.lookupLocal(t.member)
 				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
 					var ds = memSym.getDeclScope()
 					return resolveTypeSymbol(memSym.type, if ds != null: ds else: baseSym.memberScope)
@@ -746,8 +732,7 @@ class AnalyzerContext {
 			return null
 		}
 		if t is GenericType {
-			var gt = t
-			var baseSym = resolveTypeSymbol(gt.baseType, scope)
+			var baseSym = resolveTypeSymbol(t.baseType, scope)
 			if isGenericTypeAliasSym(baseSym) && baseSym != null && baseSym.declNode != null {
 				var ta = baseSym.declNode as TypeAliasDecl
 				if ta.typeLiteral.type != null {
@@ -798,22 +783,21 @@ class AnalyzerContext {
 			return t
 		}
 		if t is MemberType {
-			var mt = t
-			var modScope = extractModuleScopeForBase(mt.baseType)
+			var modScope = extractModuleScopeForBase(t.baseType)
 			if modScope != null {
-				var memSym = modScope.lookupLocal(mt.member)
+				var memSym = modScope.lookupLocal(t.member)
 				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
 					var ds = memSym.getDeclScope()
 					return canonicalizeType(memSym.type, if ds != null: ds else: modScope)
 				}
 				return t
 			}
-			var baseT = canonicalizeType(mt.baseType, scope)
-			var nb = if baseT != null: baseT else: mt.baseType
-			var memberT = MemberType(nb, mt.member)
+			var baseT = canonicalizeType(t.baseType, scope)
+			var nb = if baseT != null: baseT else: t.baseType
+			var memberT = MemberType(nb, t.member)
 			var baseSym = resolveTypeSymbol(nb, scope)
 			if baseSym != null && baseSym.memberScope != null {
-				var memSym = baseSym.memberScope.lookupLocal(mt.member)
+				var memSym = baseSym.memberScope.lookupLocal(t.member)
 				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
 					var ds = memSym.getDeclScope()
 					return canonicalizeType(memSym.type, if ds != null: ds else: baseSym.memberScope)
@@ -822,13 +806,12 @@ class AnalyzerContext {
 			return memberT
 		}
 		if t is GenericType {
-			var gt = t
 			var args [Type] = []
-			for a in gt.args {
+			for a in t.args {
 				var ca = canonicalizeType(a, scope)
 				args.append(if ca != null: ca else: a)
 			}
-			var rawBaseSym = resolveTypeSymbol(gt.baseType, scope)
+			var rawBaseSym = resolveTypeSymbol(t.baseType, scope)
 			if isGenericTypeAliasSym(rawBaseSym) && rawBaseSym != null && rawBaseSym.declNode != null {
 				var ta = rawBaseSym.declNode as TypeAliasDecl
 				if ta.typeParams.count == args.count && ta.typeLiteral.type != null {
@@ -843,16 +826,15 @@ class AnalyzerContext {
 					return canonicalizeType(expanded, if ds != null: ds else: scope)
 				}
 			}
-			var baseT = canonicalizeType(gt.baseType, scope)
-			return GenericType(if baseT != null: baseT else: gt.baseType, args)
+			var baseT = canonicalizeType(t.baseType, scope)
+			return GenericType(if baseT != null: baseT else: t.baseType, args)
 		}
 		if t is OptionalType {
 			var inner = canonicalizeType(t.inner, scope)
 			return OptionalType(if inner != null: inner else: t.inner)
 		}
 		if t is ErrorType {
-			var et = t
-			var inner Type? = if et.inner != null: canonicalizeType(et.inner, scope) else: null
+			var inner Type? = if t.inner != null: canonicalizeType(t.inner, scope) else: null
 			return ErrorType(inner)
 		}
 		if t is ArrayType {
@@ -860,29 +842,26 @@ class AnalyzerContext {
 			return GenericType(UnitType("Array"), [if el != null: el else: t.element])
 		}
 		if t is HashTableType {
-			var ht = t
-			var ck = canonicalizeType(ht.key, scope)
-			var cv = canonicalizeType(ht.value, scope)
-			return GenericType(UnitType("HashTable"), [if ck != null: ck else: ht.key, if cv != null: cv else: ht.value])
+			var ck = canonicalizeType(t.key, scope)
+			var cv = canonicalizeType(t.value, scope)
+			return GenericType(UnitType("HashTable"), [if ck != null: ck else: t.key, if cv != null: cv else: t.value])
 		}
 		if t is TupleType {
-			var tp = t
 			var els [TupleTypeElement] = []
-			for el in tp.elements {
+			for el in t.elements {
 				var nt = canonicalizeType(el.elemType, scope)
 				els.append(TupleTypeElement(el.name, if nt != null: nt else: el.elemType, el.defaultValue))
 			}
 			return TupleType(els)
 		}
 		if t is ClosureType {
-			var cl = t
 			var ps [Type] = []
-			for p in cl.params {
+			for p in t.params {
 				var cp = canonicalizeType(p, scope)
 				ps.append(if cp != null: cp else: p)
 			}
-			var nr = canonicalizeType(cl.returnType, scope)
-			return ClosureType(ps, if nr != null: nr else: cl.returnType)
+			var nr = canonicalizeType(t.returnType, scope)
+			return ClosureType(ps, if nr != null: nr else: t.returnType)
 		}
 		return t
 	}
@@ -956,9 +935,8 @@ class AnalyzerContext {
 				s == "UInt8" || s == "UInt16" || s == "UInt32" || s == "UInt64" || s == "Byte"
 		}
 		if c is MemberType {
-			var mt = c
-			if mt.baseType is UnitType && mt.baseType.symbol == "C" {
-				var m = mt.member
+			if c.baseType is UnitType && c.baseType.symbol == "C" {
+				var m = c.member
 				return m == "Char" || m == "Short" || m == "Int" || m == "Long" || m == "LongLong" ||
 					m == "UChar" || m == "UShort" || m == "UInt" || m == "ULong" || m == "ULongLong" ||
 					m == "Size" || m == "PointerDiff"
@@ -975,9 +953,8 @@ class AnalyzerContext {
 			return s == "Float" || s == "Float32" || s == "Float64"
 		}
 		if c is MemberType {
-			var mt = c
-			if mt.baseType is UnitType && mt.baseType.symbol == "C" {
-				var m = mt.member
+			if c.baseType is UnitType && c.baseType.symbol == "C" {
+				var m = c.member
 				return m == "Float" || m == "Double" || m == "LongDouble"
 			}
 		}
@@ -1052,8 +1029,7 @@ class AnalyzerContext {
 		if c == null { return false }
 		if c is ArrayType { return true }
 		if c is GenericType {
-			var g = c
-			return g.baseType is UnitType && g.baseType.symbol == "Array" && g.args.count == 1
+			return c.baseType is UnitType && c.baseType.symbol == "Array" && c.args.count == 1
 		}
 		return false
 	}
@@ -1063,9 +1039,8 @@ class AnalyzerContext {
 		if c == null { return null }
 		if c is ArrayType { return c.element }
 		if c is GenericType {
-			var g = c
-			if g.baseType is UnitType && g.baseType.symbol == "Array" && g.args.count == 1 {
-				return g.args[0]
+			if c.baseType is UnitType && c.baseType.symbol == "Array" && c.args.count == 1 {
+				return c.args[0]
 			}
 		}
 		return null
@@ -1076,8 +1051,7 @@ class AnalyzerContext {
 		if c == null { return false }
 		if c is HashTableType { return true }
 		if c is GenericType {
-			var g = c
-			return g.baseType is UnitType && g.baseType.symbol == "HashTable" && g.args.count == 2
+			return c.baseType is UnitType && c.baseType.symbol == "HashTable" && c.args.count == 2
 		}
 		return false
 	}
@@ -1087,9 +1061,8 @@ class AnalyzerContext {
 		if c == null { return null }
 		if c is HashTableType { return c.key }
 		if c is GenericType {
-			var g = c
-			if g.baseType is UnitType && g.baseType.symbol == "HashTable" && g.args.count == 2 {
-				return g.args[0]
+			if c.baseType is UnitType && c.baseType.symbol == "HashTable" && c.args.count == 2 {
+				return c.args[0]
 			}
 		}
 		return null
@@ -1100,9 +1073,8 @@ class AnalyzerContext {
 		if c == null { return null }
 		if c is HashTableType { return c.value }
 		if c is GenericType {
-			var g = c
-			if g.baseType is UnitType && g.baseType.symbol == "HashTable" && g.args.count == 2 {
-				return g.args[1]
+			if c.baseType is UnitType && c.baseType.symbol == "HashTable" && c.args.count == 2 {
+				return c.args[1]
 			}
 		}
 		return null
@@ -1135,9 +1107,8 @@ class AnalyzerContext {
 				if name == "String" || name == "Error" { return true }
 			}
 			if c is GenericType {
-				var gt = c
-				if gt.baseType is UnitType {
-					var bn = gt.baseType.symbol
+				if c.baseType is UnitType {
+					var bn = c.baseType.symbol
 					if bn == "Array" || bn == "HashTable" || bn == "WeakRef" || bn == "Box" { return true }
 					if bn == "Range" { return false }
 				}
@@ -1154,11 +1125,10 @@ class AnalyzerContext {
 
 				var bindings [String: Type] = [:]
 				if c is GenericType {
-					var gt = c
-					if st.typeParams.count == gt.args.count {
+					if st.typeParams.count == c.args.count {
 						var i = 0
 						while i < st.typeParams.count {
-							bindings[st.typeParams[i]] = gt.args[i]
+							bindings[st.typeParams[i]] = c.args[i]
 							i += 1
 						}
 					}
@@ -1167,8 +1137,7 @@ class AnalyzerContext {
 				for m in st.members {
 					if m is DestroyDecl { return true }
 					if m is Decl {
-						var fd = m
-						var ft Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+						var ft Type? = if m.type != null: m.type else: (if m.typeLiteral != null: m.typeLiteral.type else: null)
 						if bindings.count > 0 { ft = substituteType(ft, bindings) }
 						if isManagedTypeImpl(ft, memScope, visited) { return true }
 					}
@@ -1283,29 +1252,27 @@ class AnalyzerContext {
 		}
 
 		if ct is MemberType {
-			var mt = ct
-			if mt.baseType is UnitType && mt.baseType.symbol == "C" {
-				if mt.member == "String" && typeEquals(cv, typeString) { return true }
+			if ct.baseType is UnitType && ct.baseType.symbol == "C" {
+				if ct.member == "String" && typeEquals(cv, typeString) { return true }
 			}
 		}
 
 		if ct is GenericType {
-			var gt = ct
-			if gt.baseType is MemberType && cv is ClosureType {
-				var mt = gt.baseType as MemberType
+			if ct.baseType is MemberType && cv is ClosureType {
+				var mt = ct.baseType as MemberType
 				if mt.baseType is UnitType && mt.baseType.symbol == "C" && mt.member == "FuncPointer" {
 					var cl = cv as ClosureType
-					if gt.args.count >= 1 && cl.params.count == gt.args.count - 1 {
+					if ct.args.count >= 1 && cl.params.count == ct.args.count - 1 {
 						var ok = true
 						var i = 0
 						while i < cl.params.count {
-							if !isAssignable(gt.args[i], cl.params[i], null) {
+							if !isAssignable(ct.args[i], cl.params[i], null) {
 								ok = false
 								break
 							}
 							i += 1
 						}
-						if ok && isAssignable(gt.args[gt.args.count - 1], cl.returnType, null) {
+						if ok && isAssignable(ct.args[ct.args.count - 1], cl.returnType, null) {
 							return true
 						}
 					}

@@ -19,22 +19,19 @@ class NodeWriter {
 			return
 		}
 		if node is Source {
-			var s = node
 			beginNode(node)
-			emitList(s.body)
+			emitList(node.body)
 			endNode()
 		} else if node is Block {
-			var b = node
 			beginNode(node)
-			emitList(b.body)
+			emitList(node.body)
 			endNode()
 		} else if node is Import {
-			var imp = node
 			var joined = ""
 			var i = 0
-			while i < imp.path.count {
+			while i < node.path.count {
 				if i > 0 { joined.append(".") }
-				joined.append(imp.path[i])
+				joined.append(node.path[i])
 				i += 1
 			}
 			beginNode(node)
@@ -44,57 +41,49 @@ class NodeWriter {
 			header(node)
 			buf.append(" = null\n")
 		} else if node is BoolLiteral {
-			var bl = node
 			header(node)
-			if bl.value {
+			if node.value {
 				buf.append(" = true\n")
 			} else {
 				buf.append(" = false\n")
 			}
 		} else if node is ByteLiteral {
-			var bt = node
 			header(node)
 			buf.append(" = '")
-			appendEscapedByte(bt.value)
+			appendEscapedByte(node.value)
 			buf.append("'\n")
 		} else if node is IntLiteral {
-			var il = node
 			header(node)
-			buf.append(" = \{il.value}\n")
+			buf.append(" = \{node.value}\n")
 		} else if node is FloatLiteral {
-			var fl = node
 			header(node)
-			buf.append(" = \{fl.value}\n")
+			buf.append(" = \{node.value}\n")
 		} else if node is StringLiteral {
-			var sl = node
 			header(node)
 			buf.append(" = ")
 			beginColor(0x00, 0xFF, 0x88)
 			buf.append("\"")
-			appendEscapedString(sl.value)
+			appendEscapedString(node.value)
 			buf.append("\"")
 			endColor()
 			buf.append("\n")
 		} else if node is StringInterp {
-			var si = node
 			beginNode(node)
-			fieldNodes("parts", si.parts)
+			fieldNodes("parts", node.parts)
 			endNode()
 		} else if node is ListLiteral {
-			var ll = node
 			beginNode(node)
-			fieldNodes("items", ll.items)
+			fieldNodes("items", node.items)
 			endNode()
 		} else if node is HashTableLiteral {
-			var ht = node
 			beginNode(node)
 			indent()
 			buf.append("entries:")
-			if ht.entries.count == 0 {
+			if node.entries.count == 0 {
 				buf.append(" []\n")
 			} else {
 				buf.append("\n")
-				for entry in ht.entries {
+				for entry in node.entries {
 					indent()
 					buf.append("- \n")
 					stack.append(NodeWriterShape.Table)
@@ -105,15 +94,14 @@ class NodeWriter {
 			}
 			endNode()
 		} else if node is TupleLiteral {
-			var tp = node
 			beginNode(node)
 			indent()
 			buf.append("entries:")
-			if tp.entries.count == 0 {
+			if node.entries.count == 0 {
 				buf.append(" []\n")
 			} else {
 				buf.append("\n")
-				for entry in tp.entries {
+				for entry in node.entries {
 					indent()
 					buf.append("- \n")
 					stack.append(NodeWriterShape.Table)
@@ -126,20 +114,18 @@ class NodeWriter {
 			}
 			endNode()
 		} else if node is ParenExpr {
-			var pe = node
 			beginNode(node)
-			fieldNode("expr", pe.expr)
+			fieldNode("expr", node.expr)
 			endNode()
 		} else if node is ClosureLiteral {
-			var cl = node
 			beginNode(node)
 			indent()
 			buf.append("params:")
-			if cl.params.count == 0 {
+			if node.params.count == 0 {
 				buf.append(" []\n")
 			} else {
 				buf.append("\n")
-				for p in cl.params {
+				for p in node.params {
 					indent()
 					buf.append("- \n")
 					stack.append(NodeWriterShape.Table)
@@ -150,135 +136,115 @@ class NodeWriter {
 					stack.remove(stack.count - 1)
 				}
 			}
-			if cl.returnType != null {
-				fieldNode("returnType", cl.returnType)
+			if node.returnType != null {
+				fieldNode("returnType", node.returnType)
 			}
-			fieldNode("body", cl.body)
+			fieldNode("body", node.body)
 			endNode()
 		} else if node is TypeLiteral {
 			header(node)
 			buf.append("\n")
 		} else if node is ID {
-			var id = node
 			header(node)
-			buf.append(" = \{id.symbol}\n")
+			buf.append(" = \{node.symbol}\n")
 		} else if node is ImplicitMember {
-			var im = node
 			header(node)
-			buf.append(" = .\{im.symbol}\n")
+			buf.append(" = .\{node.symbol}\n")
 		} else if node is BinOp {
-			var bo = node
 			beginNode(node)
-			fieldStr("op", opName(bo.op))
-			fieldNode("left", bo.left)
-			fieldNode("right", bo.right)
+			fieldStr("op", opName(node.op))
+			fieldNode("left", node.left)
+			fieldNode("right", node.right)
 			endNode()
 		} else if node is UnOp {
-			var uo = node
 			beginNode(node)
-			fieldStr("op", opName(uo.op))
-			fieldNode("expr", uo.expr)
+			fieldStr("op", opName(node.op))
+			fieldNode("expr", node.expr)
 			endNode()
 		} else if node is TypeCheck {
-			var tc = node
 			beginNode(node)
-			fieldNode("expr", tc.expr)
-			fieldNode("typeLiteral", tc.typeLiteral)
+			fieldNode("expr", node.expr)
+			fieldNode("typeLiteral", node.typeLiteral)
 			endNode()
 		} else if node is TypeCast {
-			var tc = node
 			beginNode(node)
-			fieldNode("expr", tc.expr)
-			fieldNode("typeLiteral", tc.typeLiteral)
+			fieldNode("expr", node.expr)
+			fieldNode("typeLiteral", node.typeLiteral)
 			endNode()
 		} else if node is MemberAccess {
-			var ma = node
 			beginNode(node)
-			fieldNode("target", ma.target)
-			fieldStr("member", ma.member)
+			fieldNode("target", node.target)
+			fieldStr("member", node.member)
 			endNode()
 		} else if node is GenericArgs {
-			var ga = node
 			beginNode(node)
-			fieldNode("target", ga.target)
-			fieldTypeLits("args", ga.args)
+			fieldNode("target", node.target)
+			fieldTypeLits("args", node.args)
 			endNode()
 		} else if node is Call {
-			var c = node
 			beginNode(node)
-			fieldNode("callee", c.callee)
-			fieldNodes("args", c.args)
+			fieldNode("callee", node.callee)
+			fieldNodes("args", node.args)
 			endNode()
 		} else if node is Subscript {
-			var sub = node
 			beginNode(node)
-			fieldNode("target", sub.target)
-			fieldNode("index", sub.index)
+			fieldNode("target", node.target)
+			fieldNode("index", node.index)
 			endNode()
 		} else if node is ErrorPropagate {
-			var ep = node
 			beginNode(node)
-			fieldNode("expr", ep.expr)
+			fieldNode("expr", node.expr)
 			endNode()
 		} else if node is ErrorOr {
-			var eo = node
 			beginNode(node)
-			fieldNode("expr", eo.expr)
-			fieldNode("handler", eo.handler)
+			fieldNode("expr", node.expr)
+			fieldNode("handler", node.handler)
 			endNode()
 		} else if node is Decl {
-			var dl = node
 			beginNode(node)
-			fieldStr("symbol", dl.symbol)
-			fieldNode("typeLiteral", dl.typeLiteral)
-			fieldNode("value", dl.value)
+			fieldStr("symbol", node.symbol)
+			fieldNode("typeLiteral", node.typeLiteral)
+			fieldNode("value", node.value)
 			endNode()
 		} else if node is Assign {
-			var asgn = node
 			beginNode(node)
-			fieldNode("target", asgn.target)
-			fieldNode("value", asgn.value)
+			fieldNode("target", node.target)
+			fieldNode("value", node.value)
 			endNode()
 		} else if node is AssignSelf {
-			var asgn = node
 			beginNode(node)
-			fieldStr("op", opName(asgn.op))
-			fieldNode("target", asgn.target)
-			fieldNode("value", asgn.value)
+			fieldStr("op", opName(node.op))
+			fieldNode("target", node.target)
+			fieldNode("value", node.value)
 			endNode()
 		} else if node is Return {
-			var ret = node
 			beginNode(node)
-			fieldNode("value", ret.value)
+			fieldNode("value", node.value)
 			endNode()
 		} else if node is Break {
-			var brk = node
 			beginNode(node)
-			fieldNode("depth", brk.depth)
+			fieldNode("depth", node.depth)
 			endNode()
 		} else if node is Continue {
-			var cont = node
 			beginNode(node)
-			fieldNode("depth", cont.depth)
+			fieldNode("depth", node.depth)
 			endNode()
 		} else if node is If {
-			var ifn = node
 			beginNode(node)
-			fieldNode("condition", ifn.condition)
-			fieldNode("thenBranch", ifn.thenBranch)
-			fieldNode("elseBranch", ifn.elseBranch)
+			fieldNode("condition", node.condition)
+			fieldNode("thenBranch", node.thenBranch)
+			fieldNode("elseBranch", node.elseBranch)
 			endNode()
 		} else if node is Switch {
-			var sw = node
 			beginNode(node)
-			fieldNode("target", sw.target)
+			fieldNode("target", node.target)
 			indent()
 			buf.append("cases:")
-			if sw.cases.count == 0 {
+			if node.cases.count == 0 {
 				buf.append(" []\n")
 			} else {
 				buf.append("\n")
-				for cs in sw.cases {
+				for cs in node.cases {
 					indent()
 					buf.append("- \n")
 					stack.append(NodeWriterShape.Table)
@@ -289,89 +255,79 @@ class NodeWriter {
 			}
 			endNode()
 		} else if node is While {
-			var wh = node
 			beginNode(node)
-			fieldNode("condition", wh.condition)
-			fieldNode("body", wh.body)
+			fieldNode("condition", node.condition)
+			fieldNode("body", node.body)
 			endNode()
 		} else if node is For {
-			var fr = node
 			beginNode(node)
-			fieldStr("varName", fr.varName)
-			fieldNode("iterable", fr.iterable)
-			fieldNode("body", fr.body)
+			fieldStr("varName", node.varName)
+			fieldNode("iterable", node.iterable)
+			fieldNode("body", node.body)
 			endNode()
 		} else if node is FuncDecl {
-			var fn = node
 			beginNode(node)
-			fieldStr("name", fn.name)
-			if fn.typeParams.count > 0 { fieldStrs("typeParams", fn.typeParams) }
-			if fn.isOpen { fieldBool("isOpen", fn.isOpen) }
-			if fn.isOverride { fieldBool("isOverride", fn.isOverride) }
-			fieldParams("params", fn.params)
-			fieldNode("returnType", fn.returnType)
-			if fn.canThrow { fieldBool("canThrow", fn.canThrow) }
-			fieldNode("body", fn.body)
+			fieldStr("name", node.name)
+			if node.typeParams.count > 0 { fieldStrs("typeParams", node.typeParams) }
+			if node.isOpen { fieldBool("isOpen", node.isOpen) }
+			if node.isOverride { fieldBool("isOverride", node.isOverride) }
+			fieldParams("params", node.params)
+			fieldNode("returnType", node.returnType)
+			if node.canThrow { fieldBool("canThrow", node.canThrow) }
+			fieldNode("body", node.body)
 			endNode()
 		} else if node is CreateDecl {
-			var cr = node
 			beginNode(node)
-			fieldParams("params", cr.params)
-			if cr.canThrow { fieldBool("canThrow", cr.canThrow) }
-			fieldNode("body", cr.body)
+			fieldParams("params", node.params)
+			if node.canThrow { fieldBool("canThrow", node.canThrow) }
+			fieldNode("body", node.body)
 			endNode()
 		} else if node is DestroyDecl {
-			var ds = node
 			beginNode(node)
-			fieldNode("body", ds.body)
+			fieldNode("body", node.body)
 			endNode()
 		} else if node is PropertyDecl {
-			var prop = node
 			beginNode(node)
-			fieldStr("symbol", prop.symbol)
-			fieldNode("typeLiteral", prop.typeLiteral)
-			if prop.hasGetter {
-				if prop.getterCanThrow { fieldBool("getterCanThrow", prop.getterCanThrow) }
-				fieldNode("getterBody", prop.getterBody)
+			fieldStr("symbol", node.symbol)
+			fieldNode("typeLiteral", node.typeLiteral)
+			if node.hasGetter {
+				if node.getterCanThrow { fieldBool("getterCanThrow", node.getterCanThrow) }
+				fieldNode("getterBody", node.getterBody)
 			}
-			if prop.hasSetter {
-				if prop.setterCanThrow { fieldBool("setterCanThrow", prop.setterCanThrow) }
-				fieldNode("setterBody", prop.setterBody)
+			if node.hasSetter {
+				if node.setterCanThrow { fieldBool("setterCanThrow", node.setterCanThrow) }
+				fieldNode("setterBody", node.setterBody)
 			}
 			endNode()
 		} else if node is StructDecl {
-			var st = node
 			beginNode(node)
-			fieldStr("name", st.name)
-			if st.typeParams.count > 0 { fieldStrs("typeParams", st.typeParams) }
-			fieldNodes("members", st.members)
+			fieldStr("name", node.name)
+			if node.typeParams.count > 0 { fieldStrs("typeParams", node.typeParams) }
+			fieldNodes("members", node.members)
 			endNode()
 		} else if node is UnionDecl {
-			var un = node
 			beginNode(node)
-			fieldStr("name", un.name)
-			fieldNodes("members", un.members)
+			fieldStr("name", node.name)
+			fieldNodes("members", node.members)
 			endNode()
 		} else if node is ClassDecl {
-			var cl = node
 			beginNode(node)
-			fieldStr("name", cl.name)
-			if cl.typeParams.count > 0 { fieldStrs("typeParams", cl.typeParams) }
-			if cl.isOpen { fieldBool("isOpen", cl.isOpen) }
-			if cl.baseType != null { fieldNode("baseType", cl.baseType) }
-			fieldNodes("members", cl.members)
+			fieldStr("name", node.name)
+			if node.typeParams.count > 0 { fieldStrs("typeParams", node.typeParams) }
+			if node.isOpen { fieldBool("isOpen", node.isOpen) }
+			if node.baseType != null { fieldNode("baseType", node.baseType) }
+			fieldNodes("members", node.members)
 			endNode()
 		} else if node is EnumDecl {
-			var en = node
 			beginNode(node)
-			fieldStr("name", en.name)
+			fieldStr("name", node.name)
 			indent()
 			buf.append("members:")
-			if en.members.count == 0 {
+			if node.members.count == 0 {
 				buf.append(" []\n")
 			} else {
 				buf.append("\n")
-				for m in en.members {
+				for m in node.members {
 					indent()
 					buf.append("- \n")
 					stack.append(NodeWriterShape.Table)
@@ -384,27 +340,23 @@ class NodeWriter {
 			}
 			endNode()
 		} else if node is TypeAliasDecl {
-			var ta = node
 			beginNode(node)
-			fieldStr("name", ta.name)
-			if ta.typeParams.count > 0 { fieldStrs("typeParams", ta.typeParams) }
-			fieldNode("typeLiteral", ta.typeLiteral)
+			fieldStr("name", node.name)
+			if node.typeParams.count > 0 { fieldStrs("typeParams", node.typeParams) }
+			fieldNode("typeLiteral", node.typeLiteral)
 			endNode()
 		} else if node is ForeignDecl {
-			var fg = node
 			beginNode(node)
-			fieldStr("abi", fg.abi)
-			fieldNodes("body", fg.body)
+			fieldStr("abi", node.abi)
+			fieldNodes("body", node.body)
 			endNode()
 		} else if node is RefAdd {
-			var ra = node
 			beginNode(node)
-			fieldNode("expr", ra.expr)
+			fieldNode("expr", node.expr)
 			endNode()
 		} else if node is RefRemove {
-			var rr = node
 			beginNode(node)
-			fieldNode("expr", rr.expr)
+			fieldNode("expr", node.expr)
 			endNode()
 		} else {
 			header(node)

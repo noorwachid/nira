@@ -102,20 +102,17 @@ class PassRefCount {
 			id.isGenerated = node.isGenerated
 			return id
 		} else if node is MemberAccess {
-			var ma = node
-			var copy = MemberAccess(ma.range, cloneLValue(ma.target), ma.member)
-			copy.type = ma.type
-			copy.isGenerated = ma.isGenerated
+			var copy = MemberAccess(node.range, cloneLValue(node.target), node.member)
+			copy.type = node.type
+			copy.isGenerated = node.isGenerated
 			return copy
 		} else if node is Subscript {
-			var sub = node
-			var copy = Subscript(sub.range, cloneLValue(sub.target), cloneLValue(sub.index))
-			copy.type = sub.type
+			var copy = Subscript(node.range, cloneLValue(node.target), cloneLValue(node.index))
+			copy.type = node.type
 			return copy
 		} else if node is ParenExpr {
-			var pr = node
-			var copy = ParenExpr(pr.range, cloneLValue(pr.expr))
-			copy.type = pr.type
+			var copy = ParenExpr(node.range, cloneLValue(node.expr))
+			copy.type = node.type
 			return copy
 		} else if node is IntLiteral {
 			var il = IntLiteral(node.range, node.value)
@@ -197,26 +194,23 @@ class PassRefCount {
 	func hoistChildren(expr Node?, state RcHoistState) Node? {
 		if expr == null { return null }
 		if expr is StringInterp {
-			var si = expr
 			var i = 0
-			while i < si.parts.count {
-				var np = hoistOwnedSubexpr(si.parts[i], state)
-				if np != null { si.parts[i] = np }
+			while i < expr.parts.count {
+				var np = hoistOwnedSubexpr(expr.parts[i], state)
+				if np != null { expr.parts[i] = np }
 				i += 1
 			}
 			return expr
 		} else if expr is ListLiteral {
-			var ll = expr
 			var i = 0
-			while i < ll.items.count {
-				var ni = makeOwnedValue(ll.items[i], state)
-				if ni != null { ll.items[i] = ni }
+			while i < expr.items.count {
+				var ni = makeOwnedValue(expr.items[i], state)
+				if ni != null { expr.items[i] = ni }
 				i += 1
 			}
 			return expr
 		} else if expr is HashTableLiteral {
-			var ht = expr
-			for ent in ht.entries {
+			for ent in expr.entries {
 				var nk = makeOwnedValue(ent.key, state)
 				if nk != null { ent.key = nk }
 				var nv = makeOwnedValue(ent.value, state)
@@ -224,28 +218,25 @@ class PassRefCount {
 			}
 			return expr
 		} else if expr is TupleLiteral {
-			var tp = expr
-			for ent in tp.entries {
+			for ent in expr.entries {
 				var nv = makeOwnedValue(ent.value, state)
 				if nv != null { ent.value = nv }
 			}
 			return expr
 		} else if expr is If {
-			var ifn = expr
-			var nc = hoistOwnedSubexpr(ifn.condition, state)
-			if nc != null { ifn.condition = nc }
-			var nt = makeOwnedBranch(ifn.thenBranch)
-			if nt != null { ifn.thenBranch = nt }
-			var eb = ifn.elseBranch
+			var nc = hoistOwnedSubexpr(expr.condition, state)
+			if nc != null { expr.condition = nc }
+			var nt = makeOwnedBranch(expr.thenBranch)
+			if nt != null { expr.thenBranch = nt }
+			var eb = expr.elseBranch
 			if eb != null {
-				ifn.elseBranch = makeOwnedBranch(eb)
+				expr.elseBranch = makeOwnedBranch(eb)
 			}
 			return expr
 		} else if expr is Switch {
-			var sw = expr
-			var nt = hoistOwnedSubexpr(sw.target, state)
-			if nt != null { sw.target = nt }
-			for sc in sw.cases {
+			var nt = hoistOwnedSubexpr(expr.target, state)
+			if nt != null { expr.target = nt }
+			for sc in expr.cases {
 				var j = 0
 				while j < sc.patterns.count {
 					var np = hoistOwnedSubexpr(sc.patterns[j], state)
@@ -262,12 +253,11 @@ class PassRefCount {
 			if ne != null { pr.expr = ne }
 			return expr
 		} else if expr is BinOp {
-			var bo = expr
-			var nl = hoistOwnedSubexpr(bo.left, state)
-			if nl != null { bo.left = nl }
-			if bo.op != Op.LogicAnd && bo.op != Op.LogicOr {
-				var nr = hoistOwnedSubexpr(bo.right, state)
-				if nr != null { bo.right = nr }
+			var nl = hoistOwnedSubexpr(expr.left, state)
+			if nl != null { expr.left = nl }
+			if expr.op != Op.LogicAnd && expr.op != Op.LogicOr {
+				var nr = hoistOwnedSubexpr(expr.right, state)
+				if nr != null { expr.right = nr }
 			}
 			return expr
 		} else if expr is UnOp {
@@ -286,27 +276,24 @@ class PassRefCount {
 			if ne != null { tc.expr = ne }
 			return expr
 		} else if expr is MemberAccess {
-			var ma = expr
-			var nt = hoistOwnedSubexpr(ma.target, state)
-			if nt != null { ma.target = nt }
+			var nt = hoistOwnedSubexpr(expr.target, state)
+			if nt != null { expr.target = nt }
 			return expr
 		} else if expr is Call {
-			var c = expr
-			var nc = hoistOwnedSubexpr(c.callee, state)
-			if nc != null { c.callee = nc }
+			var nc = hoistOwnedSubexpr(expr.callee, state)
+			if nc != null { expr.callee = nc }
 			var i = 0
-			while i < c.args.count {
-				var na = hoistOwnedSubexpr(c.args[i], state)
-				if na != null { c.args[i] = na }
+			while i < expr.args.count {
+				var na = hoistOwnedSubexpr(expr.args[i], state)
+				if na != null { expr.args[i] = na }
 				i += 1
 			}
 			return expr
 		} else if expr is Subscript {
-			var sub = expr
-			var nt = hoistOwnedSubexpr(sub.target, state)
-			if nt != null { sub.target = nt }
-			var ni = hoistOwnedSubexpr(sub.index, state)
-			if ni != null { sub.index = ni }
+			var nt = hoistOwnedSubexpr(expr.target, state)
+			if nt != null { expr.target = nt }
+			var ni = hoistOwnedSubexpr(expr.index, state)
+			if ni != null { expr.index = ni }
 			return expr
 		} else if expr is ErrorPropagate {
 			var ep = expr as ErrorPropagate
@@ -319,9 +306,8 @@ class PassRefCount {
 			if ne != null { eo.expr = ne }
 			var h = eo.handler
 			if h is Block {
-				var hblk = h
 				scopeStack.append(RcScope(false, false, [RcVar("error", ctx.typeError)]))
-				hblk.body = processStmtList(hblk.body, true, hblk.range)
+				h.body = processStmtList(h.body, true, h.range)
 				scopeStack.remove(scopeStack.count - 1)
 			} else {
 				var ph = processBlock(h, false, false)
@@ -369,22 +355,20 @@ class PassRefCount {
 			return expr
 		}
 		if expr is If {
-			var ifn = expr
-			var nc = hoistOwnedSubexpr(ifn.condition, state)
-			if nc != null { ifn.condition = nc }
-			var nt = makeOwnedBranch(ifn.thenBranch)
-			if nt != null { ifn.thenBranch = nt }
-			var eb = ifn.elseBranch
+			var nc = hoistOwnedSubexpr(expr.condition, state)
+			if nc != null { expr.condition = nc }
+			var nt = makeOwnedBranch(expr.thenBranch)
+			if nt != null { expr.thenBranch = nt }
+			var eb = expr.elseBranch
 			if eb != null {
-				ifn.elseBranch = makeOwnedBranch(eb)
+				expr.elseBranch = makeOwnedBranch(eb)
 			}
 			return expr
 		}
 		if expr is Switch {
-			var sw = expr
-			var nt = hoistOwnedSubexpr(sw.target, state)
-			if nt != null { sw.target = nt }
-			for sc in sw.cases {
+			var nt = hoistOwnedSubexpr(expr.target, state)
+			if nt != null { expr.target = nt }
+			for sc in expr.cases {
 				var j = 0
 				while j < sc.patterns.count {
 					var np = hoistOwnedSubexpr(sc.patterns[j], state)
@@ -409,30 +393,26 @@ class PassRefCount {
 			return processBlock(branch, false, false)
 		}
 		if branch is ParenExpr {
-			var pe = branch
-			var ne = makeOwnedBranch(pe.expr)
-			if ne != null { pe.expr = ne }
+			var ne = makeOwnedBranch(branch.expr)
+			if ne != null { branch.expr = ne }
 			return branch
 		}
 		if branch is TypeCast {
-			var tc = branch
-			var ne = makeOwnedBranch(tc.expr)
-			if ne != null { tc.expr = ne }
+			var ne = makeOwnedBranch(branch.expr)
+			if ne != null { branch.expr = ne }
 			return branch
 		}
 		if branch is If {
-			var ifn = branch
-			var nt = makeOwnedBranch(ifn.thenBranch)
-			if nt != null { ifn.thenBranch = nt }
-			var eb = ifn.elseBranch
+			var nt = makeOwnedBranch(branch.thenBranch)
+			if nt != null { branch.thenBranch = nt }
+			var eb = branch.elseBranch
 			if eb != null {
-				ifn.elseBranch = makeOwnedBranch(eb)
+				branch.elseBranch = makeOwnedBranch(eb)
 			}
 			return branch
 		}
 		if branch is Switch {
-			var sw = branch
-			for sc in sw.cases {
+			for sc in branch.cases {
 				var nb = makeOwnedBranch(sc.body)
 				if nb != null { sc.body = nb }
 			}
@@ -465,61 +445,58 @@ class PassRefCount {
 				var pb = processBlock(s, false, false)
 				if pb != null { state.stmts.append(pb) }
 			} else if s is Decl {
-				var dl = s
-				var dv = dl.value
+				var dv = s.value
 				if dv != null {
-					if isManaged(dl.type) {
-						dl.value = makeOwnedValue(dv, state)
+					if isManaged(s.type) {
+						s.value = makeOwnedValue(dv, state)
 					} else {
-						dl.value = hoistOwnedSubexpr(dv, state)
+						s.value = hoistOwnedSubexpr(dv, state)
 					}
 				}
 				state.stmts.append(s)
 				popTempVars(state, s.range)
-				if isManaged(dl.type) && scopeStack.count > 0 {
-					scopeStack[scopeStack.count - 1].vars.append(RcVar(dl.symbol, dl.type, dl.isGenerated))
+				if isManaged(s.type) && scopeStack.count > 0 {
+					scopeStack[scopeStack.count - 1].vars.append(RcVar(s.symbol, s.type, s.isGenerated))
 				}
 			} else if s is Assign {
-				var asgn = s
-				var ht = hoistChildren(asgn.target, state)
-				if ht != null { asgn.target = ht }
-				var targetIsProp = isPropertyMemberAccess(asgn.target)
-				var targetIsSubscript = asgn.target is Subscript
+				var ht = hoistChildren(s.target, state)
+				if ht != null { s.target = ht }
+				var targetIsProp = isPropertyMemberAccess(s.target)
+				var targetIsSubscript = s.target is Subscript
 				if targetIsSubscript {
-					if isManaged(asgn.target.type) {
-						var ov = makeOwnedValue(asgn.value, state)
-						if ov != null { asgn.value = ov }
+					if isManaged(s.target.type) {
+						var ov = makeOwnedValue(s.value, state)
+						if ov != null { s.value = ov }
 					} else {
-						var hv = hoistOwnedSubexpr(asgn.value, state)
-						if hv != null { asgn.value = hv }
+						var hv = hoistOwnedSubexpr(s.value, state)
+						if hv != null { s.value = hv }
 					}
 					state.stmts.append(s)
 					popTempVars(state, s.range)
-				} else if !targetIsProp && isManaged(asgn.target.type) {
-					if asgn.value is NullLiteral {
-						state.stmts.append(makeRelease(cloneLValue(asgn.target)))
+				} else if !targetIsProp && isManaged(s.target.type) {
+					if s.value is NullLiteral {
+						state.stmts.append(makeRelease(cloneLValue(s.target)))
 						state.stmts.append(s)
 						popTempVars(state, s.range)
 					} else {
-						var ownedVal = makeOwnedValue(asgn.value, state)
+						var ownedVal = makeOwnedValue(s.value, state)
 						var tmpValName = nextTempName()
-						state.stmts.append(makeTempDecl(s.range, tmpValName, asgn.target.type, ownedVal))
-						state.stmts.append(makeRelease(cloneLValue(asgn.target)))
-						asgn.value = makeTempId(s.range, tmpValName, asgn.target.type)
+						state.stmts.append(makeTempDecl(s.range, tmpValName, s.target.type, ownedVal))
+						state.stmts.append(makeRelease(cloneLValue(s.target)))
+						s.value = makeTempId(s.range, tmpValName, s.target.type)
 						state.stmts.append(s)
 						popTempVars(state, s.range)
 					}
 				} else {
-					var hv = hoistOwnedSubexpr(asgn.value, state)
-					if hv != null { asgn.value = hv }
+					var hv = hoistOwnedSubexpr(s.value, state)
+					if hv != null { s.value = hv }
 					state.stmts.append(s)
 					popTempVars(state, s.range)
 				}
 			} else if s is Return {
-				var ret = s
 				var needExitReleases = hasAnyActiveVarsInFunc()
 				var emittedReturnTemp = false
-				var rv = ret.value
+				var rv = s.value
 				if rv != null {
 					var rval Node? = null
 					if isManaged(rv.type) {
@@ -527,7 +504,7 @@ class PassRefCount {
 					} else {
 						rval = hoistOwnedSubexpr(rv, state)
 					}
-					ret.value = rval
+					s.value = rval
 					if rval != null {
 						var trivialLit = rval is NullLiteral || rval is BoolLiteral ||
 							rval is ByteLiteral || rval is IntLiteral || rval is FloatLiteral
@@ -542,7 +519,7 @@ class PassRefCount {
 									if sc.vars.count > 0 { sc.vars.remove(sc.vars.count - 1) }
 								}
 							}
-							ret.value = makeTempId(s.range, retName, rt)
+							s.value = makeTempId(s.range, retName, rt)
 							state.stmts.append(s)
 							terminated = true
 							emittedReturnTemp = true
@@ -561,40 +538,36 @@ class PassRefCount {
 					terminated = true
 				}
 			} else if s is Break {
-				var brk = s
 				var depth = 1
-				if brk.depth != null && brk.depth is IntLiteral {
-					depth = (brk.depth as IntLiteral).value
+				if s.depth != null && s.depth is IntLiteral {
+					depth = (s.depth as IntLiteral).value
 				}
 				emitLoopExitReleases(depth, state, s.range)
 				state.stmts.append(s)
 				terminated = true
 			} else if s is Continue {
-				var cont = s
 				var depth = 1
-				if cont.depth != null && cont.depth is IntLiteral {
-					depth = (cont.depth as IntLiteral).value
+				if s.depth != null && s.depth is IntLiteral {
+					depth = (s.depth as IntLiteral).value
 				}
 				emitLoopExitReleases(depth, state, s.range)
 				state.stmts.append(s)
 				terminated = true
 			} else if s is If {
-				var ifn = s
-				var nc = hoistOwnedSubexpr(ifn.condition, state)
-				if nc != null { ifn.condition = nc }
-				var nt = processBranchStmt(ifn.thenBranch)
-				if nt != null { ifn.thenBranch = nt }
-				var eb = ifn.elseBranch
+				var nc = hoistOwnedSubexpr(s.condition, state)
+				if nc != null { s.condition = nc }
+				var nt = processBranchStmt(s.thenBranch)
+				if nt != null { s.thenBranch = nt }
+				var eb = s.elseBranch
 				if eb != null {
-					ifn.elseBranch = processBranchStmt(eb)
+					s.elseBranch = processBranchStmt(eb)
 				}
 				state.stmts.append(s)
 				popTempVars(state, s.range)
 			} else if s is Switch {
-				var sw = s
-				var nt = hoistOwnedSubexpr(sw.target, state)
-				if nt != null { sw.target = nt }
-				for sc in sw.cases {
+				var nt = hoistOwnedSubexpr(s.target, state)
+				if nt != null { s.target = nt }
+				for sc in s.cases {
 					var p = 0
 					while p < sc.patterns.count {
 						var np = hoistOwnedSubexpr(sc.patterns[p], state)
@@ -607,19 +580,17 @@ class PassRefCount {
 				state.stmts.append(s)
 				popTempVars(state, s.range)
 			} else if s is While {
-				var wh = s
-				var nb = processBlock(wh.body, true, false)
-				if nb != null { wh.body = nb }
+				var nb = processBlock(s.body, true, false)
+				if nb != null { s.body = nb }
 				state.stmts.append(s)
 			} else if s is For {
-				var fr = s
 				var elemType Type? = null
-				if ctx.isArrayType(fr.iterable.type) || ctx.isHashTableType(fr.iterable.type) {
-					if ctx.isArrayType(fr.iterable.type) {
-						elemType = ctx.getArrayElement(fr.iterable.type)
+				if ctx.isArrayType(s.iterable.type) || ctx.isHashTableType(s.iterable.type) {
+					if ctx.isArrayType(s.iterable.type) {
+						elemType = ctx.getArrayElement(s.iterable.type)
 					} else {
-						var hk = ctx.getHashTableKey(fr.iterable.type)
-						var hv = ctx.getHashTableValue(fr.iterable.type)
+						var hk = ctx.getHashTableKey(s.iterable.type)
+						var hv = ctx.getHashTableValue(s.iterable.type)
 						if hk != null && hv != null {
 							elemType = TupleType([
 								TupleTypeElement("key", hk, null),
@@ -627,24 +598,24 @@ class PassRefCount {
 							])
 						}
 					}
-					var ownedIter = makeOwnedValue(fr.iterable, state)
+					var ownedIter = makeOwnedValue(s.iterable, state)
 					var colTmpName = nextTempName()
-					state.stmts.append(makeTempDecl(fr.iterable.range, colTmpName, fr.iterable.type, ownedIter))
-					state.tempVars.append(RcVar(colTmpName, fr.iterable.type, true))
+					state.stmts.append(makeTempDecl(s.iterable.range, colTmpName, s.iterable.type, ownedIter))
+					state.tempVars.append(RcVar(colTmpName, s.iterable.type, true))
 					if scopeStack.count > 0 {
-						scopeStack[scopeStack.count - 1].vars.append(RcVar(colTmpName, fr.iterable.type, true))
+						scopeStack[scopeStack.count - 1].vars.append(RcVar(colTmpName, s.iterable.type, true))
 					}
-					fr.iterable = makeTempId(fr.iterable.range, colTmpName, fr.iterable.type)
+					s.iterable = makeTempId(s.iterable.range, colTmpName, s.iterable.type)
 				} else {
-					var hi = hoistOwnedSubexpr(fr.iterable, state)
-					if hi != null { fr.iterable = hi }
+					var hi = hoistOwnedSubexpr(s.iterable, state)
+					if hi != null { s.iterable = hi }
 				}
 				var loopVars [RcVar] = []
 				if elemType != null && isManaged(elemType) {
-					loopVars.append(RcVar(fr.varName, elemType))
+					loopVars.append(RcVar(s.varName, elemType))
 				}
-				var nb = processBlock(fr.body, true, false, loopVars)
-				if nb != null { fr.body = nb }
+				var nb = processBlock(s.body, true, false, loopVars)
+				if nb != null { s.body = nb }
 				state.stmts.append(s)
 				popTempVars(state, s.range)
 			} else {
@@ -721,12 +692,11 @@ class PassRefCount {
 		var destroyDecl DestroyDecl? = null
 		for m in members {
 			if m is Decl {
-				var fd = m
-				if fd.value != null && isManaged(fd.type) && !isOwnedExpr(fd.value) && !(fd.value is NullLiteral) {
-					fd.value = makeRetain(fd.value)
+				if m.value != null && isManaged(m.type) && !isOwnedExpr(m.value) && !(m.value is NullLiteral) {
+					m.value = makeRetain(m.value)
 				}
-				if isManaged(fd.type) {
-					refFields.append(fd)
+				if isManaged(m.type) {
+					refFields.append(m)
 				}
 			} else if m is DestroyDecl {
 				destroyDecl = m as DestroyDecl
@@ -767,47 +737,40 @@ class PassRefCount {
 	func processTopDecl(node Node?) {
 		if node == null { return }
 		if node is FuncDecl {
-			var fn = node
-			if fn.typeParams.count > 0 { return }
-			var pb = processBlock(fn.body, false, true, collectManagedParams(fn.params))
-			if pb != null { fn.body = pb }
+			if node.typeParams.count > 0 { return }
+			var pb = processBlock(node.body, false, true, collectManagedParams(node.params))
+			if pb != null { node.body = pb }
 		} else if node is CreateDecl {
-			var cr = node
-			var pb = processBlock(cr.body, false, true, collectManagedParams(cr.params))
-			if pb != null { cr.body = pb }
+			var pb = processBlock(node.body, false, true, collectManagedParams(node.params))
+			if pb != null { node.body = pb }
 		} else if node is DestroyDecl {
-			var ds = node
-			var pb = processBlock(ds.body, false, true)
-			if pb != null { ds.body = pb }
+			var pb = processBlock(node.body, false, true)
+			if pb != null { node.body = pb }
 		} else if node is PropertyDecl {
-			var prop = node
-			var gb = prop.getterBody
-			if prop.hasGetter && gb != null {
-				prop.getterBody = processBlock(gb, false, true)
+			var gb = node.getterBody
+			if node.hasGetter && gb != null {
+				node.getterBody = processBlock(gb, false, true)
 			}
-			var sb = prop.setterBody
-			if prop.hasSetter && sb != null {
+			var sb = node.setterBody
+			if node.hasSetter && sb != null {
 				var setterVars [RcVar] = []
-				var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
+				var pt Type? = if node.type != null: node.type else: (if node.typeLiteral != null: node.typeLiteral.type else: null)
 				if isManaged(pt) {
 					setterVars.append(RcVar("value", pt))
 				}
-				prop.setterBody = processBlock(sb, false, true, setterVars)
+				node.setterBody = processBlock(sb, false, true, setterVars)
 			}
 		} else if node is ClassDecl {
-			var cl = node
-			if cl.typeParams.count > 0 { return }
-			var ownerType Type = if cl.type != null: cl.type else: UnitType(cl.name)
-			cl.members = processTypeMembers(cl.range, cl.members, ownerType)
+			if node.typeParams.count > 0 { return }
+			var ownerType Type = if node.type != null: node.type else: UnitType(node.name)
+			node.members = processTypeMembers(node.range, node.members, ownerType)
 		} else if node is StructDecl {
-			var st = node
-			if st.typeParams.count > 0 { return }
-			if st.name == "Array" || st.name == "HashTable" || st.name == "WeakRef" { return }
-			var ownerType Type = if st.type != null: st.type else: UnitType(st.name)
-			st.members = processTypeMembers(st.range, st.members, ownerType)
+			if node.typeParams.count > 0 { return }
+			if node.name == "Array" || node.name == "HashTable" || node.name == "WeakRef" { return }
+			var ownerType Type = if node.type != null: node.type else: UnitType(node.name)
+			node.members = processTypeMembers(node.range, node.members, ownerType)
 		} else if node is UnionDecl {
-			var un = node
-			for m in un.members {
+			for m in node.members {
 				processTopDecl(m)
 			}
 		} else {
