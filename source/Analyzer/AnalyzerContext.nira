@@ -1346,4 +1346,39 @@ class AnalyzerContext {
 	func typeToKey(t Type?) String {
 		return typeToString(canonicalizeType(t))
 	}
+
+	func clearScopeTree(sc Scope?) {
+		if sc == null || sc.symbols.count == 0 { return }
+		var syms = sc.symbols
+		sc.symbols = [:]
+		for k in syms.keys() {
+			var sym = syms[k]
+			sym.setDeclScope(null)
+			if sym.memberScope != null {
+				var ms = sym.memberScope
+				sym.memberScope = null
+				ms.parent = null
+				clearScopeTree(ms)
+			}
+		}
+	}
+
+	func cleanup() {
+		clearScopeTree(rootScope)
+		clearScopeTree(foreignScope)
+		clearScopeTree(builtinScope)
+		for m in loadedModules {
+			m.scope.parent = null
+			clearScopeTree(m.scope)
+		}
+		for k in moduleScopes.keys() {
+			var ms = moduleScopes[k]
+			ms.parent = null
+			clearScopeTree(ms)
+		}
+		moduleScopes = [:]
+		loadedModules = []
+		globalTypes = [:]
+		typeAliases = [:]
+	}
 }

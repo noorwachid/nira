@@ -181,6 +181,7 @@ func analyzeModuleWithDiagnostics(
 
 	result.importedFiles = collectImportedFiles(ctx)
 	result.errors = ctx.errors
+	ctx.cleanup()
 	return result
 }
 

@@ -10,6 +10,7 @@ class BuildOptions {
 	var astStage AstStage = AstStage.RefCount
 	var emitC Bool = false
 	var release Bool = false
+	var debug Bool = false
 	var linkLibs [String] = []
 
 	create() {
@@ -50,7 +51,7 @@ func parseAstStage(name String) (ok Bool, stage AstStage) {
 	return (ok: false, stage: AstStage.RefCount)
 }
 
-func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool) Bool {
+func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
 	var compiler = findCCompiler(release)
 	if compiler.count == 0 {
 		if release {
@@ -61,6 +62,9 @@ func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], relea
 		return false
 	}
 	var cFlags [String] = if release: ["-O2"] else: ["-O0"]
+	if debug {
+		cFlags.append("-g")
+	}
 	return OS.compileCWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
 }
 
@@ -96,7 +100,7 @@ func emitOutput(
 	if compileBinary {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
-		return if compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release): 0 else: 1
+		return if compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release, opts.debug): 0 else: 1
 	}
 	return 0
 }
@@ -164,6 +168,7 @@ func printUsage() {
 	print("Usage: nira [options] <file_or_dir>")
 	print("Options:")
 	print("  -o <path>                 Output binary (default: a.out) or C file with --c")
+	print("  -g, --debug               Include debug symbols (-g)")
 	print("  -r, --release             Build with optimizing C compiler (gcc/clang) and -O2")
 	print("  -l <lib>, --c-library <lib>  Link system C library (e.g. raylib)")
 	print("  --c, --emit-c             Emit C source code instead of compiling binary")
@@ -181,6 +186,8 @@ func mainEntry() Int {
 			return 0
 		} else if arg == "--c" || arg == "--emit-c" {
 			opts.emitC = true
+		} else if arg == "-g" || arg == "--debug" {
+			opts.debug = true
 		} else if arg == "-r" || arg == "--release" {
 			opts.release = true
 		} else if arg == "--ast" || arg == "--emit-ast" {

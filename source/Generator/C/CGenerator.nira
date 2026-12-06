@@ -2477,16 +2477,6 @@ class CGen {
 			var rhs = emitExprWithPreStmts(stmt.value, buf, indent)
 			rhs = wrapAssignValue(stmt.target.type, stmt.value, rhs)
 			var lhs = emitLValue(stmt.target)
-			if isWeakRefType(stmt.target.type) {
-				var tmp = nextTmp()
-				appendIndent(buf, indent)
-				buf.append("NrxWeakRef \{tmp} = \{rhs};\n")
-				appendIndent(buf, indent)
-				buf.append("NrxWeakRelease(\{lhs});\n")
-				appendIndent(buf, indent)
-				buf.append("\{lhs} = \{tmp};\n")
-				return
-			}
 			appendIndent(buf, indent)
 			buf.append("\{lhs} = \{rhs};\n")
 		} else if stmt is Return {
