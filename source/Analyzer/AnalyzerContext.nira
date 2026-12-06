@@ -1,12 +1,12 @@
 import Parser
 
 enum AstStage {
-	Parse,
-	Resolve,
-	TypeCheck,
-	Closure,
-	RefCount,
-	All,
+	parse,
+	resolve,
+	typeCheck,
+	closure,
+	refCount,
+	all,
 }
 
 struct SemanticError {
@@ -58,32 +58,32 @@ class ModuleAnalysisResult {
 }
 
 enum SymbolKind {
-	Unknown,
-	Var,
-	Param,
-	Func,
-	Class,
-	Interface,
-	Struct,
-	Union,
-	Enum,
-	EnumMember,
-	TypeAlias,
-	Property,
-	Module,
-	GenericParam,
-	BuiltinType,
-	BuiltinFunc,
+	unknown,
+	var,
+	param,
+	func,
+	class,
+	interface,
+	struct,
+	union,
+	enum,
+	enumMember,
+	typeAlias,
+	property,
+	module,
+	genericParam,
+	builtinType,
+	builtinFunc,
 }
 
 enum ScopeKind {
-	Global,
-	Module,
-	TypeBody,
-	Function,
-	Loop,
-	Block,
-	Foreign,
+	global,
+	module,
+	typeBody,
+	function,
+	loop,
+	block,
+	foreign,
 }
 
 class SymbolInfo {
@@ -202,7 +202,7 @@ class ModuleEntry {
 }
 
 func isGenericTypeAliasSym(sym SymbolInfo?) Bool {
-	if sym == null || sym.kind != SymbolKind.TypeAlias { return false }
+	if sym == null || sym.kind != SymbolKind.typeAlias { return false }
 	if sym.declNode == null || !(sym.declNode is TypeAliasDecl) { return false }
 	var ta = sym.declNode as TypeAliasDecl
 	return ta.typeParams.count > 0
@@ -249,9 +249,9 @@ class AnalyzerContext {
 		self.typeAny = UnitType("Any")
 		self.globalTypes = [:]
 		self.typeAliases = [:]
-		var bScope = Scope(ScopeKind.Global, null)
-		var fScope = Scope(ScopeKind.Foreign, bScope)
-		var rScope = Scope(ScopeKind.Global, fScope)
+		var bScope = Scope(ScopeKind.global, null)
+		var fScope = Scope(ScopeKind.foreign, bScope)
+		var rScope = Scope(ScopeKind.global, fScope)
 		builtinScope = bScope
 		foreignScope = fScope
 		rootScope = rScope
@@ -264,16 +264,16 @@ class AnalyzerContext {
 
 	func addBuiltinTypeHelper(name String, t Type) SymbolInfo {
 		var r = Range()
-		var sym = SymbolInfo(name, SymbolKind.BuiltinType, r)
+		var sym = SymbolInfo(name, SymbolKind.builtinType, r)
 		sym.type = t
-		sym.memberScope = Scope(ScopeKind.TypeBody, builtinScope)
+		sym.memberScope = Scope(ScopeKind.typeBody, builtinScope)
 		builtinScope.define(sym)
 		globalTypes[name] = sym
 		return sym
 	}
 
 	func addTypeFieldHelper(owner SymbolInfo, fieldName String, fieldType Type) {
-		var f = SymbolInfo(fieldName, SymbolKind.Property, Range())
+		var f = SymbolInfo(fieldName, SymbolKind.property, Range())
 		f.type = fieldType
 		f.ownerTypeName = owner.name
 		if owner.memberScope != null {
@@ -282,7 +282,7 @@ class AnalyzerContext {
 	}
 
 	func addTypeMethodHelper(owner SymbolInfo, methodName String, params [Type], retType Type) {
-		var m = SymbolInfo(methodName, SymbolKind.Func, Range())
+		var m = SymbolInfo(methodName, SymbolKind.func, Range())
 		m.type = ClosureType(params, retType)
 		m.ownerTypeName = owner.name
 		if owner.memberScope != null {
@@ -331,7 +331,7 @@ class AnalyzerContext {
 		}
 
 		var errSym = addBuiltinTypeHelper("Error", typeError)
-		errSym.kind = SymbolKind.Class
+		errSym.kind = SymbolKind.class
 		errSym.isOpen = true
 		addTypeFieldHelper(errSym, "message", typeString)
 
@@ -342,11 +342,11 @@ class AnalyzerContext {
 		var boxAssign = Assign(br, MemberAccess(br, ID(br, "self"), "value"), ID(br, "value"))
 		var boxCtor = CreateDecl(br, [FuncParam(br, "value", boxTLit, null)], false, Block(br, [boxAssign]))
 		var boxClass = ClassDecl(br, "Box", ["T"], false, null, [boxValDecl, boxCtor])
-		var boxSym = SymbolInfo("Box", SymbolKind.Class, br)
+		var boxSym = SymbolInfo("Box", SymbolKind.class, br)
 		boxSym.type = UnitType("Box")
 		boxSym.declNode = boxClass
 		boxSym.setDeclScope(builtinScope)
-		var boxMScope = Scope(ScopeKind.TypeBody, builtinScope)
+		var boxMScope = Scope(ScopeKind.typeBody, builtinScope)
 		boxMScope.setOwnerType(boxSym)
 		boxSym.memberScope = boxMScope
 		addTypeFieldHelper(boxSym, "value", boxT)
@@ -360,11 +360,11 @@ class AnalyzerContext {
 		var weakProp = PropertyDecl(br, "value", weakOptLit, true, false, Block(br, [Return(br, NullLiteral(br))]), false, false, null)
 		var weakCtor = CreateDecl(br, [FuncParam(br, "target", weakOptLit, NullLiteral(br))], false, Block(br, []))
 		var weakStruct = StructDecl(br, "WeakRef", ["T"], [weakProp, weakCtor])
-		var weakSym = SymbolInfo("WeakRef", SymbolKind.Struct, br)
+		var weakSym = SymbolInfo("WeakRef", SymbolKind.struct, br)
 		weakSym.type = UnitType("WeakRef")
 		weakSym.declNode = weakStruct
 		weakSym.setDeclScope(builtinScope)
-		var weakMScope = Scope(ScopeKind.TypeBody, builtinScope)
+		var weakMScope = Scope(ScopeKind.typeBody, builtinScope)
 		weakMScope.setOwnerType(weakSym)
 		weakSym.memberScope = weakMScope
 		addTypeFieldHelper(weakSym, "value", weakOptT)
@@ -390,11 +390,11 @@ class AnalyzerContext {
 		var arrM7 = CreateDecl(br, [], false, Block(br, []))
 		var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7])
 
-		var arrSym = SymbolInfo("Array", SymbolKind.Struct, br)
+		var arrSym = SymbolInfo("Array", SymbolKind.struct, br)
 		arrSym.type = UnitType("Array")
 		arrSym.declNode = arrStruct
 		arrSym.setDeclScope(builtinScope)
-		var arrMScope = Scope(ScopeKind.TypeBody, builtinScope)
+		var arrMScope = Scope(ScopeKind.typeBody, builtinScope)
 		arrMScope.setOwnerType(arrSym)
 		arrSym.memberScope = arrMScope
 		addTypeFieldHelper(arrSym, "count", typeInt)
@@ -419,11 +419,11 @@ class AnalyzerContext {
 		var htM4 = CreateDecl(br, [], false, Block(br, []))
 		var htStruct = StructDecl(br, "HashTable", ["K", "V"], [htM0, htM1, htM2, htM3, htM4])
 
-		var htSym = SymbolInfo("HashTable", SymbolKind.Struct, br)
+		var htSym = SymbolInfo("HashTable", SymbolKind.struct, br)
 		htSym.type = UnitType("HashTable")
 		htSym.declNode = htStruct
 		htSym.setDeclScope(builtinScope)
-		var htMScope = Scope(ScopeKind.TypeBody, builtinScope)
+		var htMScope = Scope(ScopeKind.typeBody, builtinScope)
 		htMScope.setOwnerType(htSym)
 		htSym.memberScope = htMScope
 		addTypeFieldHelper(htSym, "count", typeInt)
@@ -434,7 +434,7 @@ class AnalyzerContext {
 		globalTypes["HashTable"] = htSym
 
 		# print(...)
-		var printSym = SymbolInfo("print", SymbolKind.BuiltinFunc, br)
+		var printSym = SymbolInfo("print", SymbolKind.builtinFunc, br)
 		printSym.type = ClosureType([typeString], typeVoid)
 		builtinScope.define(printSym)
 
@@ -449,13 +449,13 @@ class AnalyzerContext {
 			"Pointer", "Array", "FuncPointer"
 		]
 		for cn in cNames {
-			var cs = SymbolInfo(cn, SymbolKind.BuiltinType, br)
+			var cs = SymbolInfo(cn, SymbolKind.builtinType, br)
 			cs.type = MemberType(UnitType("C"), cn)
-			cs.memberScope = Scope(ScopeKind.TypeBody, cScope)
+			cs.memberScope = Scope(ScopeKind.typeBody, cScope)
 			cs.modulePath = cPath
 			cScope.define(cs)
 		}
-		var cAddrOf = SymbolInfo("addressOf", SymbolKind.BuiltinFunc, br)
+		var cAddrOf = SymbolInfo("addressOf", SymbolKind.builtinFunc, br)
 		cAddrOf.type = ClosureType([typeUnknown], typeUnknown)
 		cAddrOf.modulePath = cPath
 		cScope.define(cAddrOf)
@@ -487,7 +487,7 @@ class AnalyzerContext {
 	}
 
 	func registerStructMethodSym(owner SymbolInfo, mScope Scope, fn FuncDecl, ps [Type], retT Type) {
-		var m = SymbolInfo(fn.name, SymbolKind.Func, Range())
+		var m = SymbolInfo(fn.name, SymbolKind.func, Range())
 		m.type = ClosureType(ps, retT)
 		m.declNode = fn
 		m.setDeclScope(mScope)
@@ -496,7 +496,7 @@ class AnalyzerContext {
 	}
 
 	func addModuleBuiltinFunc(mScope Scope, modPath [String], name String, ps [Type], ret Type) {
-		var sym = SymbolInfo(name, SymbolKind.BuiltinFunc, Range())
+		var sym = SymbolInfo(name, SymbolKind.builtinFunc, Range())
 		sym.type = ClosureType(ps, ret)
 		sym.modulePath = modPath
 		mScope.define(sym)
@@ -537,9 +537,9 @@ class AnalyzerContext {
 			prefix.append(seg)
 			var pKey = joinModulePath(prefix)
 			if !moduleScopes.has(pKey) {
-				var newModScope = Scope(ScopeKind.Module, builtinScope)
+				var newModScope = Scope(ScopeKind.module, builtinScope)
 				moduleScopes[pKey] = newModScope
-				var modSym = SymbolInfo(seg, SymbolKind.Module, Range())
+				var modSym = SymbolInfo(seg, SymbolKind.module, Range())
 				modSym.memberScope = newModScope
 				modSym.modulePath = prefix
 				if prefix.count == 1 {
@@ -565,7 +565,7 @@ class AnalyzerContext {
 			var found = cur.lookupLocal(name)
 			if found != null { return found }
 			var ot = cur.getOwnerType()
-			if cur.kind == ScopeKind.TypeBody && ot != null {
+			if cur.kind == ScopeKind.typeBody && ot != null {
 				var inherited = lookupMemberInType(ot, name)
 				if inherited != null { return inherited }
 			}
@@ -676,7 +676,7 @@ class AnalyzerContext {
 		if t == null { return false }
 		if t is UnitType {
 			var sym = lookupSymbol(scope, t.symbol)
-			return sym != null && sym.kind == SymbolKind.GenericParam
+			return sym != null && sym.kind == SymbolKind.genericParam
 		}
 		if t is MemberType { return containsGenericParam(scope, t.baseType) }
 		if t is GenericType {
@@ -743,11 +743,11 @@ class AnalyzerContext {
 			if sym == null && globalTypes.has(name) {
 				sym = globalTypes[name]
 			}
-			if sym != null && sym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(sym) && sym.type != null && sym.type != t {
+			if sym != null && sym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(sym) && sym.type != null && sym.type != t {
 				var ds = sym.getDeclScope()
 				return resolveTypeSymbol(sym.type, if ds != null: ds else: scope)
 			}
-			if sym != null && sym.kind == SymbolKind.GenericParam && sym.type != null {
+			if sym != null && sym.kind == SymbolKind.genericParam && sym.type != null {
 				if !(sym.type is UnitType && sym.type.symbol == name) {
 					return resolveTypeSymbol(sym.type, scope)
 				}
@@ -758,7 +758,7 @@ class AnalyzerContext {
 			var modScope = extractModuleScopeForBase(t.baseType)
 			if modScope != null {
 				var memSym = modScope.lookupLocal(t.member)
-				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
 					var ds = memSym.getDeclScope()
 					return resolveTypeSymbol(memSym.type, if ds != null: ds else: modScope)
 				}
@@ -767,7 +767,7 @@ class AnalyzerContext {
 			var baseSym = resolveTypeSymbol(t.baseType, scope)
 			if baseSym != null && baseSym.memberScope != null {
 				var memSym = baseSym.memberScope.lookupLocal(t.member)
-				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
 					var ds = memSym.getDeclScope()
 					return resolveTypeSymbol(memSym.type, if ds != null: ds else: baseSym.memberScope)
 				}
@@ -799,18 +799,18 @@ class AnalyzerContext {
 			if scope != null {
 				var sym = lookupTypeSymbol(scope, name)
 				if sym != null {
-					if sym.kind == SymbolKind.GenericParam {
+					if sym.kind == SymbolKind.genericParam {
 						if sym.type != null && !(sym.type is UnitType && sym.type.symbol == name) {
 							return canonicalizeType(sym.type, scope)
 						}
 						return t
 					}
-					if sym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(sym) && sym.type != null {
+					if sym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(sym) && sym.type != null {
 						var ds = sym.getDeclScope()
 						return canonicalizeType(sym.type, if ds != null: ds else: scope)
 					}
-					if (sym.kind == SymbolKind.Class || sym.kind == SymbolKind.Struct ||
-						sym.kind == SymbolKind.Union || sym.kind == SymbolKind.Enum) &&
+					if (sym.kind == SymbolKind.class || sym.kind == SymbolKind.struct ||
+						sym.kind == SymbolKind.union || sym.kind == SymbolKind.enum) &&
 						sym.modulePath.count > 0 && sym.type != null {
 						return sym.type
 					}
@@ -830,7 +830,7 @@ class AnalyzerContext {
 			var modScope = extractModuleScopeForBase(t.baseType)
 			if modScope != null {
 				var memSym = modScope.lookupLocal(t.member)
-				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
 					var ds = memSym.getDeclScope()
 					return canonicalizeType(memSym.type, if ds != null: ds else: modScope)
 				}
@@ -842,7 +842,7 @@ class AnalyzerContext {
 			var baseSym = resolveTypeSymbol(nb, scope)
 			if baseSym != null && baseSym.memberScope != null {
 				var memSym = baseSym.memberScope.lookupLocal(t.member)
-				if memSym != null && memSym.kind == SymbolKind.TypeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
 					var ds = memSym.getDeclScope()
 					return canonicalizeType(memSym.type, if ds != null: ds else: baseSym.memberScope)
 				}
@@ -1055,11 +1055,11 @@ class AnalyzerContext {
 			if name == "Error" { return true }
 			if name == "String" { return false }
 			var sym = resolveTypeSymbol(c, scope)
-			return sym != null && sym.kind == SymbolKind.Class
+			return sym != null && sym.kind == SymbolKind.class
 		}
 		if c is MemberType || c is GenericType {
 			var sym = resolveTypeSymbol(c, scope)
-			return sym != null && sym.kind == SymbolKind.Class
+			return sym != null && sym.kind == SymbolKind.class
 		}
 		return false
 	}
@@ -1131,7 +1131,7 @@ class AnalyzerContext {
 
 	func isInterfaceType(t Type?, scope Scope? = null) Bool {
 		var sym = resolveTypeSymbol(t, scope)
-		return sym != null && sym.kind == SymbolKind.Interface
+		return sym != null && sym.kind == SymbolKind.interface
 	}
 
 	func classImplementsInterface(clSym SymbolInfo?, ifaceSym SymbolInfo?) Bool {
@@ -1147,7 +1147,7 @@ class AnalyzerContext {
 				for it in cl.interfaces {
 					if it.type != null {
 						var iSym = resolveTypeSymbol(it.type, lookupSc)
-						if iSym != null && iSym.name == ifaceSym.name && iSym.kind == SymbolKind.Interface &&
+						if iSym != null && iSym.name == ifaceSym.name && iSym.kind == SymbolKind.interface &&
 							joinModulePath(iSym.modulePath) == joinModulePath(ifaceSym.modulePath) {
 							return true
 						}
@@ -1198,8 +1198,8 @@ class AnalyzerContext {
 			}
 			var sym = resolveTypeSymbol(c, scope)
 			if sym == null { return false }
-			if sym.kind == SymbolKind.Class || sym.kind == SymbolKind.Interface { return true }
-			if sym.kind == SymbolKind.Struct && sym.declNode != null && sym.declNode is StructDecl {
+			if sym.kind == SymbolKind.class || sym.kind == SymbolKind.interface { return true }
+			if sym.kind == SymbolKind.struct && sym.declNode != null && sym.declNode is StructDecl {
 				var st = sym.declNode as StructDecl
 				if st.name == "Array" || st.name == "HashTable" || st.name == "WeakRef" { return true }
 				var key = typeToKey(c)
@@ -1262,7 +1262,7 @@ class AnalyzerContext {
 			guard += 1
 			if typeEquals(targetType, curType) { return true }
 			var curSym = resolveTypeSymbol(curType)
-			if curSym == null || curSym.kind != SymbolKind.Class || curSym.declNode == null || !(curSym.declNode is ClassDecl) {
+			if curSym == null || curSym.kind != SymbolKind.class || curSym.declNode == null || !(curSym.declNode is ClassDecl) {
 				break
 			}
 			var cl = curSym.declNode as ClassDecl
@@ -1329,10 +1329,10 @@ class AnalyzerContext {
 
 		var targetSym = resolveTypeSymbol(ct)
 		var valueSym = resolveTypeSymbol(cv)
-		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.Class && valueSym.kind == SymbolKind.Class {
+		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.class && valueSym.kind == SymbolKind.class {
 			if isAssignableTypeChain(ct, cv) { return true }
 		}
-		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.Interface && valueSym.kind == SymbolKind.Class {
+		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.interface && valueSym.kind == SymbolKind.class {
 			if classImplementsInterface(valueSym, targetSym) { return true }
 		}
 

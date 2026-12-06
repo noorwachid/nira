@@ -63,7 +63,7 @@ class PassRefCount {
 		if typeSym == null { return false }
 		if typeSym.name == "Array" || typeSym.name == "HashTable" { return false }
 		var mem = ctx.lookupMemberInType(typeSym, ma.member)
-		if mem == null || mem.kind != SymbolKind.Property { return false }
+		if mem == null || mem.kind != SymbolKind.property { return false }
 		if typeSym.name == "WeakRef" && ma.member == "value" { return true }
 		return mem.declNode != null && mem.declNode is PropertyDecl
 	}
@@ -262,7 +262,7 @@ class PassRefCount {
 		} else if expr is BinOp {
 			var nl = hoistOwnedSubexpr(expr.left, state)
 			if nl != null { expr.left = nl }
-			if expr.op != Op.LogicAnd && expr.op != Op.LogicOr {
+			if expr.op != Op.logicAnd && expr.op != Op.logicOr {
 				var nr = hoistOwnedSubexpr(expr.right, state)
 				if nr != null { expr.right = nr }
 			}

@@ -107,7 +107,7 @@ class PassResolve {
 		var sym SymbolInfo? = null
 		if stmt is FuncDecl {
 			stmt.modulePath = modPath
-			var s = SymbolInfo(stmt.name, SymbolKind.Func, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.func, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.isOpen = stmt.isOpen
@@ -117,34 +117,34 @@ class PassResolve {
 			sym = s
 		} else if stmt is ClassDecl {
 			stmt.modulePath = modPath
-			var s = SymbolInfo(stmt.name, SymbolKind.Class, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.class, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.type = if modPath.count == 0: UnitType(stmt.name) else: ctx.makeModuleMemberType(modPath, stmt.name)
 			s.isOpen = stmt.isOpen
-			var mScope = Scope(ScopeKind.TypeBody, scope)
+			var mScope = Scope(ScopeKind.typeBody, scope)
 			mScope.setOwnerType(s)
 			s.memberScope = mScope
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is InterfaceDecl {
 			stmt.modulePath = modPath
-			var s = SymbolInfo(stmt.name, SymbolKind.Interface, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.interface, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.type = if modPath.count == 0: UnitType(stmt.name) else: ctx.makeModuleMemberType(modPath, stmt.name)
-			var mScope = Scope(ScopeKind.TypeBody, scope)
+			var mScope = Scope(ScopeKind.typeBody, scope)
 			mScope.setOwnerType(s)
 			s.memberScope = mScope
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is StructDecl {
 			stmt.modulePath = modPath
-			var s = SymbolInfo(stmt.name, SymbolKind.Struct, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.struct, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.type = if modPath.count == 0: UnitType(stmt.name) else: ctx.makeModuleMemberType(modPath, stmt.name)
-			var mScope = Scope(ScopeKind.TypeBody, scope)
+			var mScope = Scope(ScopeKind.typeBody, scope)
 			mScope.setOwnerType(s)
 			s.memberScope = mScope
 			s.isForeign = isForeign
@@ -152,29 +152,29 @@ class PassResolve {
 			sym = s
 		} else if stmt is UnionDecl {
 			stmt.modulePath = modPath
-			var s = SymbolInfo(stmt.name, SymbolKind.Union, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.union, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.type = if modPath.count == 0: UnitType(stmt.name) else: ctx.makeModuleMemberType(modPath, stmt.name)
-			var mScope = Scope(ScopeKind.TypeBody, scope)
+			var mScope = Scope(ScopeKind.typeBody, scope)
 			mScope.setOwnerType(s)
 			s.memberScope = mScope
 			s.isForeign = isForeign
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is EnumDecl {
-			var s = SymbolInfo(stmt.name, SymbolKind.Enum, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.enum, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.type = if modPath.count == 0: UnitType(stmt.name) else: ctx.makeModuleMemberType(modPath, stmt.name)
-			var mScope = Scope(ScopeKind.TypeBody, scope)
+			var mScope = Scope(ScopeKind.typeBody, scope)
 			mScope.setOwnerType(s)
 			s.memberScope = mScope
 			s.isForeign = isForeign
 			s.modulePath = modPath
 			sym = s
 		} else if stmt is TypeAliasDecl {
-			var s = SymbolInfo(stmt.name, SymbolKind.TypeAlias, stmt.range)
+			var s = SymbolInfo(stmt.name, SymbolKind.typeAlias, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			s.type = stmt.typeLiteral.type
@@ -184,7 +184,7 @@ class PassResolve {
 			}
 			sym = s
 		} else if stmt is Decl {
-			var s = SymbolInfo(stmt.symbol, SymbolKind.Var, stmt.range)
+			var s = SymbolInfo(stmt.symbol, SymbolKind.var, stmt.range)
 			s.declNode = stmt
 			s.setDeclScope(scope)
 			if stmt.typeLiteral != null {
@@ -200,8 +200,8 @@ class PassResolve {
 		if sym == null { return }
 		if !scope.define(sym) {
 			ctx.reportError(sym.range, "duplicate declaration of '\{sym.name}'")
-		} else if modPath.count == 0 && (sym.kind == SymbolKind.Class || sym.kind == SymbolKind.Struct ||
-			sym.kind == SymbolKind.Union || sym.kind == SymbolKind.Enum || sym.kind == SymbolKind.TypeAlias) {
+		} else if modPath.count == 0 && (sym.kind == SymbolKind.class || sym.kind == SymbolKind.struct ||
+			sym.kind == SymbolKind.union || sym.kind == SymbolKind.enum || sym.kind == SymbolKind.typeAlias) {
 			ctx.globalTypes[sym.name] = sym
 		}
 	}
@@ -233,7 +233,7 @@ class PassResolve {
 		var mScope = ownerSym.memberScope
 		if stmt is EnumDecl {
 			for mem in stmt.members {
-				var ms = SymbolInfo(mem.name, SymbolKind.EnumMember, mem.range)
+				var ms = SymbolInfo(mem.name, SymbolKind.enumMember, mem.range)
 				ms.type = ownerSym.type
 				ms.ownerTypeName = ownerSym.name
 				ms.modulePath = ownerSym.modulePath
@@ -255,7 +255,7 @@ class PassResolve {
 		for m in members {
 			var ms SymbolInfo? = null
 			if m is Decl {
-				var s = SymbolInfo(m.symbol, SymbolKind.Var, m.range)
+				var s = SymbolInfo(m.symbol, SymbolKind.var, m.range)
 				s.declNode = m
 				s.setDeclScope(mScope)
 				s.ownerTypeName = ownerSym.name
@@ -263,7 +263,7 @@ class PassResolve {
 				if m.typeLiteral != null { s.type = m.typeLiteral.type }
 				ms = s
 			} else if m is PropertyDecl {
-				var s = SymbolInfo(m.symbol, SymbolKind.Property, m.range)
+				var s = SymbolInfo(m.symbol, SymbolKind.property, m.range)
 				s.declNode = m
 				s.setDeclScope(mScope)
 				s.ownerTypeName = ownerSym.name
@@ -271,7 +271,7 @@ class PassResolve {
 				if m.typeLiteral != null { s.type = m.typeLiteral.type }
 				ms = s
 			} else if m is FuncDecl {
-				var s = SymbolInfo(m.name, SymbolKind.Func, m.range)
+				var s = SymbolInfo(m.name, SymbolKind.func, m.range)
 				s.declNode = m
 				s.setDeclScope(mScope)
 				s.ownerTypeName = ownerSym.name
@@ -289,11 +289,11 @@ class PassResolve {
 	}
 
 	func visitStmt(scope Scope, stmt Node) Node {
-		if stmt is Import { return stmt } else if stmt is Block { return visitBlock(scope, stmt, ScopeKind.Block) } else if stmt is Decl {
+		if stmt is Import { return stmt } else if stmt is Block { return visitBlock(scope, stmt, ScopeKind.block) } else if stmt is Decl {
 			if stmt.typeLiteral != null {
 				validateTypeLiteral(scope, stmt.typeLiteral)
 			}
-			if scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module {
+			if scope.kind == ScopeKind.global || scope.kind == ScopeKind.module {
 				var existing = scope.lookupLocal(stmt.symbol)
 				var isSelf = existing != null && existing.declNode == stmt
 				if existing != null && isSelf { existing.isInitializing = true }
@@ -311,8 +311,8 @@ class PassResolve {
 			if stmt.value != null {
 				stmt.value = visitExpr(scope, stmt.value)
 			}
-			if scope.kind != ScopeKind.TypeBody {
-				var sym = SymbolInfo(stmt.symbol, SymbolKind.Var, stmt.range)
+			if scope.kind != ScopeKind.typeBody {
+				var sym = SymbolInfo(stmt.symbol, SymbolKind.var, stmt.range)
 				sym.declNode = stmt
 				sym.setDeclScope(scope)
 				if stmt.typeLiteral != null { sym.type = stmt.typeLiteral.type }
@@ -359,22 +359,22 @@ class PassResolve {
 		} else if stmt is While {
 			stmt.condition = visitExpr(scope, stmt.condition)
 			loopDepth += 1
-			stmt.body = visitBlock(scope, stmt.body, ScopeKind.Loop)
+			stmt.body = visitBlock(scope, stmt.body, ScopeKind.loop)
 			loopDepth -= 1
 			return stmt
 		} else if stmt is For {
 			stmt.iterable = visitExpr(scope, stmt.iterable)
-			var loopScope = Scope(ScopeKind.Loop, scope)
-			var loopVar = SymbolInfo(stmt.varName, SymbolKind.Var, stmt.range)
+			var loopScope = Scope(ScopeKind.loop, scope)
+			var loopVar = SymbolInfo(stmt.varName, SymbolKind.var, stmt.range)
 			loopScope.define(loopVar)
 			loopDepth += 1
 			stmt.body = visitBlockBodyWithExistingScope(loopScope, stmt.body)
 			loopDepth -= 1
 			return stmt
 		} else if stmt is FuncDecl { return visitFuncDecl(scope, stmt) } else if stmt is CreateDecl { return visitCreateDecl(scope, stmt) } else if stmt is DestroyDecl { return visitDestroyDecl(scope, stmt) } else if stmt is PropertyDecl { return visitPropertyDecl(scope, stmt) } else if stmt is ClassDecl { return visitClassDecl(scope, stmt) } else if stmt is InterfaceDecl { return visitInterfaceDecl(scope, stmt) } else if stmt is StructDecl { return visitStructDecl(scope, stmt) } else if stmt is UnionDecl { return visitUnionDecl(scope, stmt) } else if stmt is EnumDecl { return visitEnumDecl(scope, stmt) } else if stmt is TypeAliasDecl {
-			var aliasScope = Scope(ScopeKind.Block, scope)
+			var aliasScope = Scope(ScopeKind.block, scope)
 			for tp in stmt.typeParams {
-				aliasScope.define(SymbolInfo(tp, SymbolKind.GenericParam, stmt.range))
+				aliasScope.define(SymbolInfo(tp, SymbolKind.genericParam, stmt.range))
 			}
 			validateTypeLiteral(aliasScope, stmt.typeLiteral)
 			var sym = scope.lookupLocal(stmt.name)
@@ -429,10 +429,10 @@ class PassResolve {
 
 	func visitFuncDecl(scope Scope, node Node) Node {
 		var fn = node as FuncDecl
-		var fnScope = Scope(ScopeKind.Function, scope)
+		var fnScope = Scope(ScopeKind.function, scope)
 
 		for tp in fn.typeParams {
-			fnScope.define(SymbolInfo(tp, SymbolKind.GenericParam, fn.range))
+			fnScope.define(SymbolInfo(tp, SymbolKind.genericParam, fn.range))
 		}
 
 		for p in fn.params {
@@ -442,7 +442,7 @@ class PassResolve {
 			if p.defaultValue != null {
 				p.defaultValue = visitExpr(fnScope, p.defaultValue)
 			}
-			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 			if p.typeLiteral != null { ps.type = p.typeLiteral.type }
 			if !fnScope.define(ps) {
 				ctx.reportError(p.range, "duplicate parameter '\{p.name}'")
@@ -461,7 +461,7 @@ class PassResolve {
 				var cl = owner.declNode as ClassDecl
 				var baseSym SymbolInfo? = if cl.baseType != null: ctx.resolveTypeSymbol(cl.baseType.type, scope) else: null
 				var baseMethod SymbolInfo? = if baseSym != null: ctx.lookupMemberInType(baseSym, fn.name) else: null
-				if baseMethod == null || baseMethod.kind != SymbolKind.Func {
+				if baseMethod == null || baseMethod.kind != SymbolKind.func {
 					ctx.reportError(fn.range, "method '\{fn.name}' does not override any method from base class")
 				} else if !baseMethod.isOpen {
 					ctx.reportError(fn.range, "cannot override non-open method '\{fn.name}'")
@@ -478,7 +478,7 @@ class PassResolve {
 
 	func visitCreateDecl(scope Scope, node Node) Node {
 		var cr = node as CreateDecl
-		var crScope = Scope(ScopeKind.Function, scope)
+		var crScope = Scope(ScopeKind.function, scope)
 
 		for p in cr.params {
 			if p.typeLiteral != null {
@@ -487,7 +487,7 @@ class PassResolve {
 			if p.defaultValue != null {
 				p.defaultValue = visitExpr(crScope, p.defaultValue)
 			}
-			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 			if p.typeLiteral != null { ps.type = p.typeLiteral.type }
 			if !crScope.define(ps) {
 				ctx.reportError(p.range, "duplicate parameter '\{p.name}'")
@@ -505,7 +505,7 @@ class PassResolve {
 		var ds = node as DestroyDecl
 		var savedLoop = loopDepth
 		loopDepth = 0
-		ds.body = visitBlock(scope, ds.body, ScopeKind.Function)
+		ds.body = visitBlock(scope, ds.body, ScopeKind.function)
 		loopDepth = savedLoop
 		return node
 	}
@@ -518,11 +518,11 @@ class PassResolve {
 		var savedLoop = loopDepth
 		loopDepth = 0
 		if prop.hasGetter && prop.getterBody != null {
-			prop.getterBody = visitBlock(scope, prop.getterBody, ScopeKind.Function)
+			prop.getterBody = visitBlock(scope, prop.getterBody, ScopeKind.function)
 		}
 		if prop.hasSetter && prop.setterBody != null {
-			var setScope = Scope(ScopeKind.Function, scope)
-			var valSym = SymbolInfo("value", SymbolKind.Param, prop.range)
+			var setScope = Scope(ScopeKind.function, scope)
+			var valSym = SymbolInfo("value", SymbolKind.param, prop.range)
 			if prop.typeLiteral != null { valSym.type = prop.typeLiteral.type }
 			setScope.define(valSym)
 			prop.setterBody = visitBlockBodyWithExistingScope(setScope, prop.setterBody)
@@ -534,10 +534,10 @@ class PassResolve {
 	func visitClassDecl(scope Scope, node Node) Node {
 		var cl = node as ClassDecl
 		var sym = scope.lookupLocal(cl.name)
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		for tp in cl.typeParams {
-			typeScope.define(SymbolInfo(tp, SymbolKind.GenericParam, cl.range))
+			typeScope.define(SymbolInfo(tp, SymbolKind.genericParam, cl.range))
 		}
 
 		var origBase = cl.baseType
@@ -553,9 +553,9 @@ class PassResolve {
 			validateTypeLiteral(typeScope, p)
 			var pSym = ctx.resolveTypeSymbol(p.type, typeScope)
 			if pSym != null {
-				if pSym.kind == SymbolKind.Interface {
+				if pSym.kind == SymbolKind.interface {
 					cl.interfaces.append(p)
-				} else if pSym.kind == SymbolKind.Class {
+				} else if pSym.kind == SymbolKind.class {
 					if cl.baseType != null {
 						ctx.reportError(p.range, "class cannot inherit from multiple classes")
 					} else {
@@ -583,10 +583,10 @@ class PassResolve {
 	func visitInterfaceDecl(scope Scope, node Node) Node {
 		var iface = node as InterfaceDecl
 		var sym = scope.lookupLocal(iface.name)
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		for tp in iface.typeParams {
-			typeScope.define(SymbolInfo(tp, SymbolKind.GenericParam, iface.range))
+			typeScope.define(SymbolInfo(tp, SymbolKind.genericParam, iface.range))
 		}
 
 		var i = 0
@@ -600,10 +600,10 @@ class PassResolve {
 	func visitStructDecl(scope Scope, node Node) Node {
 		var st = node as StructDecl
 		var sym = scope.lookupLocal(st.name)
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		for tp in st.typeParams {
-			typeScope.define(SymbolInfo(tp, SymbolKind.GenericParam, st.range))
+			typeScope.define(SymbolInfo(tp, SymbolKind.genericParam, st.range))
 		}
 		var i = 0
 		while i < st.members.count {
@@ -616,7 +616,7 @@ class PassResolve {
 	func visitUnionDecl(scope Scope, node Node) Node {
 		var un = node as UnionDecl
 		var sym = scope.lookupLocal(un.name)
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		var i = 0
 		while i < un.members.count {
@@ -670,12 +670,12 @@ class PassResolve {
 			pr.expr = visitExpr(scope, pr.expr)
 			return expr
 		} else if expr is ClosureLiteral {
-			var clScope = Scope(ScopeKind.Function, scope)
+			var clScope = Scope(ScopeKind.function, scope)
 			for p in expr.params {
 				if p.typeLiteral != null {
 					validateTypeLiteral(clScope, p.typeLiteral)
 				}
-				var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+				var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 				if p.typeLiteral != null { ps.type = p.typeLiteral.type }
 				if !clScope.define(ps) {
 					ctx.reportError(p.range, "duplicate closure parameter '\{p.name}'")
@@ -740,8 +740,8 @@ class PassResolve {
 		} else if expr is ErrorOr {
 			var eo = expr as ErrorOr
 			eo.expr = visitExpr(scope, eo.expr)
-			var handlerScope = Scope(ScopeKind.Block, scope)
-			var errVar = SymbolInfo("error", SymbolKind.Var, eo.range)
+			var handlerScope = Scope(ScopeKind.block, scope)
+			var errVar = SymbolInfo("error", SymbolKind.var, eo.range)
 			errVar.type = ctx.typeError
 			handlerScope.define(errVar)
 			eo.handler = visitBlockBodyWithExistingScope(handlerScope, eo.handler)
@@ -771,7 +771,7 @@ class PassResolve {
 
 	func visitBranch(scope Scope, branch Node) Node {
 		if branch is Block {
-			return visitBlock(scope, branch, ScopeKind.Block)
+			return visitBlock(scope, branch, ScopeKind.block)
 		}
 		return visitExpr(scope, branch)
 	}
@@ -813,13 +813,16 @@ class PassResolve {
 					ctx.reportError(r, "undeclared identifier '\{name}'")
 					return origNode
 				}
-				if cur.kind == ScopeKind.TypeBody && cur.getOwnerType() != null {
-					return MemberAccess(r, ID(r, "self"), name)
+				if cur.kind == ScopeKind.typeBody {
+					var cot = cur.getOwnerType()
+					if cot != null {
+						return MemberAccess(r, ID(r, "self"), name)
+					}
 				}
 				return origNode
 			}
 			var ot = cur.getOwnerType()
-			if cur.kind == ScopeKind.TypeBody && ot != null {
+			if cur.kind == ScopeKind.typeBody && ot != null {
 				var inherited = ctx.lookupMemberInType(ot, name)
 				if inherited != null {
 					return MemberAccess(r, ID(r, "self"), name)
@@ -895,7 +898,12 @@ class PassResolve {
 			var nb = if baseT != null: baseT else: t.baseType
 			var updated = MemberType(nb, t.member)
 			var baseSym = ctx.resolveTypeSymbol(nb, scope)
-			if baseSym == null || baseSym.memberScope == null || baseSym.memberScope.lookupLocal(t.member) == null {
+			var memFound = false
+			if baseSym != null && baseSym.memberScope != null {
+				var ms = baseSym.memberScope.lookupLocal(t.member)
+				if ms != null { memFound = true }
+			}
+			if !memFound {
 				ctx.reportError(range, "undeclared member type '\{t.member}'")
 			}
 			return updated

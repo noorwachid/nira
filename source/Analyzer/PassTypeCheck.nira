@@ -98,9 +98,9 @@ class PassTypeCheck {
 		if stmt is FuncDecl {
 			var sym = scope.lookupLocal(stmt.name)
 			if sym != null {
-				var sigScope = Scope(ScopeKind.Function, scope)
+				var sigScope = Scope(ScopeKind.function, scope)
 				for tp in stmt.typeParams {
-					var gp = SymbolInfo(tp, SymbolKind.GenericParam, stmt.range)
+					var gp = SymbolInfo(tp, SymbolKind.genericParam, stmt.range)
 					gp.type = UnitType(tp)
 					sigScope.define(gp)
 				}
@@ -150,9 +150,9 @@ class PassTypeCheck {
 					if m is FuncDecl {
 						var ms = msScope.lookupLocal(m.name)
 						if ms != null {
-							var sigScope = Scope(ScopeKind.Function, msScope)
+							var sigScope = Scope(ScopeKind.function, msScope)
 							for tp in m.typeParams {
-								var gp = SymbolInfo(tp, SymbolKind.GenericParam, m.range)
+								var gp = SymbolInfo(tp, SymbolKind.genericParam, m.range)
 								gp.type = UnitType(tp)
 								sigScope.define(gp)
 							}
@@ -281,9 +281,9 @@ class PassTypeCheck {
 			ensureMaterializedType(scope, stmt.typeLiteral.type, stmt.typeLiteral.range)
 			checkTypeDefaults(scope, stmt.typeLiteral.type)
 			return stmt
-		} else if stmt is Block { return checkBlock(scope, stmt, ScopeKind.Block) } else if stmt is Decl {
+		} else if stmt is Block { return checkBlock(scope, stmt, ScopeKind.block) } else if stmt is Decl {
 			var declKey = ptrKey(stmt)
-			if (scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module) && checkedTopDecls.has(declKey) {
+			if (scope.kind == ScopeKind.global || scope.kind == ScopeKind.module) && checkedTopDecls.has(declKey) {
 				return stmt
 			}
 			if checkingTopDecls.has(declKey) {
@@ -321,7 +321,7 @@ class PassTypeCheck {
 			var finalType Type = if declaredType != null: declaredType else: ctx.typeUnknown
 			dl.type = finalType
 
-			if scope.kind == ScopeKind.TypeBody {
+			if scope.kind == ScopeKind.typeBody {
 				var ms = scope.lookupLocal(dl.symbol)
 				if ms != null { ms.type = finalType }
 			} else {
@@ -329,7 +329,7 @@ class PassTypeCheck {
 				if existing != null {
 					existing.type = finalType
 				} else {
-					var vs = SymbolInfo(dl.symbol, SymbolKind.Var, dl.range)
+					var vs = SymbolInfo(dl.symbol, SymbolKind.var, dl.range)
 					vs.declNode = stmt
 					vs.setDeclScope(scope)
 					vs.type = finalType
@@ -338,7 +338,7 @@ class PassTypeCheck {
 			}
 
 			checkingTopDecls.remove(declKey)
-			if scope.kind == ScopeKind.Global || scope.kind == ScopeKind.Module {
+			if scope.kind == ScopeKind.global || scope.kind == ScopeKind.module {
 				checkedTopDecls[declKey] = true
 			}
 			return stmt
@@ -378,7 +378,7 @@ class PassTypeCheck {
 			for fact in facts.thenFacts {
 				narrowStack.append(fact)
 			}
-			var checkedBody = checkBlock(scope, stmt.body, ScopeKind.Loop)
+			var checkedBody = checkBlock(scope, stmt.body, ScopeKind.loop)
 			if checkedBody != null { stmt.body = checkedBody }
 			while narrowStack.count > savedNarrowCount {
 				narrowStack.remove(narrowStack.count - 1)
@@ -406,8 +406,8 @@ class PassTypeCheck {
 					if it.args.count >= 1 { elemType = it.args[0] }
 				}
 			}
-			var loopScope = Scope(ScopeKind.Loop, scope)
-			var lv = SymbolInfo(stmt.varName, SymbolKind.Var, stmt.range)
+			var loopScope = Scope(ScopeKind.loop, scope)
+			var lv = SymbolInfo(stmt.varName, SymbolKind.var, stmt.range)
 			lv.type = elemType
 			loopScope.define(lv)
 			var checkedBody = checkBlockWithScope(loopScope, stmt.body)
@@ -594,10 +594,10 @@ class PassTypeCheck {
 
 	func checkFuncDecl(scope Scope, node Node) Node {
 		var fn = node as FuncDecl
-		var fnScope = Scope(ScopeKind.Function, scope)
+		var fnScope = Scope(ScopeKind.function, scope)
 
 		for tp in fn.typeParams {
-			var gp = SymbolInfo(tp, SymbolKind.GenericParam, fn.range)
+			var gp = SymbolInfo(tp, SymbolKind.genericParam, fn.range)
 			gp.type = UnitType(tp)
 			fnScope.define(gp)
 		}
@@ -622,7 +622,7 @@ class PassTypeCheck {
 					reportTypeMismatch(checkedDef.range, pt, checkedDef.type)
 				}
 			}
-			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 			ps.type = pt
 			fnScope.define(ps)
 		}
@@ -654,7 +654,7 @@ class PassTypeCheck {
 
 	func checkCreateDecl(scope Scope, node Node) Node {
 		var cr = node as CreateDecl
-		var crScope = Scope(ScopeKind.Function, scope)
+		var crScope = Scope(ScopeKind.function, scope)
 		for p in cr.params {
 			var pt Type = ctx.typeUnknown
 			if p.typeLiteral != null {
@@ -666,7 +666,7 @@ class PassTypeCheck {
 			if p.defaultValue != null {
 				p.defaultValue = checkExpr(crScope, p.defaultValue, pt)
 			}
-			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 			ps.type = pt
 			crScope.define(ps)
 		}
@@ -696,7 +696,7 @@ class PassTypeCheck {
 		currentReturnType = ctx.typeVoid
 		currentCanThrow = false
 		inFunction = true
-		var checkedBody = checkBlock(scope, ds.body, ScopeKind.Function)
+		var checkedBody = checkBlock(scope, ds.body, ScopeKind.function)
 		if checkedBody != null { ds.body = checkedBody }
 
 		currentReturnType = savedRet
@@ -725,12 +725,12 @@ class PassTypeCheck {
 			currentReturnType = if prop.getterCanThrow: ErrorType(propType) else: propType
 			currentCanThrow = prop.getterCanThrow
 			var gb = prop.getterBody
-			var cgb = checkBlock(scope, gb, ScopeKind.Function)
+			var cgb = checkBlock(scope, gb, ScopeKind.function)
 			if cgb != null { prop.getterBody = cgb }
 		}
 		if prop.hasSetter && prop.setterBody != null {
-			var setScope = Scope(ScopeKind.Function, scope)
-			var valSym = SymbolInfo("value", SymbolKind.Param, prop.range)
+			var setScope = Scope(ScopeKind.function, scope)
+			var valSym = SymbolInfo("value", SymbolKind.param, prop.range)
 			valSym.type = propType
 			setScope.define(valSym)
 
@@ -759,7 +759,7 @@ class PassTypeCheck {
 		if sym != null && sym.type != null {
 			cl.type = sym.type
 		}
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		if cl.baseType != null && cl.baseType.type != null {
 			var cbt = ctx.canonicalizeType(cl.baseType.type, scope)
@@ -796,12 +796,12 @@ class PassTypeCheck {
 			for it in cl.interfaces {
 				if it.type != null {
 					var iSym = ctx.resolveTypeSymbol(it.type, scope)
-					if iSym != null && iSym.kind == SymbolKind.Interface && iSym.declNode != null && iSym.declNode is InterfaceDecl {
+					if iSym != null && iSym.kind == SymbolKind.interface && iSym.declNode != null && iSym.declNode is InterfaceDecl {
 						var idl = iSym.declNode as InterfaceDecl
 						for im in idl.members {
 							if im is FuncDecl {
 								var implMem = ctx.lookupMemberInType(sym, im.name)
-								if implMem == null || implMem.kind != SymbolKind.Func {
+								if implMem == null || implMem.kind != SymbolKind.func {
 									ctx.reportError(cl.range, "class '\{cl.name}' does not implement interface method '\{idl.name}.\{im.name}'")
 								}
 							}
@@ -821,7 +821,7 @@ class PassTypeCheck {
 		if sym != null && sym.type != null {
 			iface.type = sym.type
 		}
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 		for m in iface.members {
 			if m is FuncDecl {
 				var mSym = typeScope.lookupLocal(m.name)
@@ -845,7 +845,7 @@ class PassTypeCheck {
 		if sym != null && sym.type != null {
 			st.type = sym.type
 		}
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		var savedOwner = currentOwnerType
 		currentOwnerType = sym
@@ -870,7 +870,7 @@ class PassTypeCheck {
 	func checkUnionDecl(scope Scope, node Node) Node {
 		var un = node as UnionDecl
 		var sym = scope.lookupLocal(un.name)
-		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.TypeBody, scope)
+		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 
 		var savedOwner = currentOwnerType
 		currentOwnerType = sym
@@ -935,7 +935,7 @@ class PassTypeCheck {
 			}
 			var sym = ctx.lookupSymbol(scope, expr.symbol)
 			if sym != null {
-				if sym.kind == SymbolKind.Var && sym.type == null &&
+				if sym.kind == SymbolKind.var && sym.type == null &&
 					sym.declNode != null && sym.declNode is Decl {
 					var ds = sym.getDeclScope()
 					checkStmt(if ds != null: ds else: scope, sym.declNode)
@@ -953,12 +953,17 @@ class PassTypeCheck {
 		} else if expr is ImplicitMember {
 			var targetType = if expectedType != null: ctx.unwrapOptional(expectedType) else: null
 			var enumSym = if targetType != null: ctx.resolveTypeSymbol(targetType, scope) else: null
-			if enumSym == null || enumSym.kind != SymbolKind.Enum {
+			if enumSym == null || enumSym.kind != SymbolKind.enum {
 				ctx.reportError(expr.range, "cannot infer enum type for implicit member expression")
 				expr.type = ctx.typeUnknown
 				return expr
 			}
-			if enumSym.memberScope == null || enumSym.memberScope.lookupLocal(expr.symbol) == null {
+			var enumMemFound = false
+			if enumSym.memberScope != null {
+				var em = enumSym.memberScope.lookupLocal(expr.symbol)
+				if em != null { enumMemFound = true }
+			}
+			if !enumMemFound {
 				ctx.reportError(expr.range, "enum '\{enumSym.name}' has no member '\{expr.symbol}'")
 				expr.type = ctx.typeUnknown
 				return expr
@@ -1037,8 +1042,8 @@ class PassTypeCheck {
 
 	func checkErrorOrHandler(scope Scope, handler Node) {
 		if !(handler is Block) { return }
-		var hScope = Scope(ScopeKind.Block, scope)
-		var errVar = SymbolInfo("error", SymbolKind.Var, handler.range)
+		var hScope = Scope(ScopeKind.block, scope)
+		var errVar = SymbolInfo("error", SymbolKind.var, handler.range)
 		errVar.type = ctx.typeError
 		hScope.define(errVar)
 		checkBlockWithScope(hScope, handler)
@@ -1203,7 +1208,7 @@ class PassTypeCheck {
 			}
 		}
 
-		var clScope = Scope(ScopeKind.Function, scope)
+		var clScope = Scope(ScopeKind.function, scope)
 		var paramTypes [Type] = []
 		var i = 0
 		while i < cl.params.count {
@@ -1218,7 +1223,7 @@ class PassTypeCheck {
 				pt = ctx.typeUnknown
 			}
 			paramTypes.append(pt)
-			var ps = SymbolInfo(p.name, SymbolKind.Param, p.range)
+			var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 			ps.type = pt
 			clScope.define(ps)
 			i += 1
@@ -1269,9 +1274,9 @@ class PassTypeCheck {
 		var leftNode = checkExpr(scope, bo.left, null)
 		bo.left = leftNode
 		var savedNarrow = narrowStack.count
-		if bo.op == Op.LogicAnd || bo.op == Op.LogicOr {
+		if bo.op == Op.logicAnd || bo.op == Op.logicOr {
 			var lrFacts = extractNarrowFacts(leftNode)
-			var facts = if bo.op == Op.LogicAnd: lrFacts.thenFacts else: lrFacts.elseFacts
+			var facts = if bo.op == Op.logicAnd: lrFacts.thenFacts else: lrFacts.elseFacts
 			for fact in facts { narrowStack.append(fact) }
 		}
 		var rightNode = checkExpr(scope, bo.right, leftNode.type)
@@ -1282,7 +1287,7 @@ class PassTypeCheck {
 		var rt Type = if rightNode.type != null: rightNode.type else: ctx.typeUnknown
 
 		switch bo.op {
-			case .Add, .Substract, .Multiply, .Divide {
+			case .add, .substract, .multiply, .divide {
 				if !(lt is UnknownType) && !(rt is UnknownType) {
 					if !ctx.isNumericType(lt) || !ctx.isNumericType(rt) {
 						ctx.reportError(bo.range, "arithmetic operator requires numeric operands")
@@ -1293,7 +1298,7 @@ class PassTypeCheck {
 				orig.type = if !(lt is UnknownType): lt else: rt
 				return orig
 			}
-			case .Modulo, .ShiftLeft, .ShiftRight, .And, .Xor, .Or {
+			case .modulo, .shiftLeft, .shiftRight, .and, .xor, .or {
 				if !(lt is UnknownType) && !(rt is UnknownType) {
 					if !ctx.isIntegerType(lt) || !ctx.isIntegerType(rt) {
 						ctx.reportError(bo.range, "bitwise/modulo operator requires integer operands")
@@ -1302,7 +1307,7 @@ class PassTypeCheck {
 				orig.type = if !(lt is UnknownType): lt else: rt
 				return orig
 			}
-			case .RangeExclusive, .RangeInclusive {
+			case .rangeExclusive, .rangeInclusive {
 				if !(lt is UnknownType) && !(rt is UnknownType) {
 					if !ctx.isIntegerType(lt) || !ctx.isIntegerType(rt) {
 						ctx.reportError(bo.range, "range operator requires integer operands")
@@ -1311,7 +1316,7 @@ class PassTypeCheck {
 				orig.type = GenericType(UnitType("Range"), [ctx.typeInt])
 				return orig
 			}
-			case .Less, .LessEqual, .Greater, .GreaterEqual {
+			case .less, .lessEqual, .greater, .greaterEqual {
 				if !(lt is UnknownType) && !(rt is UnknownType) {
 					if !ctx.isNumericType(lt) || !ctx.isNumericType(rt) {
 						ctx.reportError(bo.range, "comparison operator requires numeric operands")
@@ -1320,7 +1325,7 @@ class PassTypeCheck {
 				orig.type = ctx.typeBool
 				return orig
 			}
-			case .Equal, .NotEqual {
+			case .equal, .notEqual {
 				if !(lt is UnknownType) && !(rt is UnknownType) {
 					if !ctx.isAssignable(lt, rt, bo.right) && !ctx.isAssignable(rt, lt, bo.left) {
 						reportTypeMismatch(bo.range, lt, rt)
@@ -1329,7 +1334,7 @@ class PassTypeCheck {
 				orig.type = ctx.typeBool
 				return orig
 			}
-			case .LogicAnd, .LogicOr {
+			case .logicAnd, .logicOr {
 				if !ctx.isAssignable(ctx.typeBool, lt, bo.left) {
 					reportTypeMismatch(bo.left.range, ctx.typeBool, lt)
 				}
@@ -1352,21 +1357,21 @@ class PassTypeCheck {
 		var t Type = if inner.type != null: inner.type else: ctx.typeUnknown
 
 		switch uo.op {
-			case .Negate {
+			case .negate {
 				if !(t is UnknownType) && !ctx.isNumericType(t) {
 					ctx.reportError(uo.range, "unary '-' requires numeric operand")
 				}
 				orig.type = t
 				return orig
 			}
-			case .Not {
+			case .not {
 				if !(t is UnknownType) && !ctx.isIntegerType(t) {
 					ctx.reportError(uo.range, "bitwise '~' requires integer operand")
 				}
 				orig.type = t
 				return orig
 			}
-			case .LogicNot {
+			case .logicNot {
 				if !ctx.isAssignable(ctx.typeBool, t, uo.expr) {
 					reportTypeMismatch(uo.expr.range, ctx.typeBool, t)
 				}
@@ -1391,7 +1396,7 @@ class PassTypeCheck {
 				orig.type = ctx.typeUnknown
 				return orig
 			}
-			if mSym.kind == SymbolKind.Var && mSym.type == null && mSym.declNode != null && mSym.declNode is Decl {
+			if mSym.kind == SymbolKind.var && mSym.type == null && mSym.declNode != null && mSym.declNode is Decl {
 				var ds = mSym.getDeclScope()
 				checkStmt(if ds != null: ds else: modScope, mSym.declNode)
 			}
@@ -1403,7 +1408,7 @@ class PassTypeCheck {
 		if ma.target is ID {
 			var targetName = ma.target.symbol
 			var typeSym = ctx.lookupTypeSymbol(scope, targetName)
-			if typeSym != null && (typeSym.kind == SymbolKind.Enum || typeSym.kind == SymbolKind.BuiltinType) {
+			if typeSym != null && (typeSym.kind == SymbolKind.enum || typeSym.kind == SymbolKind.builtinType) {
 				ma.target.type = typeSym.type
 				var mem = ctx.lookupMemberInType(typeSym, ma.member)
 				if mem == null {
@@ -1502,7 +1507,7 @@ class PassTypeCheck {
 		if node is ID {
 			var name = node.symbol
 			var sym = ctx.lookupSymbol(scope, name)
-			if sym != null && sym.kind == SymbolKind.Module {
+			if sym != null && sym.kind == SymbolKind.module {
 				return sym.memberScope
 			}
 			if ctx.moduleScopes.has(name) {
@@ -1514,7 +1519,7 @@ class PassTypeCheck {
 			var parentMod = tryResolveModuleScope(scope, node.target)
 			if parentMod != null {
 				var sub = parentMod.lookupLocal(node.member)
-				if sub != null && sub.kind == SymbolKind.Module {
+				if sub != null && sub.kind == SymbolKind.module {
 					return sub.memberScope
 				}
 			}
@@ -1556,7 +1561,7 @@ class PassTypeCheck {
 			if modScope == null && checkedTarget.target.type != null {
 				var recvType = ctx.canonicalizeType(checkedTarget.target.type, scope)
 				var res = findMemberAndOwner(scope, recvType, checkedTarget.member, ga.range)
-				if res.found && res.memSym != null && res.memSym.kind == SymbolKind.Func &&
+				if res.found && res.memSym != null && res.memSym.kind == SymbolKind.func &&
 					res.memSym.declNode != null && res.memSym.declNode is FuncDecl {
 					orig.type = materializeFunc(scope, res.memSym, res.matOwner, res.origOwner, argTypes, ga.range)
 					return orig
@@ -1567,11 +1572,11 @@ class PassTypeCheck {
 		# 2. Top-level / module / local generic function or class/struct
 		var sym = resolveCalleeSymbol(scope, checkedTarget)
 		if sym != null {
-			if sym.kind == SymbolKind.Func && sym.declNode != null && sym.declNode is FuncDecl {
+			if sym.kind == SymbolKind.func && sym.declNode != null && sym.declNode is FuncDecl {
 				orig.type = materializeFunc(scope, sym, null, null, argTypes, ga.range)
 				return orig
 			}
-			if sym.kind == SymbolKind.Class || sym.kind == SymbolKind.Struct {
+			if sym.kind == SymbolKind.class || sym.kind == SymbolKind.struct {
 				materializeType(scope, sym, argTypes, ga.range)
 				var baseType Type = if sym.type != null: sym.type else: UnitType(sym.name)
 				orig.type = GenericType(baseType, argTypes)
@@ -1658,7 +1663,7 @@ class PassTypeCheck {
 			calleeNode = g.target
 		}
 		var typeSym = resolveCalleeSymbol(scope, calleeNode)
-		if typeSym != null && (typeSym.kind == SymbolKind.Class || typeSym.kind == SymbolKind.Struct) {
+		if typeSym != null && (typeSym.kind == SymbolKind.class || typeSym.kind == SymbolKind.struct) {
 			if calleeNode is MemberAccess {
 				calleeNode = checkExpr(scope, calleeNode, null)
 			} else {
@@ -2069,7 +2074,7 @@ class PassTypeCheck {
 					while curType != null && guard < 64 {
 						guard += 1
 						var curSym = ctx.resolveTypeSymbol(curType, scope)
-						if curSym == null || curSym.kind != SymbolKind.Class ||
+						if curSym == null || curSym.kind != SymbolKind.class ||
 							curSym.declNode == null || !(curSym.declNode is ClassDecl) {
 							break
 						}
@@ -2141,7 +2146,7 @@ class PassTypeCheck {
 	func checkBranch(scope Scope, branch Node?, expectedType Type?) Node? {
 		if branch == null { return null }
 		if branch is Block {
-			return checkBlock(scope, branch, ScopeKind.Block)
+			return checkBlock(scope, branch, ScopeKind.block)
 		}
 		return checkExpr(scope, branch, expectedType)
 	}
@@ -2192,7 +2197,7 @@ class PassTypeCheck {
 			return extractNarrowFacts(cond.expr)
 		}
 		if cond is UnOp {
-			if cond.op == Op.LogicNot {
+			if cond.op == Op.logicNot {
 				var sub = extractNarrowFacts(cond.expr)
 				return (thenFacts: sub.elseFacts, elseFacts: sub.thenFacts)
 			}
@@ -2206,21 +2211,21 @@ class PassTypeCheck {
 			return (thenFacts: thenFacts, elseFacts: elseFacts)
 		}
 		if cond is BinOp {
-			if cond.op == Op.LogicAnd {
+			if cond.op == Op.logicAnd {
 				var l = extractNarrowFacts(cond.left)
 				var r = extractNarrowFacts(cond.right)
 				for f in l.thenFacts { thenFacts.append(f) }
 				for f in r.thenFacts { thenFacts.append(f) }
 				return (thenFacts: thenFacts, elseFacts: elseFacts)
 			}
-			if cond.op == Op.LogicOr {
+			if cond.op == Op.logicOr {
 				var l = extractNarrowFacts(cond.left)
 				var r = extractNarrowFacts(cond.right)
 				for f in l.elseFacts { elseFacts.append(f) }
 				for f in r.elseFacts { elseFacts.append(f) }
 				return (thenFacts: thenFacts, elseFacts: elseFacts)
 			}
-			if cond.op == Op.NotEqual || cond.op == Op.Equal {
+			if cond.op == Op.notEqual || cond.op == Op.equal {
 				var exprSide Node? = null
 				var isNullCheck = false
 				if cond.right is NullLiteral {
@@ -2235,7 +2240,7 @@ class PassTypeCheck {
 					if path.count > 0 {
 						var unwrapped = ctx.unwrapOptional(exprSide.type)
 						if unwrapped != null {
-							if cond.op == Op.NotEqual {
+							if cond.op == Op.notEqual {
 								thenFacts.append(NarrowFact(path, unwrapped))
 							} else {
 								elseFacts.append(NarrowFact(path, unwrapped))
@@ -2303,7 +2308,7 @@ class PassTypeCheck {
 				ensureMaterializedType(scope, a, range)
 			}
 			var baseSym = ctx.resolveTypeSymbol(t.baseType, scope)
-			if baseSym != null && (baseSym.kind == SymbolKind.Class || baseSym.kind == SymbolKind.Struct) &&
+			if baseSym != null && (baseSym.kind == SymbolKind.class || baseSym.kind == SymbolKind.struct) &&
 				baseSym.declNode != null {
 				materializeType(scope, baseSym, t.args, range)
 			}
@@ -2347,7 +2352,7 @@ class PassTypeCheck {
 			var matSym SymbolInfo? = null
 
 			if curType is GenericType &&
-				(curSym.kind == SymbolKind.Class || curSym.kind == SymbolKind.Struct) &&
+				(curSym.kind == SymbolKind.class || curSym.kind == SymbolKind.struct) &&
 				curSym.declNode != null {
 				var gt = curType as GenericType
 				matSym = materializeType(scope, curSym, gt.args, range)
@@ -2462,7 +2467,7 @@ class PassTypeCheck {
 		matSym.setDeclScope(declSc)
 		matSym.modulePath = baseSym.modulePath
 		matSym.isOpen = baseSym.isOpen
-		var memSc = Scope(ScopeKind.TypeBody, declSc)
+		var memSc = Scope(ScopeKind.typeBody, declSc)
 		memSc.setOwnerType(matSym)
 		matSym.memberScope = memSc
 
@@ -2483,7 +2488,7 @@ class PassTypeCheck {
 
 		for m in members {
 			if m is Decl {
-				var ms = SymbolInfo(m.symbol, SymbolKind.Var, m.range)
+				var ms = SymbolInfo(m.symbol, SymbolKind.var, m.range)
 				ms.declNode = m
 				ms.setDeclScope(memSc)
 				ms.ownerTypeName = matSym.name
@@ -2493,7 +2498,7 @@ class PassTypeCheck {
 				}
 				memSc.define(ms)
 			} else if m is PropertyDecl {
-				var ms = SymbolInfo(m.symbol, SymbolKind.Property, m.range)
+				var ms = SymbolInfo(m.symbol, SymbolKind.property, m.range)
 				ms.declNode = m
 				ms.setDeclScope(memSc)
 				ms.ownerTypeName = matSym.name
@@ -2503,7 +2508,7 @@ class PassTypeCheck {
 				}
 				memSc.define(ms)
 			} else if m is FuncDecl {
-				var ms = SymbolInfo(m.name, SymbolKind.Func, m.range)
+				var ms = SymbolInfo(m.name, SymbolKind.func, m.range)
 				ms.declNode = m
 				ms.setDeclScope(memSc)
 				ms.ownerTypeName = matSym.name
@@ -2511,9 +2516,9 @@ class PassTypeCheck {
 				ms.isOpen = m.isOpen
 				ms.isOverride = m.isOverride
 
-				var sigScope = Scope(ScopeKind.Function, memSc)
+				var sigScope = Scope(ScopeKind.function, memSc)
 				for tp in m.typeParams {
-					var gp = SymbolInfo(tp, SymbolKind.GenericParam, m.range)
+					var gp = SymbolInfo(tp, SymbolKind.genericParam, m.range)
 					gp.type = UnitType(tp)
 					sigScope.define(gp)
 				}

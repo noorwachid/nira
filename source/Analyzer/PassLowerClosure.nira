@@ -512,8 +512,13 @@ class PassLowerClosure {
 				var sym = baseCallee.symbol
 				if sym == "print" || sym == "base" || sym == "Error" || sym == "Box" || sym == "WeakRef" {
 					isDirect = true
-				} else if lookupIsNonCapture(scope, sym) || lookupBinding(scope, sym) == null {
+				} else if lookupIsNonCapture(scope, sym) {
 					isDirect = true
+				} else {
+					var lb = lookupBinding(scope, sym)
+					if lb == null {
+						isDirect = true
+					}
 				}
 			} else if baseCallee is MemberAccess {
 				var mtt = baseCallee.target.type
@@ -523,7 +528,7 @@ class PassLowerClosure {
 					var typeSym = ctx.resolveTypeSymbol(mtt)
 					if typeSym != null {
 						var mem = ctx.lookupMemberInType(typeSym, baseCallee.member)
-						if mem != null && mem.kind == SymbolKind.Func {
+						if mem != null && mem.kind == SymbolKind.func {
 							isDirect = true
 						}
 					} else if mtt is ArrayType || mtt is HashTableType || ctx.typeEquals(mtt, ctx.typeString) {

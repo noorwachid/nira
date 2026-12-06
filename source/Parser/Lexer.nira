@@ -1,137 +1,134 @@
 enum TokenKind {
-	Invalid,
+	invalid,
 
-	Byte,
-	ByteEscape,
-	Int,
-	Float,
-	Symbol,
+	byte,
+	byteEscape,
+	int,
+	float,
+	symbol,
 
-	StringQuote,
-	StringText,
-	StringEscape,
-	StringInterpOpen,
-	StringInterpClose,
-	StringQuoteEmpty,
+	stringQuote,
+	stringText,
+	stringEscape,
+	stringInterpOpen,
+	stringInterpClose,
+	stringQuoteEmpty,
 
-	Plus,
-	Minus,
-	Asterisk,
-	Slash,
-	Percent,
+	plus,
+	minus,
+	asterisk,
+	slash,
+	percent,
 
-	PlusPlus,
-	MinusMinus,
+	plusPlus,
+	minusMinus,
 
-	AddSelf,
-	SubstractSelf,
-	MultiplySelf,
-	DivideSelf,
-	ModuloSelf,
+	addSelf,
+	substractSelf,
+	multiplySelf,
+	divideSelf,
+	moduloSelf,
 
-	Newline,
-	Dot,
-	DotDotDot,
-	DotDotLess,
-	Comma,
-	Colon,
-	Semicolon,
-	ExclMark,
-	QuestMark,
+	newline,
+	dot,
+	dotDotDot,
+	dotDotLess,
+	comma,
+	colon,
+	semicolon,
+	exclMark,
+	questMark,
 
-	Assign,
+	assign,
 
-	Equal,
-	NotEqual,
-	Less,
-	LessEqual,
-	Greater,
-	GreaterEqual,
+	equal,
+	notEqual,
+	less,
+	lessEqual,
+	greater,
+	greaterEqual,
 
-	Tilde,
-	Pipe,
-	Caret,
-	Ampersand,
-	ShiftLeft,
-	ShiftRight,
+	tilde,
+	pipe,
+	caret,
+	ampersand,
+	shiftLeft,
+	shiftRight,
 
-	LogicOr,
-	LogicAnd,
+	logicOr,
+	logicAnd,
 
-	Arrow,
+	arrow,
 
-	ParenOpen,
-	ParenClose,
-	SquareOpen,
-	SquareClose,
-	CurlyOpen,
-	CurlyClose,
-	AngleOpen,
-	AngleClose,
-
-	COUNT__,
+	parenOpen,
+	parenClose,
+	squareOpen,
+	squareClose,
+	curlyOpen,
+	curlyClose,
+	angleOpen,
+	angleClose,
 }
 
 func tokenKindName(kind TokenKind) String {
 	switch kind {
-		case .Invalid { return "Invalid" }
-		case .Byte { return "Byte" }
-		case .ByteEscape { return "ByteEscape" }
-		case .Int { return "Int" }
-		case .Float { return "Float" }
-		case .Symbol { return "Symbol" }
-		case .StringQuote { return "StringQuote" }
-		case .StringText { return "StringText" }
-		case .StringEscape { return "StringEscape" }
-		case .StringInterpOpen { return "StringInterpOpen" }
-		case .StringInterpClose { return "StringInterpClose" }
-		case .StringQuoteEmpty { return "StringQuoteEmpty" }
-		case .Plus { return "Plus" }
-		case .Minus { return "Minus" }
-		case .Asterisk { return "Asterisk" }
-		case .Slash { return "Slash" }
-		case .Percent { return "Percent" }
-		case .PlusPlus { return "PlusPlus" }
-		case .MinusMinus { return "MinusMinus" }
-		case .AddSelf { return "AddSelf" }
-		case .SubstractSelf { return "SubstractSelf" }
-		case .MultiplySelf { return "MultiplySelf" }
-		case .DivideSelf { return "DivideSelf" }
-		case .ModuloSelf { return "ModuloSelf" }
-		case .Newline { return "Newline" }
-		case .Dot { return "Dot" }
-		case .DotDotDot { return "DotDotDot" }
-		case .DotDotLess { return "DotDotLess" }
-		case .Comma { return "Comma" }
-		case .Colon { return "Colon" }
-		case .Semicolon { return "Semicolon" }
-		case .ExclMark { return "ExclMark" }
-		case .QuestMark { return "QuestMark" }
-		case .Assign { return "Assign" }
-		case .Equal { return "Equal" }
-		case .NotEqual { return "NotEqual" }
-		case .Less { return "Less" }
-		case .LessEqual { return "LessEqual" }
-		case .Greater { return "Greater" }
-		case .GreaterEqual { return "GreaterEqual" }
-		case .Tilde { return "Tilde" }
-		case .Pipe { return "Pipe" }
-		case .Caret { return "Caret" }
-		case .Ampersand { return "Ampersand" }
-		case .ShiftLeft { return "ShiftLeft" }
-		case .ShiftRight { return "ShiftRight" }
-		case .LogicOr { return "LogicOr" }
-		case .LogicAnd { return "LogicAnd" }
-		case .Arrow { return "Arrow" }
-		case .ParenOpen { return "ParenOpen" }
-		case .ParenClose { return "ParenClose" }
-		case .SquareOpen { return "SquareOpen" }
-		case .SquareClose { return "SquareClose" }
-		case .CurlyOpen { return "CurlyOpen" }
-		case .CurlyClose { return "CurlyClose" }
-		case .AngleOpen { return "AngleOpen" }
-		case .AngleClose { return "AngleClose" }
-		case .COUNT__ { return "COUNT__" }
+		case .invalid { return "Invalid" }
+		case .byte { return "Byte" }
+		case .byteEscape { return "ByteEscape" }
+		case .int { return "Int" }
+		case .float { return "Float" }
+		case .symbol { return "Symbol" }
+		case .stringQuote { return "StringQuote" }
+		case .stringText { return "StringText" }
+		case .stringEscape { return "StringEscape" }
+		case .stringInterpOpen { return "StringInterpOpen" }
+		case .stringInterpClose { return "StringInterpClose" }
+		case .stringQuoteEmpty { return "StringQuoteEmpty" }
+		case .plus { return "Plus" }
+		case .minus { return "Minus" }
+		case .asterisk { return "Asterisk" }
+		case .slash { return "Slash" }
+		case .percent { return "Percent" }
+		case .plusPlus { return "PlusPlus" }
+		case .minusMinus { return "MinusMinus" }
+		case .addSelf { return "AddSelf" }
+		case .substractSelf { return "SubstractSelf" }
+		case .multiplySelf { return "MultiplySelf" }
+		case .divideSelf { return "DivideSelf" }
+		case .moduloSelf { return "ModuloSelf" }
+		case .newline { return "Newline" }
+		case .dot { return "Dot" }
+		case .dotDotDot { return "DotDotDot" }
+		case .dotDotLess { return "DotDotLess" }
+		case .comma { return "Comma" }
+		case .colon { return "Colon" }
+		case .semicolon { return "Semicolon" }
+		case .exclMark { return "ExclMark" }
+		case .questMark { return "QuestMark" }
+		case .assign { return "Assign" }
+		case .equal { return "Equal" }
+		case .notEqual { return "NotEqual" }
+		case .less { return "Less" }
+		case .lessEqual { return "LessEqual" }
+		case .greater { return "Greater" }
+		case .greaterEqual { return "GreaterEqual" }
+		case .tilde { return "Tilde" }
+		case .pipe { return "Pipe" }
+		case .caret { return "Caret" }
+		case .ampersand { return "Ampersand" }
+		case .shiftLeft { return "ShiftLeft" }
+		case .shiftRight { return "ShiftRight" }
+		case .logicOr { return "LogicOr" }
+		case .logicAnd { return "LogicAnd" }
+		case .arrow { return "Arrow" }
+		case .parenOpen { return "ParenOpen" }
+		case .parenClose { return "ParenClose" }
+		case .squareOpen { return "SquareOpen" }
+		case .squareClose { return "SquareClose" }
+		case .curlyOpen { return "CurlyOpen" }
+		case .curlyClose { return "CurlyClose" }
+		case .angleOpen { return "AngleOpen" }
+		case .angleClose { return "AngleClose" }
 	}
 	return "Invalid"
 }
@@ -141,7 +138,7 @@ struct Token {
 	var range Range
 	var content String
 
-	create(kind TokenKind = TokenKind.Invalid, range Range = Range(), content String = "") {
+	create(kind TokenKind = TokenKind.invalid, range Range = Range(), content String = "") {
 		self.kind = kind
 		self.range = range
 		self.content = content
@@ -203,139 +200,139 @@ class Lexer {
 				advance()
 				if inBound() {
 					if getByte() == '+' {
-						advanceAndAdd(TokenKind.PlusPlus)
+						advanceAndAdd(TokenKind.plusPlus)
 						return
 					}
 					if getByte() == '=' {
-						advanceAndAdd(TokenKind.AddSelf)
+						advanceAndAdd(TokenKind.addSelf)
 						return
 					}
 				}
-				add(TokenKind.Plus)
+				add(TokenKind.plus)
 			}
 			case '-' {
 				mark()
 				advance()
 				if inBound() {
 					if getByte() == '-' {
-						advanceAndAdd(TokenKind.MinusMinus)
+						advanceAndAdd(TokenKind.minusMinus)
 						return
 					}
 					if getByte() == '>' {
-						advanceAndAdd(TokenKind.Arrow)
+						advanceAndAdd(TokenKind.arrow)
 						return
 					}
 					if getByte() == '=' {
-						advanceAndAdd(TokenKind.SubstractSelf)
+						advanceAndAdd(TokenKind.substractSelf)
 						return
 					}
 				}
-				add(TokenKind.Minus)
+				add(TokenKind.minus)
 			}
 			case '*' {
 				mark()
 				advance()
 				if inBound() && getByte() == '=' {
-					advanceAndAdd(TokenKind.MultiplySelf)
+					advanceAndAdd(TokenKind.multiplySelf)
 					return
 				}
-				add(TokenKind.Asterisk)
+				add(TokenKind.asterisk)
 			}
 			case '/' {
 				mark()
 				advance()
 				if inBound() && getByte() == '=' {
-					advanceAndAdd(TokenKind.DivideSelf)
+					advanceAndAdd(TokenKind.divideSelf)
 					return
 				}
-				add(TokenKind.Slash)
+				add(TokenKind.slash)
 			}
 			case '%' {
 				mark()
 				advance()
 				if inBound() && getByte() == '=' {
-					advanceAndAdd(TokenKind.ModuloSelf)
+					advanceAndAdd(TokenKind.moduloSelf)
 					return
 				}
-				add(TokenKind.Percent)
+				add(TokenKind.percent)
 			}
 			case '|' {
 				mark()
 				advance()
 				if inBound() && getByte() == '|' {
-					advanceAndAdd(TokenKind.LogicOr)
+					advanceAndAdd(TokenKind.logicOr)
 					return
 				}
-				add(TokenKind.Pipe)
+				add(TokenKind.pipe)
 			}
 			case '&' {
 				mark()
 				advance()
 				if inBound() && getByte() == '&' {
-					advanceAndAdd(TokenKind.LogicAnd)
+					advanceAndAdd(TokenKind.logicAnd)
 					return
 				}
-				add(TokenKind.Ampersand)
+				add(TokenKind.ampersand)
 			}
 			case '^' {
 				mark()
-				advanceAndAdd(TokenKind.Caret)
+				advanceAndAdd(TokenKind.caret)
 			}
 			case '~' {
 				mark()
-				advanceAndAdd(TokenKind.Tilde)
+				advanceAndAdd(TokenKind.tilde)
 			}
 			case '<' {
 				mark()
 				advance()
 				if inBound() {
 					if getByte() == '<' {
-						advanceAndAdd(TokenKind.ShiftLeft)
+						advanceAndAdd(TokenKind.shiftLeft)
 						return
 					}
 					if getByte() == '=' {
-						advanceAndAdd(TokenKind.LessEqual)
+						advanceAndAdd(TokenKind.lessEqual)
 						return
 					}
 				}
-				add(TokenKind.Less)
+				add(TokenKind.less)
 			}
 			case '>' {
 				mark()
 				advance()
 				if inBound() {
 					if getByte() == '>' {
-						advanceAndAdd(TokenKind.ShiftRight)
+						advanceAndAdd(TokenKind.shiftRight)
 						return
 					}
 					if getByte() == '=' {
-						advanceAndAdd(TokenKind.GreaterEqual)
+						advanceAndAdd(TokenKind.greaterEqual)
 						return
 					}
 				}
-				add(TokenKind.Greater)
+				add(TokenKind.greater)
 			}
 			case '=' {
 				mark()
 				advance()
 				if inBound() && getByte() == '=' {
-					advanceAndAdd(TokenKind.Equal)
+					advanceAndAdd(TokenKind.equal)
 					return
 				}
-				add(TokenKind.Assign)
+				add(TokenKind.assign)
 			}
 			case '!' {
 				mark()
 				advance()
 				if inBound() && getByte() == '=' {
-					advanceAndAdd(TokenKind.NotEqual)
+					advanceAndAdd(TokenKind.notEqual)
 					return
 				}
-				add(TokenKind.ExclMark)
+				add(TokenKind.exclMark)
 			}
 			case '?' {
 				mark()
-				advanceAndAdd(TokenKind.QuestMark)
+				advanceAndAdd(TokenKind.questMark)
 			}
 			case '.' {
 				mark()
@@ -344,52 +341,52 @@ class Lexer {
 					advance()
 					if inBound() {
 						if getByte() == '.' {
-							advanceAndAdd(TokenKind.DotDotDot)
+							advanceAndAdd(TokenKind.dotDotDot)
 							return
 						}
 						if getByte() == '<' {
-							advanceAndAdd(TokenKind.DotDotLess)
+							advanceAndAdd(TokenKind.dotDotLess)
 							return
 						}
 					}
 				}
-				add(TokenKind.Dot)
+				add(TokenKind.dot)
 			}
 			case ',' {
 				mark()
-				advanceAndAdd(TokenKind.Comma)
+				advanceAndAdd(TokenKind.comma)
 			}
 			case ':' {
 				mark()
-				advanceAndAdd(TokenKind.Colon)
+				advanceAndAdd(TokenKind.colon)
 			}
 			case ';' {
 				mark()
-				advanceAndAdd(TokenKind.Semicolon)
+				advanceAndAdd(TokenKind.semicolon)
 			}
 			case '(' {
 				mark()
-				advanceAndAdd(TokenKind.ParenOpen)
+				advanceAndAdd(TokenKind.parenOpen)
 			}
 			case ')' {
 				mark()
-				advanceAndAdd(TokenKind.ParenClose)
+				advanceAndAdd(TokenKind.parenClose)
 			}
 			case '[' {
 				mark()
-				advanceAndAdd(TokenKind.SquareOpen)
+				advanceAndAdd(TokenKind.squareOpen)
 			}
 			case ']' {
 				mark()
-				advanceAndAdd(TokenKind.SquareClose)
+				advanceAndAdd(TokenKind.squareClose)
 			}
 			case '{' {
 				mark()
-				advanceAndAdd(TokenKind.CurlyOpen)
+				advanceAndAdd(TokenKind.curlyOpen)
 			}
 			case '}' {
 				mark()
-				advanceAndAdd(TokenKind.CurlyClose)
+				advanceAndAdd(TokenKind.curlyClose)
 			}
 			case '#' {
 				advance()
@@ -414,7 +411,7 @@ class Lexer {
 		while inBound() && isSymbol(getByte()) {
 			advance()
 		}
-		add(TokenKind.Symbol)
+		add(TokenKind.symbol)
 		if inBound() && getByte() == '<' {
 			parseGeneric()
 		}
@@ -423,21 +420,21 @@ class Lexer {
 	func parseGeneric() {
 		mark()
 		var openIdx = tokens.count
-		advanceAndAdd(TokenKind.AngleOpen)
+		advanceAndAdd(TokenKind.angleOpen)
 		while inBound() {
 			mark()
 			var b = getByte()
 			if b == '>' {
-				advanceAndAdd(TokenKind.AngleClose)
+				advanceAndAdd(TokenKind.angleClose)
 				return
 			}
 			if b == '{' || b == '}' || b == ';' {
-				tokens[openIdx].kind = TokenKind.Less
+				tokens[openIdx].kind = TokenKind.less
 				return
 			}
 			parseOne()
 		}
-		tokens[openIdx].kind = TokenKind.Less
+		tokens[openIdx].kind = TokenKind.less
 	}
 
 	func parseInt() {
@@ -449,7 +446,7 @@ class Lexer {
 				while inBound() && (getByte() == '0' || getByte() == '1' || getByte() == '\'') {
 					advance()
 				}
-				add(TokenKind.Int)
+				add(TokenKind.int)
 				return
 			}
 			if prefix == 'o' || prefix == 'O' {
@@ -458,7 +455,7 @@ class Lexer {
 				while inBound() && ((getByte() >= '0' && getByte() <= '7') || getByte() == '\'') {
 					advance()
 				}
-				add(TokenKind.Int)
+				add(TokenKind.int)
 				return
 			}
 			if prefix == 'x' || prefix == 'X' {
@@ -467,7 +464,7 @@ class Lexer {
 				while inBound() && (isHexDigit(getByte()) || getByte() == '\'') {
 					advance()
 				}
-				add(TokenKind.Int)
+				add(TokenKind.int)
 				return
 			}
 		}
@@ -479,27 +476,27 @@ class Lexer {
 			while inBound() && (isDigit(getByte()) || getByte() == '\'') {
 				advance()
 			}
-			add(TokenKind.Float)
+			add(TokenKind.float)
 			return
 		}
-		add(TokenKind.Int)
+		add(TokenKind.int)
 	}
 
 	func parseByte() {
 		mark()
 		advance()
 		if !inBound() {
-			add(TokenKind.Invalid)
+			add(TokenKind.invalid)
 			return
 		}
 		var b = getByte()
 		if b > 31 && b < 127 && b != '\\' && b != '\'' {
 			advance()
 			if inBound() && getByte() == '\'' {
-				advanceAndAdd(TokenKind.Byte)
+				advanceAndAdd(TokenKind.byte)
 				return
 			}
-			add(TokenKind.Invalid)
+			add(TokenKind.invalid)
 		} else if b == '\\' {
 			advance()
 			if inBound() {
@@ -507,10 +504,10 @@ class Lexer {
 				if esc == '\'' || esc == '\\' || esc == 'n' || esc == 'r' || esc == 't' || esc == '0' {
 					advance()
 					if inBound() && getByte() == '\'' {
-						advanceAndAdd(TokenKind.ByteEscape)
+						advanceAndAdd(TokenKind.byteEscape)
 						return
 					}
-					add(TokenKind.Invalid)
+					add(TokenKind.invalid)
 					return
 				}
 				if esc == 'x' {
@@ -518,16 +515,16 @@ class Lexer {
 					if inBound() && isHexDigit(getByte()) { advance() }
 					if inBound() && isHexDigit(getByte()) { advance() }
 					if inBound() && getByte() == '\'' {
-						advanceAndAdd(TokenKind.ByteEscape)
+						advanceAndAdd(TokenKind.byteEscape)
 						return
 					}
-					add(TokenKind.Invalid)
+					add(TokenKind.invalid)
 					return
 				}
 			}
-			add(TokenKind.Invalid)
+			add(TokenKind.invalid)
 		} else {
-			add(TokenKind.Invalid)
+			add(TokenKind.invalid)
 		}
 	}
 
@@ -539,10 +536,10 @@ class Lexer {
 			numberOfQuote += 1
 		}
 		if numberOfQuote == 2 {
-			add(TokenKind.StringQuoteEmpty)
+			add(TokenKind.stringQuoteEmpty)
 			return
 		}
-		add(TokenKind.StringQuote)
+		add(TokenKind.stringQuote)
 
 		while inBound() {
 			mark()
@@ -556,10 +553,10 @@ class Lexer {
 					}
 				}
 				if numberOfQuote == numberOfClosingQuote {
-					add(TokenKind.StringQuote)
+					add(TokenKind.stringQuote)
 					break
 				} else {
-					add(TokenKind.StringText)
+					add(TokenKind.stringText)
 					continue
 				}
 			}
@@ -567,22 +564,22 @@ class Lexer {
 				advanceRaw()
 				if inBound() {
 					if getByte() == '{' {
-						advanceAndAddRaw(TokenKind.StringInterpOpen)
+						advanceAndAddRaw(TokenKind.stringInterpOpen)
 						var braceDepth = 1
 						while inBound() {
 							mark()
 							if getByte() == '}' {
 								braceDepth -= 1
 								if braceDepth == 0 {
-									advanceAndAdd(TokenKind.StringInterpClose)
+									advanceAndAdd(TokenKind.stringInterpClose)
 									break
 								}
-								advanceAndAdd(TokenKind.CurlyClose)
+								advanceAndAdd(TokenKind.curlyClose)
 								continue
 							}
 							if getByte() == '{' {
 								braceDepth += 1
-								advanceAndAdd(TokenKind.CurlyOpen)
+								advanceAndAdd(TokenKind.curlyOpen)
 								continue
 							}
 							parseOne()
@@ -593,22 +590,22 @@ class Lexer {
 						advanceRaw()
 						if inBound() && isHexDigit(getByte()) { advanceRaw() }
 						if inBound() && isHexDigit(getByte()) { advanceRaw() }
-						add(TokenKind.StringEscape)
+						add(TokenKind.stringEscape)
 						continue
 					}
-					advanceAndAddRaw(TokenKind.StringEscape)
+					advanceAndAddRaw(TokenKind.stringEscape)
 					continue
 				}
-				add(TokenKind.Invalid)
+				add(TokenKind.invalid)
 				break
 			}
 			if getByte() == '\n' {
 				if numberOfQuote >= 3 {
 					advanceRaw()
-					add(TokenKind.StringText)
+					add(TokenKind.stringText)
 					continue
 				}
-				add(TokenKind.Invalid)
+				add(TokenKind.invalid)
 				break
 			}
 			if getByte() == '\r' {
@@ -618,7 +615,7 @@ class Lexer {
 			while inBound() && !(getByte() == '"' || getByte() == '\\' || getByte() == '\n' || getByte() == '\r') {
 				advanceRaw()
 			}
-			add(TokenKind.StringText)
+			add(TokenKind.stringText)
 		}
 	}
 
@@ -641,8 +638,8 @@ class Lexer {
 	func advance() {
 		if getByte() == '\n' {
 			column += 1
-			if tokens.count == 0 || tokens.last.kind != TokenKind.Newline {
-				add(TokenKind.Newline)
+			if tokens.count == 0 || tokens.last.kind != TokenKind.newline {
+				add(TokenKind.newline)
 			}
 			line += 1
 			column = 0

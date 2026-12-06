@@ -1026,14 +1026,8 @@ class CGen {
 		if isStrongRefType(t) {
 			return "((\{cType(t)})NrxRetain(\{expr}))"
 		}
-		if isStringType(t) {
-			return "NrxStringRetain(\{expr})"
-		}
 		if isWeakRefType(t) {
 			return "NrxWeakRetain(\{expr})"
-		}
-		if isAnyType(t) {
-			return "NrxAnyRetain(\{expr})"
 		}
 		if isManagedType(t) {
 			var m = cType(t)
@@ -1048,14 +1042,8 @@ class CGen {
 		if isStrongRefType(t) {
 			return "NrxRelease(\{expr});"
 		}
-		if isStringType(t) {
-			return "NrxStringRelease(\{expr});"
-		}
 		if isWeakRefType(t) {
 			return "NrxWeakRelease(\{expr});"
-		}
-		if isAnyType(t) {
-			return "NrxAnyRelease(\{expr});"
 		}
 		if isInterfaceType(t) {
 			return "NrxRelease((\{expr}).self);"
@@ -2083,12 +2071,14 @@ class CGen {
 		}
 		var crThrows = if cr != null: cr.canThrow else: false
 		var errRetType Type? = if crThrows: ErrorType(curOwnerType) else: curOwnerType
-		var retCType = if crThrows: cType(errRetType) else: "\{m}*"
+		var retCType = "\{m}*"
+		if crThrows { retCType = cType(errRetType) }
 
 		var cName = "Nrc\{inner}"
 		var nName = "Nrn\{inner}"
 
-		var cHead = if crThrows: cType(ErrorType(null)) else: "void"
+		var cHead = "void"
+		if crThrows { cHead = cType(ErrorType(null)) }
 		var cSig = "\{cHead} \{cName}(\{m}* Nr_self"
 		var nSig = "\{retCType} \{nName}("
 		var crRef = cr
@@ -2502,7 +2492,7 @@ class CGen {
 		} else if expr is BinOp {
 			var hl = hoistErrorExprs(expr.left, buf, indent)
 			if hl != null { expr.left = hl }
-			if expr.op != Op.LogicAnd && expr.op != Op.LogicOr {
+			if expr.op != Op.logicAnd && expr.op != Op.logicOr {
 				var hr = hoistErrorExprs(expr.right, buf, indent)
 				if hr != null { expr.right = hr }
 			}
@@ -3385,19 +3375,19 @@ class CGen {
 			return "((\{cType(expr.type)})\{emitExpr(expr.expr)})"
 		} else if expr is UnOp {
 			var opStr = "-"
-			if expr.op == Op.Not { opStr = "~" }
-			else if expr.op == Op.LogicNot { opStr = "!" }
+			if expr.op == Op.not { opStr = "~" }
+			else if expr.op == Op.logicNot { opStr = "!" }
 			return "(\{opStr}\{emitExpr(expr.expr)})"
 		} else if expr is BinOp {
-			if expr.op == Op.RangeExclusive || expr.op == Op.RangeInclusive {
-				var incFlag = if expr.op == Op.RangeInclusive: "1" else: "0"
+			if expr.op == Op.rangeExclusive || expr.op == Op.rangeInclusive {
+				var incFlag = if expr.op == Op.rangeInclusive: "1" else: "0"
 				return "((NrxRange){ .start = (Nr_Int)(\{emitExpr(expr.left)}), .end = (Nr_Int)(\{emitExpr(expr.right)}), .inclusive = \{incFlag} })"
 			}
-			if (expr.op == Op.Equal || expr.op == Op.NotEqual) && isStringType(expr.left.type) && isStringType(expr.right.type) {
+			if (expr.op == Op.equal || expr.op == Op.notEqual) && isStringType(expr.left.type) && isStringType(expr.right.type) {
 				var eq = "NrxStringEq(\{emitExpr(expr.left)}, \{emitExpr(expr.right)})"
-				return if expr.op == Op.NotEqual: "(!\{eq})" else: eq
+				return if expr.op == Op.notEqual: "(!\{eq})" else: eq
 			}
-			if expr.op == Op.Equal || expr.op == Op.NotEqual {
+			if expr.op == Op.equal || expr.op == Op.notEqual {
 				var optNode Node? = null
 				if expr.right is NullLiteral && expr.left.type != null &&
 					expr.left.type is OptionalType && !isStrongRefType((expr.left.type as OptionalType).inner) {
@@ -3408,33 +3398,37 @@ class CGen {
 				}
 				if optNode != null {
 					var hv = "(\{emitExpr(optNode)}.has_value)"
-					return if expr.op == Op.Equal: "(!\{hv})" else: hv
+					return if expr.op == Op.equal: "(!\{hv})" else: hv
 				}
-				if isStrongRefType(expr.left.type) && isStrongRefType(expr.right.type) && cType(expr.left.type) != cType(expr.right.type) {
-					var opEq = if expr.op == Op.Equal: "==" else: "!="
-					return "((void*)(\{emitExpr(expr.left)}) \{opEq} (void*)(\{emitExpr(expr.right)}))"
+				if isStrongRefType(expr.left.type) && isStrongRefType(expr.right.type) {
+					var lc = cType(expr.left.type)
+					var rc = cType(expr.right.type)
+					if lc != rc {
+						var opEq = if expr.op == Op.equal: "==" else: "!="
+						return "((void*)(\{emitExpr(expr.left)}) \{opEq} (void*)(\{emitExpr(expr.right)}))"
+					}
 				}
 			}
 			var opStr = "+"
 			switch expr.op {
-				case .Add { opStr = "+" }
-				case .Substract { opStr = "-" }
-				case .Multiply { opStr = "*" }
-				case .Divide { opStr = "/" }
-				case .Modulo { opStr = "%" }
-				case .ShiftLeft { opStr = "<<" }
-				case .ShiftRight { opStr = ">>" }
-				case .And { opStr = "&" }
-				case .Xor { opStr = "^" }
-				case .Or { opStr = "|" }
-				case .Less { opStr = "<" }
-				case .LessEqual { opStr = "<=" }
-				case .Greater { opStr = ">" }
-				case .GreaterEqual { opStr = ">=" }
-				case .Equal { opStr = "==" }
-				case .NotEqual { opStr = "!=" }
-				case .LogicAnd { opStr = "&&" }
-				case .LogicOr { opStr = "||" }
+				case .add { opStr = "+" }
+				case .substract { opStr = "-" }
+				case .multiply { opStr = "*" }
+				case .divide { opStr = "/" }
+				case .modulo { opStr = "%" }
+				case .shiftLeft { opStr = "<<" }
+				case .shiftRight { opStr = ">>" }
+				case .and { opStr = "&" }
+				case .xor { opStr = "^" }
+				case .or { opStr = "|" }
+				case .less { opStr = "<" }
+				case .lessEqual { opStr = "<=" }
+				case .greater { opStr = ">" }
+				case .greaterEqual { opStr = ">=" }
+				case .equal { opStr = "==" }
+				case .notEqual { opStr = "!=" }
+				case .logicAnd { opStr = "&&" }
+				case .logicOr { opStr = "||" }
 				case {}
 			}
 			return "(\{emitExpr(expr.left)} \{opStr} \{emitExpr(expr.right)})"
@@ -3540,7 +3534,11 @@ class CGen {
 				var isForeign = foreignTypeSyms.has((se.decl as StructDecl).name)
 				var targetIsSelfPtr = curStruct != null && expr.target is ID && expr.target.symbol == "self"
 				if hasPropertyMember(se.decl, expr.member) {
-					var recvArg = if targetIsSelfPtr: emitExpr(expr.target) else: "&(\{emitLValue(expr.target)})"
+					var recvArg = if targetIsSelfPtr: emitExpr(expr.target) else: ""
+					if !targetIsSelfPtr {
+						var lv = emitLValue(expr.target)
+						recvArg = "&(\{lv})"
+					}
 					return "Nrpg\{innerDeclName(ownerM)}_\{expr.member}(\{recvArg})"
 				}
 				if targetIsSelfPtr {
@@ -3654,11 +3652,13 @@ class CGen {
 
 	func emitArrMutHelper(arrM String, target Node, tt Type?, fnSuffix String, extraParamsDecl String, extraArgsPass String, callArgs String, isUnique Bool = false) String {
 		if isSubscriptBasedLValue(target) {
-			var ptr = if isUnique: "&(\{emitMutLValueExpr(target)})" else: "\{arrM}_uniq(&(\{emitMutLValueExpr(target)}))"
+			var lv = emitMutLValueExpr(target)
+			var ptr = if isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
 			return "\{arrM}\{fnSuffix}(\{ptr}, \{callArgs})"
 		}
 		if isAddressableLValue(target) {
-			var ptr = if isUnique: "&(\{emitLValue(target)})" else: "\{arrM}_uniq(&(\{emitLValue(target)}))"
+			var lv = emitLValue(target)
+			var ptr = if isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
 			return "\{arrM}\{fnSuffix}(\{ptr}, \{callArgs})"
 		}
 		var hName = "NryArrMut_\{nextTmp()}"
@@ -3672,12 +3672,8 @@ class CGen {
 	}
 
 	func emitCall(c Call) String {
-		# 1. Builtin print(...)
-		if c.callee is ID && c.callee.symbol == "print" {
-			if c.args.count == 1 {
-				return "NrxPrint(\{emitExpr(c.args[0])})"
-			}
-			return "NrxPrint(NrxConstString(\"\", 0ULL))"
+		if c.callee is ID && c.callee.symbol == "print" && c.args.count == 0 {
+			return "Nr_print(NrxConstString(\"\", 0ULL))"
 		}
 		# 2. base(...) constructor call
 		if c.callee is ID && c.callee.symbol == "base" && curClass != null {
@@ -3873,7 +3869,7 @@ class CGen {
 					}
 					var hName = "NryStrapp_\{nextTmp()}"
 					extraProtos.append("static void \{hName}(Nr_String s, Nr_String other);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_String other) { NrxStringAppend(&s, other); NrxStringRelease(s); }\n\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_String other) { NrxStringAppend(&s, other); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "appendByte" && c.args.count == 1 {
@@ -3885,7 +3881,7 @@ class CGen {
 					}
 					var hName = "NryStrappb_\{nextTmp()}"
 					extraProtos.append("static void \{hName}(Nr_String s, Nr_Byte b);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_Byte b) { NrxStringAppendByte(&s, b); NrxStringRelease(s); }\n\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_Byte b) { NrxStringAppendByte(&s, b); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
@@ -3935,11 +3931,13 @@ class CGen {
 				if baseCallee.member == "remove" && c.args.count == 1 {
 					var kExpr = wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))
 					if isSubscriptBasedLValue(baseCallee.target) {
-						var ptr = if c.isUniqueTarget: "&(\{emitMutLValueExpr(baseCallee.target)})" else: "\{htM}_uniq(&(\{emitMutLValueExpr(baseCallee.target)}))"
+						var lv = emitMutLValueExpr(baseCallee.target)
+						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
 						return "\{htM}_remove(\{ptr}, \{kExpr})"
 					}
 					if isAddressableLValue(baseCallee.target) {
-						var ptr = if c.isUniqueTarget: "&(\{emitLValue(baseCallee.target)})" else: "\{htM}_uniq(&(\{emitLValue(baseCallee.target)}))"
+						var lv = emitLValue(baseCallee.target)
+						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
 						return "\{htM}_remove(\{ptr}, \{kExpr})"
 					}
 					var hName = "NryHtrem_\{nextTmp()}"

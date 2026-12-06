@@ -1,7 +1,7 @@
 enum NodeWriterShape {
-	Scalar,
-	List,
-	Table,
+	scalar,
+	list,
+	table,
 }
 
 class NodeWriter {
@@ -88,7 +88,7 @@ class NodeWriter {
 				for entry in node.entries {
 					indent()
 					buf.append("- \n")
-					stack.append(NodeWriterShape.Table)
+					stack.append(NodeWriterShape.table)
 					fieldNode("key", entry.key)
 					fieldNode("value", entry.value)
 					stack.remove(stack.count - 1)
@@ -106,7 +106,7 @@ class NodeWriter {
 				for entry in node.entries {
 					indent()
 					buf.append("- \n")
-					stack.append(NodeWriterShape.Table)
+					stack.append(NodeWriterShape.table)
 					if entry.name.count > 0 {
 						fieldStr("name", entry.name)
 					}
@@ -130,7 +130,7 @@ class NodeWriter {
 				for p in node.params {
 					indent()
 					buf.append("- \n")
-					stack.append(NodeWriterShape.Table)
+					stack.append(NodeWriterShape.table)
 					fieldStr("name", p.name)
 					if p.typeLiteral != null {
 						fieldNode("typeLiteral", p.typeLiteral)
@@ -249,7 +249,7 @@ class NodeWriter {
 				for cs in node.cases {
 					indent()
 					buf.append("- \n")
-					stack.append(NodeWriterShape.Table)
+					stack.append(NodeWriterShape.table)
 					fieldNodes("patterns", cs.patterns)
 					fieldNode("body", cs.body)
 					stack.remove(stack.count - 1)
@@ -337,7 +337,7 @@ class NodeWriter {
 				for m in node.members {
 					indent()
 					buf.append("- \n")
-					stack.append(NodeWriterShape.Table)
+					stack.append(NodeWriterShape.table)
 					fieldStr("name", m.name)
 					if m.value != null {
 						fieldNode("value", m.value)
@@ -374,7 +374,7 @@ class NodeWriter {
 	func beginNode(node Node) {
 		header(node)
 		buf.append("\n")
-		stack.append(NodeWriterShape.Table)
+		stack.append(NodeWriterShape.table)
 	}
 
 	func endNode() {
@@ -385,14 +385,14 @@ class NodeWriter {
 		for item in listNode {
 			indent()
 			buf.append("- ")
-			stack.append(NodeWriterShape.List)
+			stack.append(NodeWriterShape.list)
 			render(item)
 			stack.remove(stack.count - 1)
 		}
 	}
 
 	func header(node Node) {
-		if stack.count > 0 && stack.last == NodeWriterShape.List {
+		if stack.count > 0 && stack.last == NodeWriterShape.list {
 		} else {
 			if isCompact(node) {
 				buf.append(" ")
@@ -424,7 +424,7 @@ class NodeWriter {
 	func fieldNode(key String, node Node?) {
 		indent()
 		buf.append("\{key}:")
-		stack.append(NodeWriterShape.Scalar)
+		stack.append(NodeWriterShape.scalar)
 		render(node)
 		stack.remove(stack.count - 1)
 	}
@@ -471,7 +471,7 @@ class NodeWriter {
 		for t in types {
 			indent()
 			buf.append("- ")
-			stack.append(NodeWriterShape.List)
+			stack.append(NodeWriterShape.list)
 			render(t)
 			stack.remove(stack.count - 1)
 		}
@@ -502,7 +502,7 @@ class NodeWriter {
 		for p in params {
 			indent()
 			buf.append("- \n")
-			stack.append(NodeWriterShape.Table)
+			stack.append(NodeWriterShape.table)
 			fieldStr("name", p.name)
 			fieldNode("typeLiteral", p.typeLiteral)
 			if p.defaultValue != null {

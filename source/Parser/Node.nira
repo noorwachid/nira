@@ -1,65 +1,65 @@
 enum Op {
-	Negate,
-	Not,
-	LogicNot,
+	negate,
+	not,
+	logicNot,
 
-	Multiply,
-	Divide,
-	Modulo,
+	multiply,
+	divide,
+	modulo,
 
-	Add,
-	Substract,
+	add,
+	substract,
 
-	ShiftLeft,
-	ShiftRight,
+	shiftLeft,
+	shiftRight,
 
-	And,
+	and,
 
-	Xor,
+	xor,
 
-	Or,
+	or,
 
-	RangeExclusive,
-	RangeInclusive,
+	rangeExclusive,
+	rangeInclusive,
 
-	Less,
-	LessEqual,
-	Greater,
-	GreaterEqual,
+	less,
+	lessEqual,
+	greater,
+	greaterEqual,
 
-	Equal,
-	NotEqual,
+	equal,
+	notEqual,
 
-	LogicAnd,
+	logicAnd,
 
-	LogicOr,
+	logicOr,
 }
 
 func opName(op Op) String {
 	switch op {
-		case .Negate { return "Negate" }
-		case .Not { return "Not" }
-		case .LogicNot { return "LogicNot" }
-		case .Multiply { return "Multiply" }
-		case .Divide { return "Divide" }
-		case .Modulo { return "Modulo" }
-		case .Add { return "Add" }
-		case .Substract { return "Substract" }
-		case .ShiftLeft { return "ShiftLeft" }
-		case .ShiftRight { return "ShiftRight" }
-		case .And { return "And" }
-		case .Xor { return "Xor" }
-		case .Or { return "Or" }
-		case .RangeExclusive { return "RangeExclusive" }
-		case .RangeInclusive { return "RangeInclusive" }
-		case .Less { return "Less" }
-		case .LessEqual { return "LessEqual" }
-		case .Greater { return "Greater" }
-		case .GreaterEqual { return "GreaterEqual" }
-		case .Equal { return "Equal" }
-		case .NotEqual { return "NotEqual" }
-		case .LogicAnd { return "LogicAnd" }
-		case .LogicOr { return "LogicOr" }
+		case .negate { return "Negate" }
+		case .not { return "Not" }
+		case .logicNot { return "LogicNot" }
+		case .multiply { return "Multiply" }
+		case .divide { return "Divide" }
+		case .modulo { return "Modulo" }
+		case .add { return "Add" }
+		case .substract { return "Substract" }
+		case .shiftLeft { return "ShiftLeft" }
+		case .shiftRight { return "ShiftRight" }
+		case .and { return "And" }
+		case .xor { return "Xor" }
+		case .or { return "Or" }
+		case .rangeExclusive { return "RangeExclusive" }
+		case .rangeInclusive { return "RangeInclusive" }
+		case .less { return "Less" }
+		case .lessEqual { return "LessEqual" }
+		case .greater { return "Greater" }
+		case .greaterEqual { return "GreaterEqual" }
+		case .equal { return "Equal" }
+		case .notEqual { return "NotEqual" }
+		case .logicAnd { return "LogicAnd" }
+		case .logicOr { return "LogicOr" }
 	}
 	return "Add"
 }

@@ -58,7 +58,7 @@ class PassEscape {
 		var valT = call.type
 		if valT == null { return false }
 		var sym = ctx.resolveTypeSymbol(valT)
-		if sym == null || sym.kind != SymbolKind.Class || sym.name == "Error" { return false }
+		if sym == null || sym.kind != SymbolKind.class || sym.name == "Error" { return false }
 		if call.callee.symbol != sym.name { return false }
 		if sym.declNode == null || !(sym.declNode is ClassDecl) { return false }
 		var cl = sym.declNode as ClassDecl
@@ -155,7 +155,7 @@ class PassEscape {
 		} else if expr is UnOp {
 			scanExpr(expr.expr, false)
 		} else if expr is BinOp {
-			var isCmp = expr.op == Op.Equal || expr.op == Op.NotEqual
+			var isCmp = expr.op == Op.equal || expr.op == Op.notEqual
 			scanExpr(expr.left, if isCmp: false else: escaping)
 			scanExpr(expr.right, if isCmp: false else: escaping)
 		} else if expr is RefAdd {

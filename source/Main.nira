@@ -17,7 +17,7 @@ class BuildOptions {
 		self.path = ""
 		self.outPath = ""
 		self.emitAst = false
-		self.astStage = AstStage.RefCount
+		self.astStage = AstStage.refCount
 		self.emitC = false
 		self.release = false
 		self.debug = false
@@ -39,24 +39,24 @@ func printSemanticErrors(errors [SemanticError], singleFilePath String = "") {
 
 func parseAstStage(name String) (ok Bool, stage AstStage) {
 	if name == "parse" || name == "parser" || name == "parsed" {
-		return (ok: true, stage: AstStage.Parse)
+		return (ok: true, stage: AstStage.parse)
 	}
 	if name == "resolve" || name == "resolved" {
-		return (ok: true, stage: AstStage.Resolve)
+		return (ok: true, stage: AstStage.resolve)
 	}
 	if name == "typecheck" || name == "type" || name == "check" || name == "typed" {
-		return (ok: true, stage: AstStage.TypeCheck)
+		return (ok: true, stage: AstStage.typeCheck)
 	}
 	if name == "closure" || name == "lower" || name == "lower-closure" {
-		return (ok: true, stage: AstStage.Closure)
+		return (ok: true, stage: AstStage.closure)
 	}
 	if name == "refcount" || name == "rc" || name == "final" {
-		return (ok: true, stage: AstStage.RefCount)
+		return (ok: true, stage: AstStage.refCount)
 	}
 	if name == "all" {
-		return (ok: true, stage: AstStage.All)
+		return (ok: true, stage: AstStage.all)
 	}
-	return (ok: false, stage: AstStage.RefCount)
+	return (ok: false, stage: AstStage.refCount)
 }
 
 func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
@@ -77,7 +77,7 @@ func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], relea
 }
 
 func dumpAstFiles(opts BuildOptions, stageName String, files [ModuleSourceInput]) {
-	if opts.astStage == AstStage.All {
+	if opts.astStage == AstStage.all {
 		print("=== AST Stage: \{stageName} ===")
 	}
 	for f in files {
@@ -104,7 +104,7 @@ func emitOutput(
 		return 0
 	}
 
-	var compileBinary = !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.RefCount)
+	var compileBinary = !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
 	if compileBinary {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
@@ -120,8 +120,8 @@ func runBuild(opts BuildOptions) Int {
 		return 1
 	}
 
-	var needCodegen = opts.emitC || !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.RefCount)
-	var stopStage = if needCodegen: AstStage.RefCount else: opts.astStage
+	var needCodegen = opts.emitC || !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	var stopStage = if needCodegen: AstStage.refCount else: opts.astStage
 	var stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
 	if opts.emitAst {
 		var cb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void) = (stageName, files, importedFiles) -> {
@@ -200,7 +200,7 @@ func mainEntry() Int {
 			opts.release = true
 		} else if arg == "--ast" || arg == "--emit-ast" {
 			opts.emitAst = true
-			opts.astStage = AstStage.RefCount
+			opts.astStage = AstStage.refCount
 			if i + 1 < argv.count {
 				var parsed = parseAstStage(argv[i + 1])
 				if parsed.ok {

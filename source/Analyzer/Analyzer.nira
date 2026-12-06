@@ -58,7 +58,7 @@ func collectImportedFiles(ctx AnalyzerContext) [ModuleSourceInput] {
 func analyzeModuleWithDiagnostics(
 	files [ModuleSourceInput],
 	baseDir String = "",
-	stopStage AstStage = AstStage.RefCount,
+	stopStage AstStage = AstStage.refCount,
 	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
 ) ModuleAnalysisResult {
 	var result = ModuleAnalysisResult()
@@ -80,11 +80,11 @@ func analyzeModuleWithDiagnostics(
 	for r in rootAsts {
 		loadImportedModulesFromAst(ctx, r, baseDir)
 	}
-	if stopStage == AstStage.Parse || stopStage == AstStage.All {
+	if stopStage == AstStage.parse || stopStage == AstStage.all {
 		if stageCb != null {
 			stageCb("parse", files, collectImportedFiles(ctx))
 		}
-		if stopStage == AstStage.Parse {
+		if stopStage == AstStage.parse {
 			result.importedFiles = collectImportedFiles(ctx)
 			return result
 		}
@@ -102,11 +102,11 @@ func analyzeModuleWithDiagnostics(
 		resolvePass.resolveModuleFiles(m.scope, m.astRoots, m.filePaths)
 	}
 	resolvePass.resolveModuleFiles(ctx.rootScope, rootAsts, rootPaths)
-	if stopStage == AstStage.Resolve || stopStage == AstStage.All {
+	if stopStage == AstStage.resolve || stopStage == AstStage.all {
 		if stageCb != null {
 			stageCb("resolve", files, collectImportedFiles(ctx))
 		}
-		if stopStage == AstStage.Resolve {
+		if stopStage == AstStage.resolve {
 			result.importedFiles = collectImportedFiles(ctx)
 			result.errors = ctx.errors
 			return result
@@ -132,11 +132,11 @@ func analyzeModuleWithDiagnostics(
 			mainSrc.body.append(md)
 		}
 	}
-	if stopStage == AstStage.TypeCheck || stopStage == AstStage.All {
+	if stopStage == AstStage.typeCheck || stopStage == AstStage.all {
 		if stageCb != null {
 			stageCb("typecheck", files, collectImportedFiles(ctx))
 		}
-		if stopStage == AstStage.TypeCheck {
+		if stopStage == AstStage.typeCheck {
 			result.importedFiles = collectImportedFiles(ctx)
 			result.errors = ctx.errors
 			return result
@@ -150,11 +150,11 @@ func analyzeModuleWithDiagnostics(
 			closurePass.runFiles(m.astRoots)
 		}
 		closurePass.runFiles(rootAsts)
-		if stopStage == AstStage.Closure || stopStage == AstStage.All {
+		if stopStage == AstStage.closure || stopStage == AstStage.all {
 			if stageCb != null {
 				stageCb("closure", files, collectImportedFiles(ctx))
 			}
-			if stopStage == AstStage.Closure {
+			if stopStage == AstStage.closure {
 				result.importedFiles = collectImportedFiles(ctx)
 				result.errors = ctx.errors
 				return result
@@ -172,7 +172,7 @@ func analyzeModuleWithDiagnostics(
 			escapePass.runFiles(m.astRoots)
 		}
 		escapePass.runFiles(rootAsts)
-		if stopStage == AstStage.RefCount || stopStage == AstStage.All {
+		if stopStage == AstStage.refCount || stopStage == AstStage.all {
 			if stageCb != null {
 				stageCb("refcount", files, collectImportedFiles(ctx))
 			}
@@ -188,7 +188,7 @@ func analyzeModuleWithDiagnostics(
 func analyzeWithDiagnostics(
 	node Node?,
 	sourcePath String = "",
-	stopStage AstStage = AstStage.RefCount,
+	stopStage AstStage = AstStage.refCount,
 	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
 ) AnalysisResult {
 	var result = AnalysisResult()

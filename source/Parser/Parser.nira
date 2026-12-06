@@ -63,14 +63,14 @@ class Parser {
 	func parseStmt() Node? {
 		var node = parseStmtOnly()
 		if node == null { return null }
-		while bound() && (isKind(TokenKind.Newline) || isKind(TokenKind.Semicolon)) {
+		while bound() && (isKind(TokenKind.newline) || isKind(TokenKind.semicolon)) {
 			advance()
 		}
 		return node
 	}
 
 	func parseStmtOnly() Node? {
-		if isKind(TokenKind.Symbol) {
+		if isKind(TokenKind.symbol) {
 			if isSym("import") { return parseImport() }
 			if isSym("var") { return parseDeclOrProperty(false) }
 			if isSym("func") { return parseFuncDecl(false, false, false, false, Range()) }
@@ -117,19 +117,19 @@ class Parser {
 		if expr == null { return null }
 
 		if bound() {
-			if isKind(TokenKind.Assign) {
+			if isKind(TokenKind.assign) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				var value = parseExpr()
 				if value == null { return null }
 				return Assign(mergeRange(expr.range, value.range), expr, value)
 			}
-			if isKind(TokenKind.AddSelf) { return parseAssignSelf(expr, Op.Add) }
-			if isKind(TokenKind.SubstractSelf) { return parseAssignSelf(expr, Op.Substract) }
-			if isKind(TokenKind.MultiplySelf) { return parseAssignSelf(expr, Op.Multiply) }
-			if isKind(TokenKind.DivideSelf) { return parseAssignSelf(expr, Op.Divide) }
-			if isKind(TokenKind.ModuloSelf) { return parseAssignSelf(expr, Op.Modulo) }
-			if isKind(TokenKind.PlusPlus) { return parseAssignSelfOne(expr, Op.Add) }
-			if isKind(TokenKind.MinusMinus) { return parseAssignSelfOne(expr, Op.Substract) }
+			if isKind(TokenKind.addSelf) { return parseAssignSelf(expr, Op.add) }
+			if isKind(TokenKind.substractSelf) { return parseAssignSelf(expr, Op.substract) }
+			if isKind(TokenKind.multiplySelf) { return parseAssignSelf(expr, Op.multiply) }
+			if isKind(TokenKind.divideSelf) { return parseAssignSelf(expr, Op.divide) }
+			if isKind(TokenKind.moduloSelf) { return parseAssignSelf(expr, Op.modulo) }
+			if isKind(TokenKind.plusPlus) { return parseAssignSelfOne(expr, Op.add) }
+			if isKind(TokenKind.minusMinus) { return parseAssignSelfOne(expr, Op.substract) }
 		}
 
 		return expr
@@ -152,15 +152,15 @@ class Parser {
 	func parseImport() Node? {
 		var startR = get().range
 		if !advanceBound() { return null }
-		if !expectKind(TokenKind.Symbol, "expect module name") { return null }
+		if !expectKind(TokenKind.symbol, "expect module name") { return null }
 		var path [String] = []
 		var endR = get().range
 		path.append(get().content)
 		advance()
 
-		while bound() && isKind(TokenKind.Dot) {
+		while bound() && isKind(TokenKind.dot) {
 			if !advanceBound() { return null }
-			if !expectKind(TokenKind.Symbol, "expect module segment") { return null }
+			if !expectKind(TokenKind.symbol, "expect module segment") { return null }
 			endR = get().range
 			path.append(get().content)
 			advance()
@@ -171,7 +171,7 @@ class Parser {
 	func parseDeclOrProperty(allowProperty Bool) Node? {
 		var startR = get().range
 		if !advanceBound() { return null }
-		if !expectKind(TokenKind.Symbol, "expect symbol") { return null }
+		if !expectKind(TokenKind.symbol, "expect symbol") { return null }
 		var symbol = get().content
 		var endR = get().range
 		advance()
@@ -184,17 +184,17 @@ class Parser {
 			if typeLiteral == null { return null }
 			endR = typeLiteral.range
 
-			if allowProperty && bound() && isKind(TokenKind.CurlyOpen) {
+			if allowProperty && bound() && isKind(TokenKind.curlyOpen) {
 				return parsePropertyBody(startR, symbol, typeLiteral)
 			}
 
-			if bound() && isKind(TokenKind.Assign) {
+			if bound() && isKind(TokenKind.assign) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				value = parseExpr()
 				if value == null { return null }
 				endR = value.range
 			}
-		} else if bound() && isKind(TokenKind.Assign) {
+		} else if bound() && isKind(TokenKind.assign) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			value = parseExpr()
 			if value == null { return null }
@@ -209,7 +209,7 @@ class Parser {
 	}
 
 	func parsePropertyBody(startR Range, symbol String, typeLiteral TypeLiteral) Node? {
-		if !expectKind(TokenKind.CurlyOpen, "expect '{'") { return null }
+		if !expectKind(TokenKind.curlyOpen, "expect '{'") { return null }
 		advanceSkipNL()
 
 		var hasGetter = false
@@ -219,11 +219,11 @@ class Parser {
 		var setterCanThrow = false
 		var setterBody Node? = null
 
-		while bound() && !isKind(TokenKind.CurlyClose) {
-			if isKind(TokenKind.Symbol) && isSym("get") {
+		while bound() && !isKind(TokenKind.curlyClose) {
+			if isKind(TokenKind.symbol) && isSym("get") {
 				advance()
 				hasGetter = true
-				if bound() && isKind(TokenKind.ExclMark) {
+				if bound() && isKind(TokenKind.exclMark) {
 					getterCanThrow = true
 					advance()
 				}
@@ -231,10 +231,10 @@ class Parser {
 				getterBody = parseBlock()
 				if getterBody == null { return null }
 				skipNL()
-			} else if isKind(TokenKind.Symbol) && isSym("set") {
+			} else if isKind(TokenKind.symbol) && isSym("set") {
 				advance()
 				hasSetter = true
-				if bound() && isKind(TokenKind.ExclMark) {
+				if bound() && isKind(TokenKind.exclMark) {
 					setterCanThrow = true
 					advance()
 				}
@@ -248,7 +248,7 @@ class Parser {
 			}
 		}
 
-		if !expectKind(TokenKind.CurlyClose, "expect '}'") { return null }
+		if !expectKind(TokenKind.curlyClose, "expect '}'") { return null }
 		var endR = get().range
 		advance()
 
@@ -268,7 +268,7 @@ class Parser {
 	func parseReturn() Node? {
 		var startR = get().range
 		advance()
-		if !bound() || isKind(TokenKind.Newline) || isKind(TokenKind.CurlyClose) || isKind(TokenKind.Semicolon) {
+		if !bound() || isKind(TokenKind.newline) || isKind(TokenKind.curlyClose) || isKind(TokenKind.semicolon) {
 			return Return(startR, null)
 		}
 		var val = parseExpr()
@@ -280,9 +280,9 @@ class Parser {
 		var startR = get().range
 		advance()
 		var depth Node? = null
-		if bound() && isKind(TokenKind.Plus) {
+		if bound() && isKind(TokenKind.plus) {
 			if !advanceBound() { return null }
-			if !expectKind(TokenKind.Int, "expect integer depth after 'break +'") { return null }
+			if !expectKind(TokenKind.int, "expect integer depth after 'break +'") { return null }
 			var val = parseIntValue(get().content)
 			var dr = get().range
 			depth = IntLiteral(dr, val)
@@ -296,9 +296,9 @@ class Parser {
 		var startR = get().range
 		advance()
 		var depth Node? = null
-		if bound() && isKind(TokenKind.Plus) {
+		if bound() && isKind(TokenKind.plus) {
 			if !advanceBound() { return null }
-			if !expectKind(TokenKind.Int, "expect integer depth after 'continue +'") { return null }
+			if !expectKind(TokenKind.int, "expect integer depth after 'continue +'") { return null }
 			var val = parseIntValue(get().content)
 			var dr = get().range
 			depth = IntLiteral(dr, val)
@@ -322,10 +322,10 @@ class Parser {
 	func parseFor() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect loop variable name") { return null }
+		if !expectKind(TokenKind.symbol, "expect loop variable name") { return null }
 		var varName = get().content
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !(isKind(TokenKind.Symbol) && isSym("in")) {
+		if !(isKind(TokenKind.symbol) && isSym("in")) {
 			reportError(get().range, "expect 'in' in for loop")
 			return null
 		}
@@ -346,7 +346,7 @@ class Parser {
 		skipNL()
 
 		var thenBranch Node? = null
-		if bound() && isKind(TokenKind.Colon) {
+		if bound() && isKind(TokenKind.colon) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			thenBranch = parseExpr()
 		} else {
@@ -360,9 +360,9 @@ class Parser {
 		if peekSkipNLIsSymbol("else") {
 			skipNL()
 			if !advanceSkipNLBound("unexpected end of line") { return null }
-			if isKind(TokenKind.Symbol) && isSym("if") {
+			if isKind(TokenKind.symbol) && isSym("if") {
 				elseBranch = parseIf()
-			} else if isKind(TokenKind.Colon) {
+			} else if isKind(TokenKind.colon) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				elseBranch = parseExpr()
 			} else {
@@ -381,12 +381,12 @@ class Parser {
 		var target = parseExpr()
 		if target == null { return null }
 		skipNL()
-		if !expectKind(TokenKind.CurlyOpen, "expect '{'") { return null }
+		if !expectKind(TokenKind.curlyOpen, "expect '{'") { return null }
 		advanceSkipNL()
 
 		var cases [SwitchCase] = []
-		while bound() && !isKind(TokenKind.CurlyClose) {
-			if !(isKind(TokenKind.Symbol) && isSym("case")) {
+		while bound() && !isKind(TokenKind.curlyClose) {
+			if !(isKind(TokenKind.symbol) && isSym("case")) {
 				reportError(get().range, "expect 'case' in switch")
 				return null
 			}
@@ -394,13 +394,13 @@ class Parser {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 
 			var patterns [Node] = []
-			if !isKind(TokenKind.Colon) && !isKind(TokenKind.CurlyOpen) {
+			if !isKind(TokenKind.colon) && !isKind(TokenKind.curlyOpen) {
 				while bound() {
 					var pat = parseExpr()
 					if pat == null { return null }
 					patterns.append(pat)
 					skipNL()
-					if bound() && isKind(TokenKind.Comma) {
+					if bound() && isKind(TokenKind.comma) {
 						if !advanceSkipNLBound("unexpected end of line") { return null }
 						continue
 					}
@@ -409,7 +409,7 @@ class Parser {
 			}
 
 			var body Node? = null
-			if bound() && isKind(TokenKind.Colon) {
+			if bound() && isKind(TokenKind.colon) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				body = parseExpr()
 			} else {
@@ -421,25 +421,25 @@ class Parser {
 			skipNL()
 		}
 
-		if !expectKind(TokenKind.CurlyClose, "expect '}'") { return null }
+		if !expectKind(TokenKind.curlyClose, "expect '}'") { return null }
 		var endR = get().range
 		advance()
 		return Switch(mergeRange(startR, endR), target, cases)
 	}
 
 	func parseBlock() Node? {
-		if !expectKind(TokenKind.CurlyOpen, "expect '{'") { return null }
+		if !expectKind(TokenKind.curlyOpen, "expect '{'") { return null }
 		var startR = get().range
 		advanceSkipNL()
 
 		var body [Node] = []
-		while bound() && !isKind(TokenKind.CurlyClose) {
+		while bound() && !isKind(TokenKind.curlyClose) {
 			var stmt = parseStmt()
 			if stmt == null { return null }
 			body.append(stmt)
 		}
 
-		if !expectKind(TokenKind.CurlyClose, "expect '}'") { return null }
+		if !expectKind(TokenKind.curlyClose, "expect '}'") { return null }
 		var endR = get().range
 		advance()
 		return Block(mergeRange(startR, endR), body)
@@ -449,22 +449,22 @@ class Parser {
 
 	func parseTypeParams() (ok Bool, items [String]) {
 		var typeParams [String] = []
-		if !bound() || !isKind(TokenKind.AngleOpen) { return (ok: true, items: typeParams) }
+		if !bound() || !isKind(TokenKind.angleOpen) { return (ok: true, items: typeParams) }
 		advanceSkipNL()
-		while bound() && !isKind(TokenKind.AngleClose) {
-			if !isKind(TokenKind.Symbol) {
+		while bound() && !isKind(TokenKind.angleClose) {
+			if !isKind(TokenKind.symbol) {
 				reportError(get().range, "expect type parameter name")
 				return (ok: false, items: typeParams)
 			}
 			typeParams.append(get().content)
 			advanceSkipNL()
-			if bound() && isKind(TokenKind.Comma) {
+			if bound() && isKind(TokenKind.comma) {
 				advanceSkipNL()
 			} else {
 				break
 			}
 		}
-		if !bound() || !isKind(TokenKind.AngleClose) {
+		if !bound() || !isKind(TokenKind.angleClose) {
 			var errR = if bound(): get().range else: lastTokenRange()
 			reportError(errR, "expect '>'")
 			return (ok: false, items: typeParams)
@@ -475,14 +475,14 @@ class Parser {
 
 	func parseFuncParams() (ok Bool, items [FuncParam], endR Range) {
 		var params [FuncParam] = []
-		if !bound() || !isKind(TokenKind.ParenOpen) {
+		if !bound() || !isKind(TokenKind.parenOpen) {
 			var errR = if bound(): get().range else: lastTokenRange()
 			reportError(errR, "expect '('")
 			return (ok: false, items: params, endR: Range())
 		}
 		advanceSkipNL()
-		while bound() && !isKind(TokenKind.ParenClose) {
-			if !isKind(TokenKind.Symbol) {
+		while bound() && !isKind(TokenKind.parenClose) {
+			if !isKind(TokenKind.symbol) {
 				reportError(get().range, "expect parameter name")
 				return (ok: false, items: params, endR: Range())
 			}
@@ -495,7 +495,7 @@ class Parser {
 
 			var defVal Node? = null
 			skipNL()
-			if bound() && isKind(TokenKind.Assign) {
+			if bound() && isKind(TokenKind.assign) {
 				advanceSkipNL()
 				defVal = parseExpr()
 				if defVal == null { return (ok: false, items: params, endR: Range()) }
@@ -504,13 +504,13 @@ class Parser {
 			}
 
 			params.append(FuncParam(mergeRange(pStart, pEnd), pName, pType, defVal))
-			if bound() && isKind(TokenKind.Comma) {
+			if bound() && isKind(TokenKind.comma) {
 				advanceSkipNL()
 			} else {
 				break
 			}
 		}
-		if !bound() || !isKind(TokenKind.ParenClose) {
+		if !bound() || !isKind(TokenKind.parenClose) {
 			var errR = if bound(): get().range else: lastTokenRange()
 			reportError(errR, "expect ')'")
 			return (ok: false, items: params, endR: Range())
@@ -524,7 +524,7 @@ class Parser {
 		var startR = if hasModRange: modRange else: get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
 
-		if !expectKind(TokenKind.Symbol, "expect function name") { return null }
+		if !expectKind(TokenKind.symbol, "expect function name") { return null }
 		var name = get().content
 		advance()
 
@@ -548,14 +548,14 @@ class Parser {
 			if returnType.type != null && returnType.type is ErrorType {
 				canThrow = true
 			}
-		} else if bound() && isKind(TokenKind.ExclMark) {
+		} else if bound() && isKind(TokenKind.exclMark) {
 			canThrow = true
 			endR = get().range
 			advance()
 		}
 
 		var body Node? = null
-		if bound() && isKind(TokenKind.CurlyOpen) {
+		if bound() && isKind(TokenKind.curlyOpen) {
 			body = parseBlock()
 			if body == null { return null }
 			endR = body.range
@@ -578,7 +578,7 @@ class Parser {
 		var params = paramRes.items
 
 		var canThrow = false
-		if bound() && isKind(TokenKind.ExclMark) {
+		if bound() && isKind(TokenKind.exclMark) {
 			canThrow = true
 			advance()
 		}
@@ -599,16 +599,16 @@ class Parser {
 
 	func parseTypeMembers(allowBodyless Bool = false) (ok Bool, items [Node], endR Range) {
 		var members [Node] = []
-		if !bound() || !isKind(TokenKind.CurlyOpen) {
+		if !bound() || !isKind(TokenKind.curlyOpen) {
 			var errR = if bound(): get().range else: lastTokenRange()
 			reportError(errR, "expect '{'")
 			return (ok: false, items: members, endR: Range())
 		}
 		advanceSkipNL()
 
-		while bound() && !isKind(TokenKind.CurlyClose) {
+		while bound() && !isKind(TokenKind.curlyClose) {
 			var member Node? = null
-			if isKind(TokenKind.Symbol) {
+			if isKind(TokenKind.symbol) {
 				if isSym("var") {
 					member = parseDeclOrProperty(true)
 				} else if isSym("create") {
@@ -644,12 +644,12 @@ class Parser {
 			}
 			if member == null { return (ok: false, items: members, endR: Range()) }
 			members.append(member)
-			while bound() && (isKind(TokenKind.Newline) || isKind(TokenKind.Semicolon)) {
+			while bound() && (isKind(TokenKind.newline) || isKind(TokenKind.semicolon)) {
 				advance()
 			}
 		}
 
-		if !bound() || !isKind(TokenKind.CurlyClose) {
+		if !bound() || !isKind(TokenKind.curlyClose) {
 			var errR = if bound(): get().range else: lastTokenRange()
 			reportError(errR, "expect '}'")
 			return (ok: false, items: members, endR: Range())
@@ -662,7 +662,7 @@ class Parser {
 	func parseStructDecl() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect struct name") { return null }
+		if !expectKind(TokenKind.symbol, "expect struct name") { return null }
 		var name = get().content
 		advance()
 
@@ -679,7 +679,7 @@ class Parser {
 	func parseUnionDecl() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect union name") { return null }
+		if !expectKind(TokenKind.symbol, "expect union name") { return null }
 		var name = get().content
 		advanceSkipNL()
 
@@ -691,7 +691,7 @@ class Parser {
 
 	func parseClassDecl(isOpen Bool, startR Range) Node? {
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect class name") { return null }
+		if !expectKind(TokenKind.symbol, "expect class name") { return null }
 		var name = get().content
 		advance()
 
@@ -700,13 +700,13 @@ class Parser {
 
 		var baseType TypeLiteral? = null
 		var parents [TypeLiteral] = []
-		if bound() && isKind(TokenKind.Colon) {
+		if bound() && isKind(TokenKind.colon) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			while true {
 				var pt = parseTypeLiteral()
 				if pt == null { return null }
 				parents.append(pt)
-				if bound() && isKind(TokenKind.Comma) {
+				if bound() && isKind(TokenKind.comma) {
 					if !advanceSkipNLBound("unexpected end of line") { return null }
 					continue
 				}
@@ -729,7 +729,7 @@ class Parser {
 	func parseInterfaceDecl() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect interface name") { return null }
+		if !expectKind(TokenKind.symbol, "expect interface name") { return null }
 		var name = get().content
 		advance()
 
@@ -746,23 +746,23 @@ class Parser {
 	func parseEnumDecl() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect enum name") { return null }
+		if !expectKind(TokenKind.symbol, "expect enum name") { return null }
 		var name = get().content
 		if !advanceSkipNLBound("unexpected end of line") { return null }
 
-		if !expectKind(TokenKind.CurlyOpen, "expect '{'") { return null }
+		if !expectKind(TokenKind.curlyOpen, "expect '{'") { return null }
 		advanceSkipNL()
 
 		var members [EnumMember] = []
-		while bound() && !isKind(TokenKind.CurlyClose) {
-			if !expectKind(TokenKind.Symbol, "expect enum member name") { return null }
+		while bound() && !isKind(TokenKind.curlyClose) {
+			if !expectKind(TokenKind.symbol, "expect enum member name") { return null }
 			var mStart = get().range
 			var mName = get().content
 			var mEnd = mStart
 			advance()
 
 			var val Node? = null
-			if bound() && isKind(TokenKind.Assign) {
+			if bound() && isKind(TokenKind.assign) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				val = parseExpr()
 				if val == null { return null }
@@ -770,14 +770,14 @@ class Parser {
 			}
 			members.append(EnumMember(mergeRange(mStart, mEnd), mName, val))
 
-			if bound() && isKind(TokenKind.Comma) {
+			if bound() && isKind(TokenKind.comma) {
 				advanceSkipNL()
 			} else {
 				skipNL()
 			}
 		}
 
-		if !expectKind(TokenKind.CurlyClose, "expect '}'") { return null }
+		if !expectKind(TokenKind.curlyClose, "expect '}'") { return null }
 		var endR = get().range
 		advance()
 		return EnumDecl(mergeRange(startR, endR), name, members)
@@ -786,7 +786,7 @@ class Parser {
 	func parseTypeAliasDecl() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect typealias name") { return null }
+		if !expectKind(TokenKind.symbol, "expect typealias name") { return null }
 		var name = get().content
 		advance()
 
@@ -794,7 +794,7 @@ class Parser {
 		if !tpRes.ok { return null }
 		skipNL()
 
-		if !expectKind(TokenKind.Assign, "expect '=' in typealias") { return null }
+		if !expectKind(TokenKind.assign, "expect '=' in typealias") { return null }
 		if !advanceSkipNLBound("unexpected end of line") { return null }
 		var typeLiteral = parseTypeLiteral()
 		if typeLiteral == null { return null }
@@ -805,17 +805,17 @@ class Parser {
 	func parseForeignDecl() Node? {
 		var startR = get().range
 		if !advanceSkipNLBound("unexpected end of line") { return null }
-		if !expectKind(TokenKind.Symbol, "expect foreign ABI name") { return null }
+		if !expectKind(TokenKind.symbol, "expect foreign ABI name") { return null }
 		var abi = get().content
 		if !advanceSkipNLBound("unexpected end of line") { return null }
 
-		if !expectKind(TokenKind.CurlyOpen, "expect '{'") { return null }
+		if !expectKind(TokenKind.curlyOpen, "expect '{'") { return null }
 		advanceSkipNL()
 
 		var body [Node] = []
-		while bound() && !isKind(TokenKind.CurlyClose) {
+		while bound() && !isKind(TokenKind.curlyClose) {
 			var item Node? = null
-			if isKind(TokenKind.Symbol) {
+			if isKind(TokenKind.symbol) {
 				if isSym("enum") {
 					item = parseEnumDecl()
 				} else if isSym("struct") {
@@ -836,12 +836,12 @@ class Parser {
 			}
 			if item == null { return null }
 			body.append(item)
-			while bound() && (isKind(TokenKind.Newline) || isKind(TokenKind.Semicolon)) {
+			while bound() && (isKind(TokenKind.newline) || isKind(TokenKind.semicolon)) {
 				advance()
 			}
 		}
 
-		if !expectKind(TokenKind.CurlyClose, "expect '}'") { return null }
+		if !expectKind(TokenKind.curlyClose, "expect '}'") { return null }
 		var endR = get().range
 		advance()
 		return ForeignDecl(mergeRange(startR, endR), abi, body)
@@ -856,11 +856,11 @@ class Parser {
 	func parseLogicOr() Node? {
 		var left = parseLogicAnd()
 		if left == null { return null }
-		while bound() && isKind(TokenKind.LogicOr) {
+		while bound() && isKind(TokenKind.logicOr) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseLogicAnd()
 			if right == null { return null }
-			left = BinOp(mergeRange(left.range, right.range), Op.LogicOr, left, right)
+			left = BinOp(mergeRange(left.range, right.range), Op.logicOr, left, right)
 		}
 		return left
 	}
@@ -868,11 +868,11 @@ class Parser {
 	func parseLogicAnd() Node? {
 		var left = parseEquality()
 		if left == null { return null }
-		while bound() && isKind(TokenKind.LogicAnd) {
+		while bound() && isKind(TokenKind.logicAnd) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseEquality()
 			if right == null { return null }
-			left = BinOp(mergeRange(left.range, right.range), Op.LogicAnd, left, right)
+			left = BinOp(mergeRange(left.range, right.range), Op.logicAnd, left, right)
 		}
 		return left
 	}
@@ -880,8 +880,8 @@ class Parser {
 	func parseEquality() Node? {
 		var left = parseRelation()
 		if left == null { return null }
-		while bound() && (isKind(TokenKind.Equal) || isKind(TokenKind.NotEqual)) {
-			var op = if get().kind == TokenKind.Equal: Op.Equal else: Op.NotEqual
+		while bound() && (isKind(TokenKind.equal) || isKind(TokenKind.notEqual)) {
+			var op = if get().kind == TokenKind.equal: Op.equal else: Op.notEqual
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseRelation()
 			if right == null { return null }
@@ -894,20 +894,20 @@ class Parser {
 		var left = parseRange()
 		if left == null { return null }
 		while bound() {
-			if isKind(TokenKind.Symbol) && isSym("is") {
+			if isKind(TokenKind.symbol) && isSym("is") {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				var typeLit = parseTypeLiteral()
 				if typeLit == null { return null }
 				left = TypeCheck(mergeRange(left.range, typeLit.range), left, typeLit)
 				continue
 			}
-			if isKind(TokenKind.Less) || isKind(TokenKind.LessEqual) || isKind(TokenKind.Greater) || isKind(TokenKind.GreaterEqual) {
-				var op = Op.Less
+			if isKind(TokenKind.less) || isKind(TokenKind.lessEqual) || isKind(TokenKind.greater) || isKind(TokenKind.greaterEqual) {
+				var op = Op.less
 				switch get().kind {
-					case .Less { op = Op.Less }
-					case .LessEqual { op = Op.LessEqual }
-					case .Greater { op = Op.Greater }
-					case .GreaterEqual { op = Op.GreaterEqual }
+					case .less { op = Op.less }
+					case .lessEqual { op = Op.lessEqual }
+					case .greater { op = Op.greater }
+					case .greaterEqual { op = Op.greaterEqual }
 					case {}
 				}
 				if !advanceSkipNLBound("unexpected end of line") { return null }
@@ -924,8 +924,8 @@ class Parser {
 	func parseRange() Node? {
 		var left = parseOr()
 		if left == null { return null }
-		while bound() && (isKind(TokenKind.DotDotLess) || isKind(TokenKind.DotDotDot)) {
-			var op = if isKind(TokenKind.DotDotLess): Op.RangeExclusive else: Op.RangeInclusive
+		while bound() && (isKind(TokenKind.dotDotLess) || isKind(TokenKind.dotDotDot)) {
+			var op = if isKind(TokenKind.dotDotLess): Op.rangeExclusive else: Op.rangeInclusive
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseOr()
 			if right == null { return null }
@@ -937,11 +937,11 @@ class Parser {
 	func parseOr() Node? {
 		var left = parseXor()
 		if left == null { return null }
-		while bound() && isKind(TokenKind.Pipe) {
+		while bound() && isKind(TokenKind.pipe) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseXor()
 			if right == null { return null }
-			left = BinOp(mergeRange(left.range, right.range), Op.Or, left, right)
+			left = BinOp(mergeRange(left.range, right.range), Op.or, left, right)
 		}
 		return left
 	}
@@ -949,11 +949,11 @@ class Parser {
 	func parseXor() Node? {
 		var left = parseAnd()
 		if left == null { return null }
-		while bound() && isKind(TokenKind.Caret) {
+		while bound() && isKind(TokenKind.caret) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseAnd()
 			if right == null { return null }
-			left = BinOp(mergeRange(left.range, right.range), Op.Xor, left, right)
+			left = BinOp(mergeRange(left.range, right.range), Op.xor, left, right)
 		}
 		return left
 	}
@@ -961,11 +961,11 @@ class Parser {
 	func parseAnd() Node? {
 		var left = parseShift()
 		if left == null { return null }
-		while bound() && isKind(TokenKind.Ampersand) {
+		while bound() && isKind(TokenKind.ampersand) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseShift()
 			if right == null { return null }
-			left = BinOp(mergeRange(left.range, right.range), Op.And, left, right)
+			left = BinOp(mergeRange(left.range, right.range), Op.and, left, right)
 		}
 		return left
 	}
@@ -973,8 +973,8 @@ class Parser {
 	func parseShift() Node? {
 		var left = parseAdditive()
 		if left == null { return null }
-		while bound() && (isKind(TokenKind.ShiftLeft) || isKind(TokenKind.ShiftRight)) {
-			var op = if get().kind == TokenKind.ShiftLeft: Op.ShiftLeft else: Op.ShiftRight
+		while bound() && (isKind(TokenKind.shiftLeft) || isKind(TokenKind.shiftRight)) {
+			var op = if get().kind == TokenKind.shiftLeft: Op.shiftLeft else: Op.shiftRight
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseAdditive()
 			if right == null { return null }
@@ -986,8 +986,8 @@ class Parser {
 	func parseAdditive() Node? {
 		var left = parseMultiplicative()
 		if left == null { return null }
-		while bound() && (isKind(TokenKind.Plus) || isKind(TokenKind.Minus)) {
-			var op = if get().kind == TokenKind.Plus: Op.Add else: Op.Substract
+		while bound() && (isKind(TokenKind.plus) || isKind(TokenKind.minus)) {
+			var op = if get().kind == TokenKind.plus: Op.add else: Op.substract
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var right = parseMultiplicative()
 			if right == null { return null }
@@ -999,12 +999,12 @@ class Parser {
 	func parseMultiplicative() Node? {
 		var left = parseCast()
 		if left == null { return null }
-		while bound() && (isKind(TokenKind.Asterisk) || isKind(TokenKind.Slash) || isKind(TokenKind.Percent)) {
-			var op = Op.Multiply
+		while bound() && (isKind(TokenKind.asterisk) || isKind(TokenKind.slash) || isKind(TokenKind.percent)) {
+			var op = Op.multiply
 			switch get().kind {
-				case .Asterisk { op = Op.Multiply }
-				case .Slash { op = Op.Divide }
-				case .Percent { op = Op.Modulo }
+				case .asterisk { op = Op.multiply }
+				case .slash { op = Op.divide }
+				case .percent { op = Op.modulo }
 				case {}
 			}
 			if !advanceSkipNLBound("unexpected end of line") { return null }
@@ -1018,7 +1018,7 @@ class Parser {
 	func parseCast() Node? {
 		var left = parseUnOp()
 		if left == null { return null }
-		while bound() && isKind(TokenKind.Symbol) && isSym("as") {
+		while bound() && isKind(TokenKind.symbol) && isSym("as") {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var typeLit = parseTypeLiteral()
 			if typeLit == null { return null }
@@ -1028,12 +1028,12 @@ class Parser {
 	}
 
 	func parseUnOp() Node? {
-		if bound() && (isKind(TokenKind.Minus) || isKind(TokenKind.ExclMark) || isKind(TokenKind.Tilde)) {
-			var op = Op.Negate
+		if bound() && (isKind(TokenKind.minus) || isKind(TokenKind.exclMark) || isKind(TokenKind.tilde)) {
+			var op = Op.negate
 			switch get().kind {
-				case .Minus { op = Op.Negate }
-				case .Tilde { op = Op.Not }
-				case .ExclMark { op = Op.LogicNot }
+				case .minus { op = Op.negate }
+				case .tilde { op = Op.not }
+				case .exclMark { op = Op.logicNot }
 				case {}
 			}
 			var r = get().range
@@ -1050,73 +1050,73 @@ class Parser {
 		if expr == null { return null }
 
 		while bound() {
-			if isKind(TokenKind.Dot) {
+			if isKind(TokenKind.dot) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
-				if !expectKind(TokenKind.Symbol, "expect member name after '.'") { return null }
+				if !expectKind(TokenKind.symbol, "expect member name after '.'") { return null }
 				var member = get().content
 				var endR = get().range
 				advance()
 				expr = MemberAccess(mergeRange(expr.range, endR), expr, member)
 				continue
 			}
-			if isKind(TokenKind.AngleOpen) {
+			if isKind(TokenKind.angleOpen) {
 				advanceSkipNL()
 				var typeArgs [TypeLiteral] = []
-				while bound() && !isKind(TokenKind.AngleClose) {
+				while bound() && !isKind(TokenKind.angleClose) {
 					var argType = parseTypeLiteral()
 					if argType == null { return null }
 					typeArgs.append(argType)
 					skipNL()
-					if bound() && isKind(TokenKind.Comma) {
+					if bound() && isKind(TokenKind.comma) {
 						advanceSkipNL()
 					} else {
 						break
 					}
 				}
-				if !expectKind(TokenKind.AngleClose, "expect '>'") { return null }
+				if !expectKind(TokenKind.angleClose, "expect '>'") { return null }
 				var endR = get().range
 				advance()
 				expr = GenericArgs(mergeRange(expr.range, endR), expr, typeArgs)
 				continue
 			}
-			if isKind(TokenKind.ParenOpen) {
+			if isKind(TokenKind.parenOpen) {
 				advanceSkipNL()
 				var args [Node] = []
-				while bound() && !isKind(TokenKind.ParenClose) {
+				while bound() && !isKind(TokenKind.parenClose) {
 					var arg = parseExpr()
 					if arg == null { return null }
 					args.append(arg)
 					skipNL()
-					if bound() && isKind(TokenKind.Comma) {
+					if bound() && isKind(TokenKind.comma) {
 						advanceSkipNL()
 					} else {
 						break
 					}
 				}
-				if !expectKind(TokenKind.ParenClose, "expect ')'") { return null }
+				if !expectKind(TokenKind.parenClose, "expect ')'") { return null }
 				var endR = get().range
 				advance()
 				expr = Call(mergeRange(expr.range, endR), expr, args)
 				continue
 			}
-			if isKind(TokenKind.SquareOpen) {
+			if isKind(TokenKind.squareOpen) {
 				advanceSkipNL()
 				var idx = parseExpr()
 				if idx == null { return null }
 				skipNL()
-				if !expectKind(TokenKind.SquareClose, "expect ']'") { return null }
+				if !expectKind(TokenKind.squareClose, "expect ']'") { return null }
 				var endR = get().range
 				advance()
 				expr = Subscript(mergeRange(expr.range, endR), expr, idx)
 				continue
 			}
-			if isKind(TokenKind.ExclMark) {
+			if isKind(TokenKind.exclMark) {
 				var endR = get().range
 				advance()
 				expr = ErrorPropagate(mergeRange(expr.range, endR), expr)
 				continue
 			}
-			if isKind(TokenKind.Symbol) && isSym("or") && peekIs(1, TokenKind.CurlyOpen) {
+			if isKind(TokenKind.symbol) && isSym("or") && peekIs(1, TokenKind.curlyOpen) {
 				advance()
 				var handler = parseBlock()
 				if handler == null { return null }
@@ -1134,7 +1134,7 @@ class Parser {
 			reportError(lastTokenRange(), "unexpected end of input")
 			return null
 		}
-		if isKind(TokenKind.Symbol) {
+		if isKind(TokenKind.symbol) {
 			if isSym("true") {
 				var node = BoolLiteral(get().range, true)
 				advance()
@@ -1157,64 +1157,64 @@ class Parser {
 			var sym = get().content
 			advance()
 
-			if bound() && isKind(TokenKind.Arrow) {
+			if bound() && isKind(TokenKind.arrow) {
 				var params [ClosureParam] = [ClosureParam(idR, sym, null)]
 				return parseClosureBody(idR, params)
 			}
 
 			return ID(idR, sym)
 		}
-		if isKind(TokenKind.Dot) {
+		if isKind(TokenKind.dot) {
 			var dotR = get().range
 			if !advanceBound() { return null }
-			if !expectKind(TokenKind.Symbol, "expect identifier after '.'") { return null }
+			if !expectKind(TokenKind.symbol, "expect identifier after '.'") { return null }
 			var sym = get().content
 			var endR = get().range
 			advance()
 			return ImplicitMember(mergeRange(dotR, endR), sym)
 		}
-		if isKind(TokenKind.Int) {
+		if isKind(TokenKind.int) {
 			var value = parseIntValue(get().content)
 			var node = IntLiteral(get().range, value)
 			advance()
 			return node
 		}
-		if isKind(TokenKind.Float) {
+		if isKind(TokenKind.float) {
 			var value = parseFloatValue(get().content)
 			var node = FloatLiteral(get().range, value)
 			advance()
 			return node
 		}
-		if isKind(TokenKind.Byte) || isKind(TokenKind.ByteEscape) {
+		if isKind(TokenKind.byte) || isKind(TokenKind.byteEscape) {
 			var value = parseByteValue(get())
 			var node = ByteLiteral(get().range, value)
 			advance()
 			return node
 		}
-		if isKind(TokenKind.StringQuoteEmpty) {
+		if isKind(TokenKind.stringQuoteEmpty) {
 			var node = StringLiteral(get().range, "")
 			advance()
 			return node
 		}
-		if isKind(TokenKind.StringQuote) { return parseString() }
-		if isKind(TokenKind.ParenOpen) { return parseParenOrTupleOrClosure() }
-		if isKind(TokenKind.SquareOpen) { return parseListOrHashTable() }
+		if isKind(TokenKind.stringQuote) { return parseString() }
+		if isKind(TokenKind.parenOpen) { return parseParenOrTupleOrClosure() }
+		if isKind(TokenKind.squareOpen) { return parseListOrHashTable() }
 		reportError(get().range, "unexpected token in expression")
 		return null
 	}
 
 	func parseParenOrTupleOrClosure() Node? {
 		var closeIdx = findMatchingParen(index)
-		if closeIdx != -1 && closeIdx + 1 < tokens.count && tokens[closeIdx + 1].kind == TokenKind.Arrow {
+		if closeIdx != -1 && closeIdx + 1 < tokens.count && tokens[closeIdx + 1].kind == TokenKind.arrow {
 			return parseClosureLiteral()
 		}
 
 		var startR = get().range
 		advanceSkipNL()
 
-		if bound() && isKind(TokenKind.Colon) {
+		if bound() && isKind(TokenKind.colon) {
 			advanceSkipNL()
-			if !expectKind(TokenKind.ParenClose, "expect ')' after ':' in empty named tuple") { return null }
+			if !expectKind(TokenKind.parenClose, "expect ')' after ':' in empty named tuple") { return null }
 			var endR = get().range
 			advance()
 			var emptyEntries [TupleEntry] = []
@@ -1224,9 +1224,9 @@ class Parser {
 		var entries [TupleEntry] = []
 		var hasTrailingComma = false
 
-		while bound() && !isKind(TokenKind.ParenClose) {
+		while bound() && !isKind(TokenKind.parenClose) {
 			var entryName = ""
-			if isKind(TokenKind.Symbol) && peekIs(1, TokenKind.Colon) {
+			if isKind(TokenKind.symbol) && peekIs(1, TokenKind.colon) {
 				entryName = get().content
 				advanceSkipNL()
 				advanceSkipNL()
@@ -1235,7 +1235,7 @@ class Parser {
 			if val == null { return null }
 			entries.append(TupleEntry(entryName, val))
 			skipNL()
-			if bound() && isKind(TokenKind.Comma) {
+			if bound() && isKind(TokenKind.comma) {
 				hasTrailingComma = true
 				advanceSkipNL()
 			} else {
@@ -1244,7 +1244,7 @@ class Parser {
 			}
 		}
 
-		if !expectKind(TokenKind.ParenClose, "expect ')'") { return null }
+		if !expectKind(TokenKind.parenClose, "expect ')'") { return null }
 		var endR = get().range
 		advance()
 
@@ -1259,8 +1259,8 @@ class Parser {
 		advanceSkipNL()
 
 		var params [ClosureParam] = []
-		while bound() && !isKind(TokenKind.ParenClose) {
-			if !expectKind(TokenKind.Symbol, "expect closure parameter name") { return null }
+		while bound() && !isKind(TokenKind.parenClose) {
+			if !expectKind(TokenKind.symbol, "expect closure parameter name") { return null }
 			var pStart = get().range
 			var pName = get().content
 			var pEnd = pStart
@@ -1275,24 +1275,24 @@ class Parser {
 			}
 
 			params.append(ClosureParam(mergeRange(pStart, pEnd), pName, pType))
-			if bound() && isKind(TokenKind.Comma) {
+			if bound() && isKind(TokenKind.comma) {
 				advanceSkipNL()
 			} else {
 				break
 			}
 		}
 
-		if !expectKind(TokenKind.ParenClose, "expect ')'") { return null }
+		if !expectKind(TokenKind.parenClose, "expect ')'") { return null }
 		advance()
 		return parseClosureBody(startR, params)
 	}
 
 	func parseClosureBody(startR Range, params [ClosureParam]) Node? {
-		if !expectKind(TokenKind.Arrow, "expect '->' in closure") { return null }
+		if !expectKind(TokenKind.arrow, "expect '->' in closure") { return null }
 		if !advanceSkipNLBound("unexpected end of line") { return null }
 
 		var body Node? = null
-		if isKind(TokenKind.CurlyOpen) {
+		if isKind(TokenKind.curlyOpen) {
 			body = parseBlock()
 		} else {
 			body = parseExpr()
@@ -1306,16 +1306,16 @@ class Parser {
 		var startR = get().range
 		advanceSkipNL()
 
-		if bound() && isKind(TokenKind.SquareClose) {
+		if bound() && isKind(TokenKind.squareClose) {
 			var endR = get().range
 			advance()
 			var emptyItems [Node] = []
 			return ListLiteral(mergeRange(startR, endR), emptyItems)
 		}
 
-		if bound() && isKind(TokenKind.Colon) {
+		if bound() && isKind(TokenKind.colon) {
 			advanceSkipNL()
-			if !expectKind(TokenKind.SquareClose, "expect ']' after ':' in empty hashtable") { return null }
+			if !expectKind(TokenKind.squareClose, "expect ']' after ':' in empty hashtable") { return null }
 			var endR = get().range
 			advance()
 			var emptyEntries [HashTableEntry] = []
@@ -1326,7 +1326,7 @@ class Parser {
 		if first == null { return null }
 		skipNL()
 
-		if bound() && isKind(TokenKind.Colon) {
+		if bound() && isKind(TokenKind.colon) {
 			var entries [HashTableEntry] = []
 			advanceSkipNL()
 			var firstVal = parseExpr()
@@ -1334,13 +1334,13 @@ class Parser {
 			entries.append(HashTableEntry(first, firstVal))
 			skipNL()
 
-			while bound() && isKind(TokenKind.Comma) {
+			while bound() && isKind(TokenKind.comma) {
 				advanceSkipNL()
-				if bound() && isKind(TokenKind.SquareClose) { break }
+				if bound() && isKind(TokenKind.squareClose) { break }
 				var k = parseExpr()
 				if k == null { return null }
 				skipNL()
-				if !expectKind(TokenKind.Colon, "expect ':' in hashtable entry") { return null }
+				if !expectKind(TokenKind.colon, "expect ':' in hashtable entry") { return null }
 				advanceSkipNL()
 				var v = parseExpr()
 				if v == null { return null }
@@ -1348,23 +1348,23 @@ class Parser {
 				skipNL()
 			}
 
-			if !expectKind(TokenKind.SquareClose, "expect ']'") { return null }
+			if !expectKind(TokenKind.squareClose, "expect ']'") { return null }
 			var endR = get().range
 			advance()
 			return HashTableLiteral(mergeRange(startR, endR), entries)
 		}
 
 		var items [Node] = [first]
-		while bound() && isKind(TokenKind.Comma) {
+		while bound() && isKind(TokenKind.comma) {
 			advanceSkipNL()
-			if bound() && isKind(TokenKind.SquareClose) { break }
+			if bound() && isKind(TokenKind.squareClose) { break }
 			var item = parseExpr()
 			if item == null { return null }
 			items.append(item)
 			skipNL()
 		}
 
-		if !expectKind(TokenKind.SquareClose, "expect ']'") { return null }
+		if !expectKind(TokenKind.squareClose, "expect ']'") { return null }
 		var endR = get().range
 		advance()
 		return ListLiteral(mergeRange(startR, endR), items)
@@ -1383,12 +1383,12 @@ class Parser {
 		var endRange = startToken.range
 
 		while bound() {
-			if isKind(TokenKind.StringQuote) {
+			if isKind(TokenKind.stringQuote) {
 				endRange = get().range
 				advance()
 				break
 			}
-			if isKind(TokenKind.StringText) {
+			if isKind(TokenKind.stringText) {
 				if !curStarted {
 					curRange = get().range
 					curStarted = true
@@ -1399,7 +1399,7 @@ class Parser {
 				advance()
 				continue
 			}
-			if isKind(TokenKind.StringEscape) {
+			if isKind(TokenKind.stringEscape) {
 				if !curStarted {
 					curRange = get().range
 					curStarted = true
@@ -1411,7 +1411,7 @@ class Parser {
 				advance()
 				continue
 			}
-			if isKind(TokenKind.StringInterpOpen) {
+			if isKind(TokenKind.stringInterpOpen) {
 				if curStarted {
 					segments.append(StringSegment(true, curText, null, curRange))
 					curText = ""
@@ -1422,13 +1422,13 @@ class Parser {
 				var expr = parseExpr()
 				if expr == null { return null }
 				skipNL()
-				if !expectKind(TokenKind.StringInterpClose, "expect '}' in string interpolation") { return null }
+				if !expectKind(TokenKind.stringInterpClose, "expect '}' in string interpolation") { return null }
 				endRange = get().range
 				advance()
 				segments.append(StringSegment(false, "", expr, expr.range))
 				continue
 			}
-			if isKind(TokenKind.Invalid) {
+			if isKind(TokenKind.invalid) {
 				reportError(get().range, "invalid string literal")
 				return null
 			}
@@ -1551,8 +1551,8 @@ class Parser {
 		if t == null { return null }
 		var r = baseLit.range
 
-		while bound() && (isKind(TokenKind.QuestMark) || isKind(TokenKind.ExclMark)) {
-			if isKind(TokenKind.QuestMark) {
+		while bound() && (isKind(TokenKind.questMark) || isKind(TokenKind.exclMark)) {
+			if isKind(TokenKind.questMark) {
 				t = OptionalType(t)
 			} else {
 				t = ErrorType(t)
@@ -1561,7 +1561,7 @@ class Parser {
 			advance()
 		}
 
-		if bound() && isKind(TokenKind.Arrow) {
+		if bound() && isKind(TokenKind.arrow) {
 			if !advanceSkipNLBound("unexpected end of line") { return null }
 			var ret = parseTypeLiteral()
 			if ret == null || ret.type == null { return null }
@@ -1574,24 +1574,24 @@ class Parser {
 	}
 
 	func parseBaseType() TypeLiteral? {
-		if isKind(TokenKind.Symbol) {
+		if isKind(TokenKind.symbol) {
 			var t Type = UnitType(get().content)
 			var r = get().range
 			advance()
 
 			while bound() {
-				if isKind(TokenKind.Dot) && peekIs(1, TokenKind.Symbol) {
+				if isKind(TokenKind.dot) && peekIs(1, TokenKind.symbol) {
 					advance()
 					r = mergeRange(r, get().range)
 					t = MemberType(t, get().content)
 					advance()
 					continue
 				}
-				if isKind(TokenKind.AngleOpen) {
+				if isKind(TokenKind.angleOpen) {
 					advanceSkipNL()
 					var args [Type] = []
-					while bound() && !isKind(TokenKind.AngleClose) {
-						if isKind(TokenKind.Int) {
+					while bound() && !isKind(TokenKind.angleClose) {
+						if isKind(TokenKind.int) {
 							var val = parseIntValue(get().content)
 							args.append(ConstIntType(val))
 							advanceSkipNL()
@@ -1601,13 +1601,13 @@ class Parser {
 							args.append(argType.type)
 							skipNL()
 						}
-						if bound() && isKind(TokenKind.Comma) {
+						if bound() && isKind(TokenKind.comma) {
 							advanceSkipNL()
 						} else {
 							break
 						}
 					}
-					if !expectKind(TokenKind.AngleClose, "expect '>' in generic type") { return null }
+					if !expectKind(TokenKind.angleClose, "expect '>' in generic type") { return null }
 					r = mergeRange(r, get().range)
 					advance()
 					t = GenericType(t, args)
@@ -1619,50 +1619,50 @@ class Parser {
 			return TypeLiteral(r, t)
 		}
 
-		if isKind(TokenKind.SquareOpen) {
+		if isKind(TokenKind.squareOpen) {
 			var startR = get().range
 			advanceSkipNL()
 			var first = parseTypeLiteral()
 			if first == null || first.type == null { return null }
 			skipNL()
 
-			if bound() && isKind(TokenKind.Colon) {
+			if bound() && isKind(TokenKind.colon) {
 				advanceSkipNL()
 				var val = parseTypeLiteral()
 				if val == null || val.type == null { return null }
 				skipNL()
-				if !expectKind(TokenKind.SquareClose, "expect ']' in hashtable type") { return null }
+				if !expectKind(TokenKind.squareClose, "expect ']' in hashtable type") { return null }
 				var endR = get().range
 				advance()
 				return TypeLiteral(mergeRange(startR, endR), HashTableType(first.type, val.type))
 			}
 
-			if !expectKind(TokenKind.SquareClose, "expect ']' in array type") { return null }
+			if !expectKind(TokenKind.squareClose, "expect ']' in array type") { return null }
 			var endR = get().range
 			advance()
 			return TypeLiteral(mergeRange(startR, endR), ArrayType(first.type))
 		}
 
-		if isKind(TokenKind.ParenOpen) {
+		if isKind(TokenKind.parenOpen) {
 			var closeIdx = findMatchingParen(index)
-			if closeIdx != -1 && closeIdx + 1 < tokens.count && tokens[closeIdx + 1].kind == TokenKind.Arrow {
+			if closeIdx != -1 && closeIdx + 1 < tokens.count && tokens[closeIdx + 1].kind == TokenKind.arrow {
 				var startR = get().range
 				advanceSkipNL()
 				var params [Type] = []
-				while bound() && !isKind(TokenKind.ParenClose) {
+				while bound() && !isKind(TokenKind.parenClose) {
 					var p = parseTypeLiteral()
 					if p == null || p.type == null { return null }
 					params.append(p.type)
 					skipNL()
-					if bound() && isKind(TokenKind.Comma) {
+					if bound() && isKind(TokenKind.comma) {
 						advanceSkipNL()
 					} else {
 						break
 					}
 				}
-				if !expectKind(TokenKind.ParenClose, "expect ')' in closure type") { return null }
+				if !expectKind(TokenKind.parenClose, "expect ')' in closure type") { return null }
 				advanceSkipNL()
-				if !expectKind(TokenKind.Arrow, "expect '->' in closure type") { return null }
+				if !expectKind(TokenKind.arrow, "expect '->' in closure type") { return null }
 				advanceSkipNL()
 				var ret = parseTypeLiteral()
 				if ret == null || ret.type == null { return null }
@@ -1674,9 +1674,9 @@ class Parser {
 			var elements [TupleTypeElement] = []
 			var hasTrailingComma = false
 
-			while bound() && !isKind(TokenKind.ParenClose) {
+			while bound() && !isKind(TokenKind.parenClose) {
 				var elName = ""
-				if isKind(TokenKind.Symbol) && index + 1 < tokens.count && isTypeLiteralAt(index + 1) {
+				if isKind(TokenKind.symbol) && index + 1 < tokens.count && isTypeLiteralAt(index + 1) {
 					elName = get().content
 					advanceSkipNL()
 				}
@@ -1684,14 +1684,14 @@ class Parser {
 				if elType == null || elType.type == null { return null }
 				skipNL()
 				var defVal Node? = null
-				if bound() && isKind(TokenKind.Assign) {
+				if bound() && isKind(TokenKind.assign) {
 					advanceSkipNL()
 					defVal = parseExpr()
 					if defVal == null { return null }
 					skipNL()
 				}
 				elements.append(TupleTypeElement(elName, elType.type, defVal))
-				if bound() && isKind(TokenKind.Comma) {
+				if bound() && isKind(TokenKind.comma) {
 					hasTrailingComma = true
 					advanceSkipNL()
 				} else {
@@ -1700,7 +1700,7 @@ class Parser {
 				}
 			}
 
-			if !expectKind(TokenKind.ParenClose, "expect ')'") { return null }
+			if !expectKind(TokenKind.parenClose, "expect ')'") { return null }
 			var endR = get().range
 			advance()
 
@@ -1798,7 +1798,7 @@ class Parser {
 	}
 
 	func parseByteValue(tok Token) Byte {
-		if tok.kind == TokenKind.Byte {
+		if tok.kind == TokenKind.byte {
 			if tok.content.count >= 2 {
 				return tok.content[1]
 			}
@@ -1833,17 +1833,17 @@ class Parser {
 	func peekIsSymbol(offset Int, lit String) Bool {
 		var idx = index + offset
 		if idx < 0 || idx >= tokens.count { return false }
-		if tokens[idx].kind != TokenKind.Symbol { return false }
+		if tokens[idx].kind != TokenKind.symbol { return false }
 		return tokens[idx].content == lit
 	}
 
 	func peekSkipNLIsSymbol(lit String) Bool {
 		var idx = index
-		while idx < tokens.count && tokens[idx].kind == TokenKind.Newline {
+		while idx < tokens.count && tokens[idx].kind == TokenKind.newline {
 			idx += 1
 		}
 		if idx >= tokens.count { return false }
-		if tokens[idx].kind != TokenKind.Symbol { return false }
+		if tokens[idx].kind != TokenKind.symbol { return false }
 		return tokens[idx].content == lit
 	}
 
@@ -1852,8 +1852,8 @@ class Parser {
 		var i = openIdx
 		while i < tokens.count {
 			var k = tokens[i].kind
-			if k == TokenKind.ParenOpen { depth += 1 }
-			else if k == TokenKind.ParenClose {
+			if k == TokenKind.parenOpen { depth += 1 }
+			else if k == TokenKind.parenClose {
 				depth -= 1
 				if depth == 0 { return i }
 			}
@@ -1869,7 +1869,7 @@ class Parser {
 	func isTypeLiteralAt(idx Int) Bool {
 		if idx < 0 || idx >= tokens.count { return false }
 		switch tokens[idx].kind {
-			case .Symbol, .ParenOpen, .SquareOpen { return true }
+			case .symbol, .parenOpen, .squareOpen { return true }
 			case { return false }
 		}
 	}
@@ -1883,7 +1883,7 @@ class Parser {
 	}
 
 	func skipNL() {
-		while bound() && isKind(TokenKind.Newline) { advance() }
+		while bound() && isKind(TokenKind.newline) { advance() }
 	}
 
 	func advanceSkipNL() {
