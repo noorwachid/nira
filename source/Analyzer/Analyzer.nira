@@ -166,6 +166,12 @@ func analyzeModuleWithDiagnostics(
 			rcPass.runFiles(m.astRoots)
 		}
 		rcPass.runFiles(rootAsts)
+
+		var escapePass = PassEscape(ctx)
+		for m in ctx.loadedModules {
+			escapePass.runFiles(m.astRoots)
+		}
+		escapePass.runFiles(rootAsts)
 		if stopStage == AstStage.RefCount || stopStage == AstStage.All {
 			if stageCb != null {
 				stageCb("refcount", files, collectImportedFiles(ctx))

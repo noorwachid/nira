@@ -69,6 +69,8 @@ open class Node {
 	var type Type? = null
 	var isGenerated Bool = false
 	var astId Int = 0
+	var isStackAlloc Bool = false
+	var isUniqueTarget Bool = false
 
 	create(range Range) {
 		self.range = range

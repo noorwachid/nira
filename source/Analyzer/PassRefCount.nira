@@ -63,13 +63,13 @@ class PassRefCount {
 
 	func isOwnedExpr(expr Node?) Bool {
 		if expr == null { return false }
-		if expr is StringLiteral || expr is StringInterp || expr is ListLiteral || expr is HashTableLiteral || expr is TupleLiteral || expr is Call || expr is RefAdd || expr is ErrorPropagate || expr is ErrorOr || expr is If || expr is Switch { return true } else if expr is ParenExpr { return isOwnedExpr(expr.expr) } else if expr is TypeCast { return isOwnedExpr(expr.expr) } else if expr is MemberAccess { return isPropertyMemberAccess(expr) } else {
+		if expr is StringInterp || expr is ListLiteral || expr is HashTableLiteral || expr is TupleLiteral || expr is Call || expr is RefAdd || expr is ErrorPropagate || expr is ErrorOr || expr is If || expr is Switch { return true } else if expr is ParenExpr { return isOwnedExpr(expr.expr) } else if expr is TypeCast { return isOwnedExpr(expr.expr) } else if expr is MemberAccess { return isPropertyMemberAccess(expr) } else {
 			return false
 		}
 	}
 
 	func makeRetain(expr Node) Node {
-		if expr is NullLiteral || expr is RefAdd { return expr }
+		if expr is NullLiteral || expr is RefAdd || expr is StringLiteral { return expr }
 		var ra = RefAdd(expr.range, expr)
 		ra.type = expr.type
 		return ra
@@ -507,7 +507,7 @@ class PassRefCount {
 					s.value = rval
 					if rval != null {
 						var trivialLit = rval is NullLiteral || rval is BoolLiteral ||
-							rval is ByteLiteral || rval is IntLiteral || rval is FloatLiteral
+							rval is ByteLiteral || rval is IntLiteral || rval is FloatLiteral || rval is StringLiteral
 						if (needExitReleases || state.tempVars.count > 0) && !trivialLit {
 							var rt = if rval.type != null: rval.type else: ctx.typeUnknown
 							var retName = nextTempName()

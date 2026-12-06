@@ -1,0 +1,368 @@
+import Parser
+
+class PassEscape {
+	var ctx AnalyzerContext
+	var stackCandidates [String: Decl] = [:]
+	var uniqueCandidates [String: Decl] = [:]
+	var constStrCandidates [String: Decl] = [:]
+	var declCounts [String: Int] = [:]
+	var escaped [String: Bool] = [:]
+	var reassigned [String: Bool] = [:]
+	var constStrMutated [String: Bool] = [:]
+	var mutatedArrNodes [String: [Node]] = [:]
+	var constStrReleases [String: [RefRemove]] = [:]
+
+	create(ctx AnalyzerContext) {
+		self.ctx = ctx
+	}
+
+	func isStringType(t Type?) Bool {
+		return ctx.typeEquals(t, ctx.typeString)
+	}
+
+	func resetFuncState() {
+		stackCandidates = [:]
+		uniqueCandidates = [:]
+		constStrCandidates = [:]
+		declCounts = [:]
+		escaped = [:]
+		reassigned = [:]
+		constStrMutated = [:]
+		mutatedArrNodes = [:]
+		constStrReleases = [:]
+	}
+
+	func isNonThrowingClassCtor(dl Decl) Bool {
+		if dl.isGenerated || dl.value == null || !(dl.value is Call) { return false }
+		var call = dl.value as Call
+		if !(call.callee is ID) { return false }
+		if call.callee.type == null || call.callee.type is ClosureType { return false }
+		var valT = call.type
+		if valT == null { return false }
+		var sym = ctx.resolveTypeSymbol(valT)
+		if sym == null || sym.kind != SymbolKind.Class || sym.name == "Error" { return false }
+		if call.callee.symbol != sym.name { return false }
+		if sym.declNode == null || !(sym.declNode is ClassDecl) { return false }
+		var cl = sym.declNode as ClassDecl
+		if cl.name.startsWith("__Closure_") { return false }
+		for mem in cl.members {
+			if mem is CreateDecl {
+				if mem.canThrow { return false }
+			}
+		}
+		if dl.type != null && ctx.isErrorType(dl.type) { return false }
+		return true
+	}
+
+	func collectCandidatesStmt(stmt Node?) {
+		if stmt == null { return }
+		if stmt is Block {
+			for s in stmt.body {
+				collectCandidatesStmt(s)
+			}
+		} else if stmt is Decl {
+			var name = stmt.symbol
+			var cnt = if declCounts.has(name): declCounts[name] else: 0
+			declCounts[name] = cnt + 1
+			if cnt > 0 {
+				stackCandidates.remove(name)
+				uniqueCandidates.remove(name)
+				constStrCandidates.remove(name)
+				return
+			}
+			var dv = stmt.value
+			if dv != null {
+				if isNonThrowingClassCtor(stmt) {
+					stackCandidates[name] = stmt
+				} else if dv is ListLiteral || dv is HashTableLiteral {
+					uniqueCandidates[name] = stmt
+				} else if dv is StringLiteral {
+					constStrCandidates[name] = stmt
+				}
+			}
+		} else if stmt is If {
+			collectCandidatesStmt(stmt.thenBranch)
+			collectCandidatesStmt(stmt.elseBranch)
+		} else if stmt is While {
+			collectCandidatesStmt(stmt.body)
+		} else if stmt is For {
+			var fn = stmt.varName
+			var cnt = if declCounts.has(fn): declCounts[fn] else: 0
+			declCounts[fn] = cnt + 1
+			collectCandidatesStmt(stmt.body)
+		} else if stmt is Switch {
+			for sc in stmt.cases {
+				collectCandidatesStmt(sc.body)
+			}
+		}
+	}
+
+	func addMutNode(sym String, n Node) {
+		if !mutatedArrNodes.has(sym) {
+			mutatedArrNodes[sym] = [n]
+		} else {
+			var lst = mutatedArrNodes[sym]
+			lst.append(n)
+			mutatedArrNodes[sym] = lst
+		}
+	}
+
+	func addConstStrRelease(sym String, rr RefRemove) {
+		if !constStrReleases.has(sym) {
+			constStrReleases[sym] = [rr]
+		} else {
+			var lst = constStrReleases[sym]
+			lst.append(rr)
+			constStrReleases[sym] = lst
+		}
+	}
+
+	func scanExpr(expr Node?, escaping Bool) {
+		if expr == null { return }
+		if expr is ID {
+			if escaping {
+				escaped[expr.symbol] = true
+			}
+		} else if expr is ParenExpr {
+			scanExpr(expr.expr, escaping)
+		} else if expr is TypeCast {
+			scanExpr(expr.expr, escaping)
+		} else if expr is TypeCheck {
+			scanExpr(expr.expr, false)
+		} else if expr is UnOp {
+			scanExpr(expr.expr, false)
+		} else if expr is BinOp {
+			var isCmp = expr.op == Op.Equal || expr.op == Op.NotEqual
+			scanExpr(expr.left, if isCmp: false else: escaping)
+			scanExpr(expr.right, if isCmp: false else: escaping)
+		} else if expr is RefAdd {
+			scanExpr(expr.expr, true)
+		} else if expr is MemberAccess {
+			if expr.target is ID {
+				# Reading/writing a field on x does not escape x itself
+			} else {
+				scanExpr(expr.target, escaping)
+			}
+		} else if expr is Subscript {
+			if expr.target is ID && (ctx.isArrayType(expr.target.type) || ctx.isHashTableType(expr.target.type) || isStringType(expr.target.type)) {
+				# Indexing into a collection/string does not escape it
+			} else {
+				scanExpr(expr.target, escaping)
+			}
+			scanExpr(expr.index, false)
+		} else if expr is ListLiteral {
+			for it in expr.items {
+				scanExpr(it, true)
+			}
+		} else if expr is HashTableLiteral {
+			for ent in expr.entries {
+				scanExpr(ent.key, true)
+				scanExpr(ent.value, true)
+			}
+		} else if expr is TupleLiteral {
+			for ent in expr.entries {
+				scanExpr(ent.value, true)
+			}
+		} else if expr is Call {
+			for a in expr.args {
+				scanExpr(a, true)
+			}
+			if expr.callee is MemberAccess {
+				var ma = expr.callee
+				if ma.target is ID {
+					var t = ma.target.type
+					if ctx.isArrayType(t) || ctx.isHashTableType(t) {
+						if ma.member == "append" || ma.member == "insert" || ma.member == "remove" || ma.member == "clear" || ma.member == "set" {
+							addMutNode(ma.target.symbol, expr)
+						}
+					} else if isStringType(t) {
+						if ma.member == "append" || ma.member == "appendByte" {
+							constStrMutated[ma.target.symbol] = true
+						}
+					} else {
+						escaped[ma.target.symbol] = true
+					}
+				} else {
+					scanExpr(ma.target, true)
+				}
+			} else {
+				scanExpr(expr.callee, true)
+			}
+		} else if expr is GenericArgs {
+			scanExpr(expr.target, escaping)
+		} else if expr is ErrorPropagate {
+			scanExpr(expr.expr, escaping)
+		} else if expr is ErrorOr {
+			scanExpr(expr.expr, escaping)
+			scanStmt(expr.handler)
+		} else if expr is If {
+			scanExpr(expr.condition, false)
+			scanExpr(expr.thenBranch, escaping)
+			scanExpr(expr.elseBranch, escaping)
+		} else if expr is Switch {
+			scanExpr(expr.target, false)
+			for sc in expr.cases {
+				for p in sc.patterns { scanExpr(p, false) }
+				scanExpr(sc.body, escaping)
+			}
+		}
+	}
+
+	func scanLValueSubscriptChain(node Node?) {
+		if node == null { return }
+		if node is Subscript {
+			if node.target is ID && (ctx.isArrayType(node.target.type) || ctx.isHashTableType(node.target.type)) {
+				addMutNode(node.target.symbol, node)
+			} else {
+				scanLValueSubscriptChain(node.target)
+			}
+			scanExpr(node.index, false)
+		} else if node is MemberAccess {
+			if node.target is Subscript {
+				scanLValueSubscriptChain(node.target)
+			} else if !(node.target is ID) {
+				scanExpr(node.target, true)
+			}
+		}
+	}
+
+	func scanStmt(stmt Node?) {
+		if stmt == null { return }
+		if stmt is Block {
+			for s in stmt.body {
+				scanStmt(s)
+			}
+		} else if stmt is Decl {
+			var dv = stmt.value
+			if dv != null {
+				if stackCandidates.has(stmt.symbol) && dv is Call {
+					for a in dv.args {
+						scanExpr(a, true)
+					}
+				} else if uniqueCandidates.has(stmt.symbol) && (dv is ListLiteral || dv is HashTableLiteral) {
+					scanExpr(dv, true)
+				} else if constStrCandidates.has(stmt.symbol) && dv is StringLiteral {
+					# No-op
+				} else {
+					scanExpr(dv, true)
+				}
+			}
+		} else if stmt is Assign {
+			if stmt.target is ID {
+				reassigned[stmt.target.symbol] = true
+			} else if stmt.target is Subscript {
+				var sub = stmt.target
+				if sub.target is ID && (ctx.isArrayType(sub.target.type) || ctx.isHashTableType(sub.target.type)) {
+					addMutNode(sub.target.symbol, stmt)
+					scanExpr(sub.index, false)
+				} else if sub.target is ID && isStringType(sub.target.type) {
+					constStrMutated[sub.target.symbol] = true
+					scanExpr(sub.index, false)
+				} else {
+					scanLValueSubscriptChain(sub)
+				}
+			} else if stmt.target is MemberAccess {
+				if stmt.target.target is Subscript {
+					scanLValueSubscriptChain(stmt.target.target)
+				} else if !(stmt.target.target is ID) {
+					scanExpr(stmt.target.target, true)
+				}
+			}
+			scanExpr(stmt.value, true)
+		} else if stmt is Return {
+			scanExpr(stmt.value, true)
+		} else if stmt is If {
+			scanExpr(stmt.condition, false)
+			scanStmt(stmt.thenBranch)
+			scanStmt(stmt.elseBranch)
+		} else if stmt is While {
+			scanExpr(stmt.condition, false)
+			scanStmt(stmt.body)
+		} else if stmt is For {
+			scanExpr(stmt.iterable, false)
+			scanStmt(stmt.body)
+		} else if stmt is Switch {
+			scanExpr(stmt.target, false)
+			for sc in stmt.cases {
+				for p in sc.patterns { scanExpr(p, false) }
+				scanStmt(sc.body)
+			}
+		} else if stmt is RefRemove {
+			if stmt.expr is ID {
+				addConstStrRelease(stmt.expr.symbol, stmt)
+			}
+		} else {
+			scanExpr(stmt, false)
+		}
+	}
+
+	func analyzeBody(body Node?) {
+		if body == null { return }
+		resetFuncState()
+		collectCandidatesStmt(body)
+		if stackCandidates.count == 0 && uniqueCandidates.count == 0 && constStrCandidates.count == 0 {
+			resetFuncState()
+			return
+		}
+		scanStmt(body)
+
+		for sym in stackCandidates.keys() {
+			if !escaped.has(sym) && !reassigned.has(sym) {
+				stackCandidates[sym].isStackAlloc = true
+			}
+		}
+		for sym in uniqueCandidates.keys() {
+			if !escaped.has(sym) && !reassigned.has(sym) && mutatedArrNodes.has(sym) {
+				for n in mutatedArrNodes[sym] {
+					n.isUniqueTarget = true
+				}
+			}
+		}
+		for sym in constStrCandidates.keys() {
+			if !reassigned.has(sym) && !constStrMutated.has(sym) && constStrReleases.has(sym) {
+				for rr in constStrReleases[sym] {
+					rr.isUniqueTarget = true
+				}
+			}
+		}
+		resetFuncState()
+	}
+
+	func processTopDecl(decl Node?) {
+		if decl == null { return }
+		if decl is FuncDecl {
+			analyzeBody(decl.body)
+		} else if decl is CreateDecl {
+			analyzeBody(decl.body)
+		} else if decl is PropertyDecl {
+			analyzeBody(decl.getterBody)
+			analyzeBody(decl.setterBody)
+		} else if decl is ClassDecl {
+			for m in decl.members {
+				processTopDecl(m)
+			}
+		} else if decl is StructDecl {
+			for m in decl.members {
+				processTopDecl(m)
+			}
+		}
+	}
+
+	func runOnSource(root Node?) {
+		if root == null || !(root is Source) { return }
+		for s in root.body {
+			processTopDecl(s)
+		}
+	}
+
+	func runFiles(roots [Node]) {
+		for r in roots {
+			runOnSource(r)
+		}
+	}
+
+	func run(root Node?) Node? {
+		runOnSource(root)
+		return root
+	}
+}
