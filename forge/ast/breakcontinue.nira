@@ -1,6 +1,0 @@
-while true {
-	break
-	break +2
-	continue
-	continue +2
-}
