@@ -1,0 +1,18 @@
+(
+	id: "NiraCompiler",
+	program: "nira",
+	type: "exec",
+
+	dependencies: [
+		"Nira",
+	],
+
+	tests: [
+		"test",
+	],
+
+	repositories: [
+		"..",
+		"../runtime",
+	],
+)

@@ -1,0 +1,15 @@
+(
+	id: "NiraLS",
+	program: "nira-ls",
+	type: "exec",
+
+	dependencies: [
+		"Nira",
+	],
+
+	repositories: [
+		"source",
+		"..",
+		"../runtime",
+	],
+)

@@ -1,10 +1,9 @@
 (
 	id: "Nira",
-	output: "nira",
-	type: "exec",
+	type: "library",
 
-	tests: [
-		"test",
+	sources: [
+		"source",
 	],
 
 	repositories: [

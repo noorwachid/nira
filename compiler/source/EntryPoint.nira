@@ -133,12 +133,14 @@ class _PkgResolveCtx {
 	var packageRoots [String: String]
 	var cCfg PackageCConfig
 	var visited [String: Bool]
+	var depRepoDirs [String]
 
 	create(vendorCache [String: String], cCfg PackageCConfig) {
 		self.vendorCache = vendorCache
 		self.packageRoots = [:]
 		self.cCfg = cCfg
 		self.visited = [:]
+		self.depRepoDirs = []
 	}
 }
 
@@ -175,7 +177,9 @@ func _resolvePackageDeps(
 			return false
 		}
 		if depManifest.sources.count > 0 {
-			rctx.packageRoots[depId] = joinPackagePath(depDir, depManifest.sources[0])
+			var depSrc = joinPackagePath(depDir, depManifest.sources[0])
+			rctx.packageRoots[depId] = depSrc
+			rctx.depRepoDirs.append(depSrc)
 		}
 		for lib in depManifest.c.libraries { rctx.cCfg.libraries.append(lib) }
 		for inc in depManifest.c.includeDirectories { rctx.cCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
@@ -299,6 +303,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		return 1
 	}
 	var packageRoots = rctx.packageRoots
+	for dr in rctx.depRepoDirs { searchRepos.append(dr) }
 	saveVendorCache(vendorCachePath, rctx.vendorCache)
 
 	if opts.command == "test" {
@@ -377,9 +382,13 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			return 1
 		}
 		var cCode = generateCCode(res.files, res.importedFiles)
-		var cOut = "\{objDir}/\{outName}.c"
+		var cOut = if opts.emitC && opts.outPath.count > 0: opts.outPath else: "\{objDir}/\{outName}.c"
 		var objOut = "\{libDir}/\{outName}.o"
 		if !writeTextFile(cOut, cCode) { return 1 }
+		if opts.emitC {
+			print("Emitted C: \{cOut}")
+			return 0
+		}
 		if !_compileCFileToTarget(cOut, objOut, mergedC, opts.release, opts.debug, true) { return 1 }
 		print("Built library: \{objOut}")
 		return 0
@@ -387,6 +396,24 @@ func _runPackageCommand(opts _BuildOptions) Int {
 
 	var entryFile = if manifest.sources.count > 0: manifest.sources[0] else: "source/EntryPoint.nira"
 	var cOut = if opts.unity: "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
+	if opts.emitC {
+		if opts.outPath.count > 0 { cOut = opts.outPath }
+		var content = readFile(entryFile)
+		if content.count == 0 {
+			OS.writeStderr("error: cannot read '\{entryFile}'\n")
+			return 1
+		}
+		var node = parse(content, false)
+		var res = analyzeWithDiagnostics(node, entryFile, AstStage.refCount, null, searchRepos, packageRoots)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors, entryFile)
+			return 1
+		}
+		var cCode = generateCCodeSingle(res.root, res.importedFiles)
+		if !writeTextFile(cOut, cCode) { return 1 }
+		print("Emitted C: \{cOut}")
+		return 0
+	}
 	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
 	if !_compileSingleNiraWithPackages(entryFile, cOut, binOut, searchRepos, packageRoots, mergedC, opts.release, opts.debug, false) {
 		return 1

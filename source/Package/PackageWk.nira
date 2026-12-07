@@ -280,7 +280,9 @@ func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
 	if root.mapVal.has("type") {
 		m.pkgType = root.mapVal["type"].strVal
 	}
-	if root.mapVal.has("output") {
+	if root.mapVal.has("program") {
+		m.output = root.mapVal["program"].strVal
+	} else if root.mapVal.has("output") {
 		m.output = root.mapVal["output"].strVal
 	} else {
 		m.output = toKebabCase(m.id)
@@ -371,6 +373,11 @@ func scanRepositoriesForVendors(repoDirs [String], vendorCache [String: String])
 	var out = vendorCache
 	for repo in repoDirs {
 		if !isDirectory(repo) { continue }
+		var directWk = joinPackagePath(repo, "package.wk")
+		if OS.getFileModifiedTime(directWk) >= 0 {
+			var dm = parsePackageWkFile(directWk, repo) or { continue }
+			out[dm.id] = repo
+		}
 		var entries = OS.listDirectory(repo)
 		for name in entries {
 			var subDir = joinPackagePath(repo, name)

@@ -1,0 +1,625 @@
+import Platform
+import Parser
+import Analyzer
+import Serialization.Json
+import Package
+import LspSupport
+
+func _lspRange(r Range) [String: Any] {
+	var startObj [String: Any] = [
+		"line": r.start.line,
+		"character": r.start.column,
+	]
+	var endObj [String: Any] = [
+		"line": r.end.line,
+		"character": r.end.column,
+	]
+	var out [String: Any] = [
+		"start": startObj,
+		"end": endObj,
+	]
+	return out
+}
+
+func _uriToPath(uri String) String {
+	if uri.startsWith("file://") {
+		return uri.slice(7, uri.count)
+	}
+	return uri
+}
+
+func _stringToBytes(s String) [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < s.count {
+		out.append(s[i])
+		i += 1
+	}
+	return out
+}
+
+class _LspServer {
+	var _docs [String: String]
+	var _sourcesCache [String: [Source]]
+	var _pkgCache [String: LspPkgContext]
+	var _rootDir String
+	var _shutdownRequested Bool
+	var _running Bool
+
+	create() {
+		_docs = [:]
+		_sourcesCache = [:]
+		_pkgCache = [:]
+		_rootDir = ""
+		_shutdownRequested = false
+		_running = true
+	}
+
+	func _getPkgContext(filePath String) LspPkgContext {
+		var key = if filePath.count > 0: getParentDirectory(filePath) else: _rootDir
+		if key.count == 0 { key = _rootDir }
+		if _pkgCache.has(key) {
+			return _pkgCache[key]
+		}
+		var ctx = lspResolvePackageContext(filePath, _rootDir)
+		_pkgCache[key] = ctx
+		return ctx
+	}
+
+	func _collectAnalysisSources(res AnalysisResult) [Source] {
+		var out [Source] = []
+		if res.root != null && res.root is Source {
+			out.append(res.root as Source)
+		}
+		for imp in res.importedFiles {
+			if imp.root != null && imp.root is Source {
+				out.append(imp.root as Source)
+			}
+		}
+		return out
+	}
+
+	func _sendMessage(payload [String: Any]) {
+		var body = compose(payload, false) or {
+			return
+		}
+		var header = "Content-Length: \{body.count}\r\n\r\n"
+		OS.writeStdout(header)
+		OS.writeStdout(body)
+	}
+
+	func _sendResponse(id Any, result Any) {
+		var msg [String: Any] = [
+			"jsonrpc": "2.0",
+			"id": id,
+			"result": result,
+		]
+		_sendMessage(msg)
+	}
+
+	func _sendError(id Any, code Int, message String) {
+		var errObj [String: Any] = [
+			"code": code,
+			"message": message,
+		]
+		var msg [String: Any] = [
+			"jsonrpc": "2.0",
+			"id": id,
+			"error": errObj,
+		]
+		_sendMessage(msg)
+	}
+
+	func _sendNotification(method String, params Any) {
+		var msg [String: Any] = [
+			"jsonrpc": "2.0",
+			"method": method,
+			"params": params,
+		]
+		_sendMessage(msg)
+	}
+
+	func _readMessage() String? {
+		var contentLength = -1
+		while true {
+			var line = OS.readStdinLine()
+			if line.count == 0 {
+				return null
+			}
+			var clean = line
+			if clean.endsWith("\n") {
+				clean = clean.slice(0, clean.count - 1)
+			}
+			if clean.endsWith("\r") {
+				clean = clean.slice(0, clean.count - 1)
+			}
+			if clean.count == 0 {
+				break
+			}
+			if clean.startsWith("Content-Length:") {
+				var numPart = clean.slice(15, clean.count)
+				var start = 0
+				while start < numPart.count && (numPart[start] == ' ' || numPart[start] == '\t') {
+					start += 1
+				}
+				contentLength = OS.parseInt(numPart.slice(start, numPart.count))
+			}
+		}
+		if contentLength <= 0 {
+			return null
+		}
+		var body = OS.readStdinBytes(contentLength)
+		if body.count == 0 {
+			return null
+		}
+		return body
+	}
+
+	func _publishDiagnostics(uri String, text String) {
+		var diags [Any] = []
+		var filePath = _uriToPath(uri)
+		var bytes = _stringToBytes(text)
+		var node = Parser.parse(bytes, false)
+		if node != null {
+			var pkgCtx = _getPkgContext(filePath)
+			var res = analyzeWithDiagnostics(node, filePath, AstStage.typeCheck, null, pkgCtx.repoDirs, pkgCtx.packageRoots)
+			var srcs = _collectAnalysisSources(res)
+			if srcs.count > 0 {
+				_sourcesCache[uri] = srcs
+			}
+			for e in res.errors {
+				if e.filePath.count > 0 && e.filePath != filePath { continue }
+				var d [String: Any] = [
+					"range": _lspRange(e.range),
+					"severity": 1,
+					"source": "nira",
+					"message": e.message,
+				]
+				diags.append(d)
+			}
+		}
+		var params [String: Any] = [
+			"uri": uri,
+			"diagnostics": diags,
+		]
+		_sendNotification("textDocument/publishDiagnostics", params)
+	}
+
+	func _handleInitialize(id Any, params [String: Any]) {
+		if params.has("rootUri") {
+			var ru = params["rootUri"]
+			if ru is String && ru.count > 0 {
+				_rootDir = _uriToPath(ru)
+			}
+		} else if params.has("rootPath") {
+			var rp = params["rootPath"]
+			if rp is String && rp.count > 0 {
+				_rootDir = rp
+			}
+		}
+		var syncOpts [String: Any] = [
+			"openClose": true,
+			"change": 1,
+		]
+		var triggers [Any] = ["."]
+		var compOpts [String: Any] = [
+			"triggerCharacters": triggers,
+		]
+		var sigTriggers [Any] = ["(", ","]
+		var sigOpts [String: Any] = [
+			"triggerCharacters": sigTriggers,
+		]
+		var caps [String: Any] = [
+			"textDocumentSync": syncOpts,
+			"hoverProvider": true,
+			"definitionProvider": true,
+			"documentSymbolProvider": true,
+			"completionProvider": compOpts,
+			"signatureHelpProvider": sigOpts,
+		]
+		var serverInfo [String: Any] = [
+			"name": "NiraLS",
+			"version": "0.1.0",
+		]
+		var result [String: Any] = [
+			"capabilities": caps,
+			"serverInfo": serverInfo,
+		]
+		_sendResponse(id, result)
+	}
+
+	func _collectDocumentSymbols(uri String) [Any] {
+		var syms [Any] = []
+		if !_docs.has(uri) { return syms }
+		var text = _docs[uri]
+		var node = Parser.parse(_stringToBytes(text), false)
+		if node == null || !(node is Source) { return syms }
+		var src = node as Source
+		for st in src.body {
+			var name = ""
+			var kind = 13
+			var detail = ""
+			if st is FuncDecl {
+				name = st.name
+				kind = 12
+				detail = "func"
+			} else if st is ClassDecl {
+				name = st.name
+				kind = 5
+				detail = "class"
+			} else if st is StructDecl {
+				name = st.name
+				kind = 23
+				detail = "struct"
+			} else if st is InterfaceDecl {
+				name = st.name
+				kind = 11
+				detail = "interface"
+			} else if st is EnumDecl {
+				name = st.name
+				kind = 10
+				detail = "enum"
+			} else if st is UnionDecl {
+				name = st.name
+				kind = 23
+				detail = "union"
+			} else if st is TypeAliasDecl {
+				name = st.name
+				kind = 26
+				detail = "typealias"
+			} else if st is Decl {
+				name = st.symbol
+				kind = 13
+				detail = "var"
+			}
+			if name.count > 0 {
+				var rObj = _lspRange(st.range)
+				var symObj [String: Any] = [
+					"name": name,
+					"detail": detail,
+					"kind": kind,
+					"range": rObj,
+					"selectionRange": rObj,
+				]
+				syms.append(symObj)
+			}
+		}
+		return syms
+	}
+
+	func _tokenAtPos(text String, line Int, ch Int) String {
+		var tokens = lex(_stringToBytes(text))
+		for t in tokens {
+			if t.kind != TokenKind.symbol { continue }
+			var r = t.range
+			if r.start.line <= line && r.end.line >= line {
+				if (r.start.line < line || r.start.column <= ch) &&
+					(r.end.line > line || r.end.column >= ch) {
+					return t.content
+				}
+			}
+		}
+		return ""
+	}
+
+	func _findDeclInSource(src Source, name String) (found Bool, detail String, range Range) {
+		for st in src.body {
+			if st is FuncDecl && st.name == name {
+				return (found: true, detail: "func \{st.name}(...)", range: st.range)
+			} else if st is ClassDecl && st.name == name {
+				return (found: true, detail: "class \{st.name}", range: st.range)
+			} else if st is StructDecl && st.name == name {
+				return (found: true, detail: "struct \{st.name}", range: st.range)
+			} else if st is InterfaceDecl && st.name == name {
+				return (found: true, detail: "interface \{st.name}", range: st.range)
+			} else if st is EnumDecl && st.name == name {
+				return (found: true, detail: "enum \{st.name}", range: st.range)
+			} else if st is TypeAliasDecl && st.name == name {
+				return (found: true, detail: "typealias \{st.name}", range: st.range)
+			} else if st is Decl && st.symbol == name {
+				return (found: true, detail: "var \{st.symbol}", range: st.range)
+			}
+		}
+		return (found: false, detail: "", range: Range())
+	}
+
+	func _getSources(uri String) [Source] {
+		if _docs.has(uri) {
+			var text = _docs[uri]
+			var filePath = _uriToPath(uri)
+			var node = Parser.parse(_stringToBytes(text), false)
+			if node == null {
+				var sanitized = lspSanitizeIncompleteText(text)
+				node = Parser.parse(_stringToBytes(sanitized), false)
+			}
+			if node != null && node is Source {
+				var pkgCtx = _getPkgContext(filePath)
+				var res = analyzeWithDiagnostics(node, filePath, AstStage.typeCheck, null, pkgCtx.repoDirs, pkgCtx.packageRoots)
+				var srcs = _collectAnalysisSources(res)
+				if srcs.count > 0 {
+					_sourcesCache[uri] = srcs
+					return srcs
+				}
+				return [node as Source]
+			}
+		}
+		if _sourcesCache.has(uri) {
+			return _sourcesCache[uri]
+		}
+		return []
+	}
+
+	func _handleHover(id Any, params [String: Any]) {
+		if !params.has("textDocument") || !params.has("position") {
+			_sendResponse(id, null)
+			return
+		}
+		var td = params["textDocument"]
+		var pos = params["position"]
+		if !(td is [String: Any]) || !(pos is [String: Any]) {
+			_sendResponse(id, null)
+			return
+		}
+		var uriAny = td["uri"]
+		var lineAny = pos["line"]
+		var chAny = pos["character"]
+		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
+			_sendResponse(id, null)
+			return
+		}
+		if !_docs.has(uriAny) {
+			_sendResponse(id, null)
+			return
+		}
+		var text = _docs[uriAny]
+		var srcs = _getSources(uriAny)
+		if srcs.count == 0 {
+			_sendResponse(id, null)
+			return
+		}
+		var info = lspFindHoverInfo(srcs, text, lineAny, chAny)
+		if !info.found {
+			_sendResponse(id, null)
+			return
+		}
+		var contents [String: Any] = [
+			"kind": "markdown",
+			"value": "```nira\n\{info.detail}\n```",
+		]
+		var res [String: Any] = [
+			"contents": contents,
+			"range": _lspRange(info.range),
+		]
+		_sendResponse(id, res)
+	}
+
+	func _handleDefinition(id Any, params [String: Any]) {
+		if !params.has("textDocument") || !params.has("position") {
+			_sendResponse(id, null)
+			return
+		}
+		var td = params["textDocument"]
+		var pos = params["position"]
+		if !(td is [String: Any]) || !(pos is [String: Any]) {
+			_sendResponse(id, null)
+			return
+		}
+		var uriAny = td["uri"]
+		var lineAny = pos["line"]
+		var chAny = pos["character"]
+		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
+			_sendResponse(id, null)
+			return
+		}
+		if !_docs.has(uriAny) {
+			_sendResponse(id, null)
+			return
+		}
+		var text = _docs[uriAny]
+		var srcs = _getSources(uriAny)
+		if srcs.count == 0 {
+			_sendResponse(id, null)
+			return
+		}
+		var info = lspFindHoverInfo(srcs, text, lineAny, chAny)
+		if !info.found {
+			_sendResponse(id, null)
+			return
+		}
+		var loc [String: Any] = [
+			"uri": uriAny,
+			"range": _lspRange(info.range),
+		]
+		_sendResponse(id, loc)
+	}
+
+	func _handleCompletion(id Any, params [String: Any]) {
+		var text = ""
+		var line = 0
+		var ch = 0
+		var srcs [Source] = []
+		if params.has("textDocument") {
+			var td = params["textDocument"]
+			if td is [String: Any] && td.has("uri") {
+				var uriAny = td["uri"]
+				if uriAny is String && _docs.has(uriAny) {
+					text = _docs[uriAny]
+					srcs = _getSources(uriAny)
+				}
+			}
+		}
+		if params.has("position") {
+			var pos = params["position"]
+			if pos is [String: Any] {
+				var la = pos["line"]
+				var ca = pos["character"]
+				if la is Int { line = la }
+				if ca is Int { ch = ca }
+			}
+		}
+		var items = lspBuildCompletionItems(srcs, text, line, ch)
+		_sendResponse(id, items)
+	}
+
+	func _handleSignatureHelp(id Any, params [String: Any]) {
+		if !params.has("textDocument") || !params.has("position") {
+			_sendResponse(id, null)
+			return
+		}
+		var td = params["textDocument"]
+		var pos = params["position"]
+		if !(td is [String: Any]) || !(pos is [String: Any]) {
+			_sendResponse(id, null)
+			return
+		}
+		var uriAny = td["uri"]
+		var lineAny = pos["line"]
+		var chAny = pos["character"]
+		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
+			_sendResponse(id, null)
+			return
+		}
+		if !_docs.has(uriAny) {
+			_sendResponse(id, null)
+			return
+		}
+		var text = _docs[uriAny]
+		var srcs = _getSources(uriAny)
+		var res = lspBuildSignatureHelp(srcs, text, lineAny, chAny)
+		_sendResponse(id, res)
+	}
+
+	func _dispatch(rawJson String) Int {
+		var msg = Serialization.Json.parse(rawJson) or {
+			return 0
+		}
+		if !(msg is [String: Any]) { return 0 }
+		if !msg.has("method") { return 0 }
+		var methodAny = msg["method"]
+		if !(methodAny is String) { return 0 }
+		var hasId = msg.has("id")
+		var idVal Any = null
+		if hasId { idVal = msg["id"] }
+		var params [String: Any] = [:]
+		if msg.has("params") {
+			var pAny = msg["params"]
+			if pAny is [String: Any] { params = pAny }
+		}
+
+		if methodAny == "initialize" {
+			if hasId { _handleInitialize(idVal, params) }
+			return 0
+		}
+		if methodAny == "initialized" {
+			return 0
+		}
+		if methodAny == "shutdown" {
+			_shutdownRequested = true
+			if hasId { _sendResponse(idVal, null) }
+			return 0
+		}
+		if methodAny == "exit" {
+			_running = false
+			return if _shutdownRequested: 0 else: 1
+		}
+		if methodAny == "textDocument/didOpen" {
+			if params.has("textDocument") {
+				var td = params["textDocument"]
+				if td is [String: Any] && td.has("uri") && td.has("text") {
+					var uri = td["uri"]
+					var text = td["text"]
+					if uri is String && text is String {
+						_docs[uri] = text
+						_publishDiagnostics(uri, text)
+					}
+				}
+			}
+			return 0
+		}
+		if methodAny == "textDocument/didChange" {
+			if params.has("textDocument") && params.has("contentChanges") {
+				var td = params["textDocument"]
+				var changes = params["contentChanges"]
+				if td is [String: Any] && td.has("uri") && changes is [Any] && changes.count > 0 {
+					var uri = td["uri"]
+					var c0 = changes[changes.count - 1]
+					if uri is String && c0 is [String: Any] && c0.has("text") {
+						var text = c0["text"]
+						if text is String {
+							_docs[uri] = text
+							_publishDiagnostics(uri, text)
+						}
+					}
+				}
+			}
+			return 0
+		}
+		if methodAny == "textDocument/didClose" {
+			if params.has("textDocument") {
+				var td = params["textDocument"]
+				if td is [String: Any] && td.has("uri") {
+					var uri = td["uri"]
+					if uri is String && _docs.has(uri) {
+						_docs.remove(uri)
+					}
+				}
+			}
+			return 0
+		}
+		if methodAny == "textDocument/documentSymbol" {
+			if hasId && params.has("textDocument") {
+				var td = params["textDocument"]
+				if td is [String: Any] && td.has("uri") {
+					var uri = td["uri"]
+					if uri is String {
+						_sendResponse(idVal, _collectDocumentSymbols(uri))
+						return 0
+					}
+				}
+			}
+			if hasId {
+				var empty [Any] = []
+				_sendResponse(idVal, empty)
+			}
+			return 0
+		}
+		if methodAny == "textDocument/hover" {
+			if hasId { _handleHover(idVal, params) }
+			return 0
+		}
+		if methodAny == "textDocument/definition" {
+			if hasId { _handleDefinition(idVal, params) }
+			return 0
+		}
+		if methodAny == "textDocument/completion" {
+			if hasId { _handleCompletion(idVal, params) }
+			return 0
+		}
+		if methodAny == "textDocument/signatureHelp" {
+			if hasId { _handleSignatureHelp(idVal, params) }
+			return 0
+		}
+		if hasId {
+			_sendError(idVal, -32601, "Method not found: \{methodAny}")
+		}
+		return 0
+	}
+
+	func run() Int {
+		var exitCode = 0
+		while _running {
+			var raw = _readMessage()
+			if raw == null {
+				break
+			}
+			exitCode = _dispatch(raw)
+		}
+		return exitCode
+	}
+}
+
+var server = _LspServer()
+var code = server.run()
+if code != 0 {
+	OS.exit(code)
+}

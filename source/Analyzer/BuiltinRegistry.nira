@@ -254,6 +254,8 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "compileCWithFlags", [ctx.typeString, ctx.typeString, ctx.typeString, strArrT, strArrT], ctx.typeBool)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "writeStderr", [ctx.typeString], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "writeStdout", [ctx.typeString], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, osScope, osPath, "readStdinLine", [], ctx.typeString)
+	_addModuleBuiltinFunc(ctx, osScope, osPath, "readStdinBytes", [ctx.typeInt], ctx.typeString)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "exit", [ctx.typeInt], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "bytesToString", [byteArrT], ctx.typeString)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "byteToString", [ctx.typeByte], ctx.typeString)
