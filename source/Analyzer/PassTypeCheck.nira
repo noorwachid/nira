@@ -634,8 +634,12 @@ class PassTypeCheck {
 		currentCanThrow = fn.canThrow
 		var promInner = unwrapPromiseInnerType(fnScope, currentReturnType)
 		if promInner != null {
-			currentReturnType = promInner
+			var isVoidProm = promInner is UnitType && promInner.symbol == "Void"
+			currentReturnType = ErrorType(if isVoidProm: null else: promInner)
 			currentCanThrow = true
+			if isVoidProm {
+				ensureMaterializedType(fnScope, GenericType(UnitType("AsyncStateMachine"), [ctx.typeBool]), fn.range)
+			}
 		}
 		inFunction = true
 		var checkedBody = checkBlockWithScope(fnScope, fn.body)
@@ -1037,8 +1041,10 @@ class PassTypeCheck {
 				ctx.reportError(ae.range, "cannot await non-promise type '\{typeToString(ae.expr.type)}'")
 				expr.type = ctx.typeUnknown
 			} else {
-				ensureMaterializedType(scope, GenericType(UnitType("AsyncStateMachine"), [inner]), ae.range)
-				expr.type = ErrorType(inner)
+				var isVoidInner = inner is UnitType && inner.symbol == "Void"
+				var matInner = if isVoidInner: ctx.typeBool else: inner
+				ensureMaterializedType(scope, GenericType(UnitType("AsyncStateMachine"), [matInner]), ae.range)
+				expr.type = ErrorType(if isVoidInner: null else: inner)
 			}
 			return expr
 		} else if expr is If { return checkIf(scope, expr as If, expr, expectedType) } else if expr is Switch { return checkSwitch(scope, expr as Switch, expr, expectedType) } else {
@@ -2379,6 +2385,13 @@ class PassTypeCheck {
 		for a in args {
 			if a is UnknownType || ctx.containsGenericParam(useScope, a) {
 				return null
+			}
+		}
+
+		if baseSym.name == "AsyncStateMachine" && baseSym.modulePath.count == 0 && args.count == 1 {
+			var a0 = args[0]
+			if a0 is UnitType && a0.symbol == "Void" {
+				args = [ctx.typeBool]
 			}
 		}
 

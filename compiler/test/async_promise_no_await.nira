@@ -1,0 +1,19 @@
+func immediateValue(x Int) Promise<Int> {
+	return x + 1
+}
+
+func main() {
+	var p = immediateValue(41)
+	var v = await p or {
+		print("FAIL: \{error.message}")
+		OS.exit(1)
+		return
+	}
+	if v != 42 {
+		print("FAIL: expected 42, got \{v}")
+		OS.exit(1)
+	}
+	print("ASYNC PROMISE NO AWAIT PASSED")
+}
+
+main()

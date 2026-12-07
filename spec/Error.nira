@@ -20,7 +20,7 @@ var result = divide(10, 0) or {
 }
 
 func sideEffect()! {
-	if true {
+	if false {
 		return
 	}
 	return Error("something went wrong")

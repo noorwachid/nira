@@ -1,0 +1,29 @@
+func stepOne() Promise<Void> {
+	print("step 1")
+}
+
+func stepTwo(shouldFail Bool) Promise<Void> {
+	await stepOne()!
+	if shouldFail {
+		return Error("void async error")
+	}
+	print("step 2")
+	return
+}
+
+func main() {
+	await stepTwo(false) or {
+		print("FAIL unexpected: \{error.message}")
+		OS.exit(1)
+		return
+	}
+	await stepTwo(true) or {
+		print("Expected void async error: \{error.message}")
+		print("ASYNC PROMISE VOID PASSED")
+		return
+	}
+	print("FAIL expected error")
+	OS.exit(1)
+}
+
+main()

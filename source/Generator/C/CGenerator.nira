@@ -259,6 +259,12 @@ class _CGen {
 				if bname == "HashTable" && t.args.count == 2 {
 					return "H\{encodeTypeInner(t.args[0])}\{encodeTypeInner(t.args[1])}"
 				}
+				if bname == "AsyncStateMachine" && t.args.count == 1 {
+					var a0 = t.args[0]
+					if a0 is UnitType && a0.symbol == "Void" {
+						return encodeTypeInner(GenericType(t.baseType, [UnitType("Bool")]))
+					}
+				}
 			}
 			var r = encodeTypeInner(t.baseType)
 			r.append("Q\{t.args.count}x")
@@ -327,6 +333,12 @@ class _CGen {
 		}
 		if modPath.count == 0 && name == "HashTable" && typeArgs.count == 2 {
 			return "NrH\{encodeTypeInner(typeArgs[0])}\{encodeTypeInner(typeArgs[1])}"
+		}
+		if modPath.count == 0 && name == "AsyncStateMachine" && typeArgs.count == 1 {
+			var a0 = typeArgs[0]
+			if a0 is UnitType && a0.symbol == "Void" {
+				return mangleDeclType(modPath, name, [UnitType("Bool")])
+			}
 		}
 		var r = "Nr"
 		if modPath.count > 0 {
@@ -1284,7 +1296,8 @@ class _CGen {
 		if optionalSigTypes.has(m) {
 			var ot = optionalSigTypes[m] as OptionalType
 			emitValueTypeTopo(cType(ot.inner), visited)
-			outTypes.append("struct \{m} {\n    Nr_Bool has_value;\n    \{cDeclVar(ot.inner, "value")};\n};\n\n")
+			var valField = if ot.inner is UnitType && ot.inner.symbol == "Void": "" else: "    \{cDeclVar(ot.inner, "value")};\n"
+			outTypes.append("struct \{m} {\n    Nr_Bool has_value;\n\{valField}};\n\n")
 			return
 		}
 

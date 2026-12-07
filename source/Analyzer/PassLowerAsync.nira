@@ -11,6 +11,10 @@ class PassLowerAsync {
 		self.generatedClasses = []
 	}
 
+	func _isVoidType(t Type?) Bool {
+		return t != null && t is UnitType && t.symbol == "Void"
+	}
+
 	func _unwrapPromiseType(t Type?) Type? {
 		if t == null { return null }
 		var cur = ctx.canonicalizeType(t, ctx.rootScope)
@@ -127,7 +131,7 @@ class PassLowerAsync {
 		}
 	}
 
-	func _rewriteVarsAndErrors(node Node?, fieldNames [String: Type], smType Type) Node? {
+	func _rewriteVarsAndErrors(node Node?, fieldNames [String: Type], smType Type, isVoidRet Bool = false) Node? {
 		if node == null { return null }
 		if node is ID {
 			if fieldNames.has(node.symbol) {
@@ -175,10 +179,24 @@ class PassLowerAsync {
 			var selfId = ID(r, "self")
 			selfId.type = smType
 			if ret.value != null {
-				var rv = _rewriteVarsAndErrors(ret.value, fieldNames, smType) as Node
+				var rv = _rewriteVarsAndErrors(ret.value, fieldNames, smType, isVoidRet) as Node
+				if rv.type != null && rv.type is UnitType && rv.type.symbol == "Error" {
+					var rejMem = MemberAccess(r, selfId, "rejectError")
+					rejMem.type = ClosureType([ctx.typeError], ctx.typeVoid)
+					var rejCall = Call(r, rejMem, [rv])
+					rejCall.type = ctx.typeVoid
+					return Block(r, [rejCall, Return(r, null)])
+				}
 				var resMem = MemberAccess(r, selfId, "resolve")
 				resMem.type = ClosureType([if rv.type != null: rv.type else: ctx.typeAny], ctx.typeVoid)
 				var resCall = Call(r, resMem, [rv])
+				resCall.type = ctx.typeVoid
+				return Block(r, [resCall, Return(r, null)])
+			}
+			if isVoidRet {
+				var resMem = MemberAccess(r, selfId, "resolve")
+				resMem.type = ClosureType([ctx.typeBool], ctx.typeVoid)
+				var resCall = Call(r, resMem, [BoolLiteral(r, true)])
 				resCall.type = ctx.typeVoid
 				return Block(r, [resCall, Return(r, null)])
 			}
@@ -247,7 +265,9 @@ class PassLowerAsync {
 		var smName = "_Async_\{fn.name}_\{_smCounter}"
 		_smCounter += 1
 		var smType = UnitType(smName)
-		var baseAsmType = GenericType(UnitType("AsyncStateMachine"), [innerRet])
+		var isVoidRet = _isVoidType(innerRet)
+		var asmArg = if isVoidRet: ctx.typeBool else: innerRet
+		var baseAsmType = GenericType(UnitType("AsyncStateMachine"), [asmArg])
 
 		var fieldTypes [String: Type] = [:]
 		for p in fn.params {
@@ -373,12 +393,15 @@ class PassLowerAsync {
 				var awRef3 = MemberAccess(r, sId6, awField); awRef3.type = childType
 				var awaitResMem = MemberAccess(r, awRef3, "_awaitResult")
 				var awRet Type = if aw.type != null: aw.type else: ctx.typeAny
+				if awRet is ErrorType && awRet.inner == null {
+					awRet = ErrorType(ctx.typeBool)
+				}
 				awaitResMem.type = ClosureType([], awRet)
 				var awaitResCall = Call(r, awaitResMem, [])
 				awaitResCall.type = awRet
 
 				var updatedSt = _replaceAwaitInNode(st, aw, awaitResCall)
-				var rwSt = _rewriteVarsAndErrors(updatedSt, fieldTypes, smType)
+				var rwSt = _rewriteVarsAndErrors(updatedSt, fieldTypes, smType, isVoidRet)
 				if rwSt != null { curStmts.append(rwSt) }
 
 				# Clear self._aw_k = null
@@ -386,12 +409,20 @@ class PassLowerAsync {
 				var awClear = MemberAccess(r, sId7, awField); awClear.type = optChildType
 				curStmts.append(Assign(r, awClear, NullLiteral(r)))
 			} else {
-				var rwSt = _rewriteVarsAndErrors(st, fieldTypes, smType)
+				var rwSt = _rewriteVarsAndErrors(st, fieldTypes, smType, isVoidRet)
 				if rwSt != null { curStmts.append(rwSt) }
 			}
 			si += 1
 		}
 
+		if isVoidRet {
+			var sEnd = ID(r, "self"); sEnd.type = smType
+			var endResMem = MemberAccess(r, sEnd, "resolve")
+			endResMem.type = ClosureType([ctx.typeBool], ctx.typeVoid)
+			var endResCall = Call(r, endResMem, [BoolLiteral(r, true)])
+			endResCall.type = ctx.typeVoid
+			curStmts.append(endResCall)
+		}
 		curStmts.append(Return(r, null))
 		cases.append(SwitchCase(r, [IntLiteral(r, curState)], Block(r, curStmts)))
 		cases.append(SwitchCase(r, [], Block(r, [Return(r, null)])))
@@ -428,6 +459,9 @@ class PassLowerAsync {
 			var inner = _lowerTopAwaitInNode(ae.expr) as Node
 			var runMem = MemberAccess(ae.range, inner, "_runBlocking")
 			var awRet Type = if ae.type != null: ae.type else: ctx.typeAny
+			if awRet is ErrorType && awRet.inner == null {
+				awRet = ErrorType(ctx.typeBool)
+			}
 			runMem.type = ClosureType([], awRet)
 			var call = Call(ae.range, runMem, [])
 			call.type = awRet
