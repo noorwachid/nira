@@ -889,6 +889,12 @@ class PassResolve {
 			var ts = ctx.lookupTypeSymbol(scope, name)
 			if ts != null {
 				ctx.checkSymbolVisibility(scope, ts, range)
+				if ts.modulePath.count > 0 && ts.type != null &&
+					(ts.kind == SymbolKind.class || ts.kind == SymbolKind.struct ||
+					ts.kind == SymbolKind.interface || ts.kind == SymbolKind.enum ||
+					ts.kind == SymbolKind.union) {
+					return ts.type
+				}
 				return t
 			}
 			var matchedPaths [[String]] = []

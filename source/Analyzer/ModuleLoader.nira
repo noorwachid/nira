@@ -52,7 +52,8 @@ func loadImportedModulesFromAst(
 	baseDir String,
 	repoDirs [String] = [],
 	packageRoots [String: String] = [:],
-	currentPkgRoot String = ""
+	currentPkgRoot String = "",
+	currentPkgId String = ""
 ) {
 	if (baseDir.count == 0 && repoDirs.count == 0 && packageRoots.count == 0 && currentPkgRoot.count == 0) || root == null || !(root is Source) { return }
 
@@ -74,11 +75,19 @@ func loadImportedModulesFromAst(
 		if ctx.moduleScopes.has(modKey) { continue }
 
 		var subPkgRoot = currentPkgRoot
+		var subPkgId = currentPkgId
+		var canonPath [String] = imp.path
 		var modDir = _findModuleDirInPackageRoots(packageRoots, imp.path)
 		if modDir.count > 0 {
-			subPkgRoot = packageRoots[imp.path[0]]
+			subPkgId = imp.path[0]
+			subPkgRoot = packageRoots[subPkgId]
 		} else if currentPkgRoot.count > 0 {
 			modDir = _findModuleDirInRoots([currentPkgRoot], imp.path)
+			if modDir.count > 0 && currentPkgId.count > 0 {
+				var cp [String] = [currentPkgId]
+				for p in imp.path { cp.append(p) }
+				canonPath = cp
+			}
 		}
 		if modDir.count == 0 {
 			modDir = _findModuleDirInRoots(searchRoots, imp.path)
@@ -92,8 +101,12 @@ func loadImportedModulesFromAst(
 		}
 
 		var niraFiles = listNiraFilesInDir(modDir)
-		var modScope = ctx.getOrCreateModuleScope(imp.path)
-		var entry = ModuleEntry(modKey, imp.path, modScope)
+		var modScope = ctx.getOrCreateModuleScope(canonPath)
+		var canonKey = ctx.joinModulePath(canonPath)
+		if modKey != canonKey {
+			ctx.moduleScopes[modKey] = modScope
+		}
+		var entry = ModuleEntry(canonKey, canonPath, modScope)
 
 		for f in niraFiles {
 			var content = readFile(f)
@@ -107,7 +120,7 @@ func loadImportedModulesFromAst(
 
 		ctx.loadedModules.append(entry)
 		for a in entry.astRoots {
-			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs, packageRoots, subPkgRoot)
+			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs, packageRoots, subPkgRoot, subPkgId)
 		}
 	}
 }

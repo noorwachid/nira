@@ -59,17 +59,21 @@ class _TypeRegistryEntry {
 	var modulePath [String]
 	var mangledName String
 	var baseMangledName String
+	var isExternal Bool
 
-	create(decl Node, modulePath [String], mangledName String) {
+	create(decl Node, modulePath [String], mangledName String, isExternal Bool = false) {
 		self.baseMangledName = ""
 		self.decl = decl
 		self.modulePath = modulePath
 		self.mangledName = mangledName
+		self.isExternal = isExternal
 	}
 }
 
 class _CGen {
 	var allSources [ModuleSourceInput]
+	var externalRoots [String]
+	var isLibrary Bool
 
 	var outTypes _StringBuf
 	var outDecls _StringBuf
@@ -130,6 +134,8 @@ class _CGen {
 
 	create() {
 		self.allSources = []
+		self.externalRoots = []
+		self.isLibrary = false
 		self.outTypes = _StringBuf()
 		self.outDecls = _StringBuf()
 		self.outFuncs = _StringBuf()
@@ -493,7 +499,8 @@ class _CGen {
 				classInfoPtr = "&Nrti_\{cm}"
 			}
 		}
-		extraProtos.append("static const NrxAnyType NryAnyT_\{m} = { .class_info = \{classInfoPtr}, .is_inline = (sizeof(\{ct}) <= sizeof(uint64_t)), .size = sizeof(\{ct}), .retain = \{retFn}, .release = \{relFn} };\n")
+		var anyQual = if isLibrary || externalRoots.count > 0: "__attribute__((weak))" else: "static"
+		extraProtos.append("\{anyQual} const NrxAnyType NryAnyT_\{m} = { .class_info = \{classInfoPtr}, .is_inline = (sizeof(\{ct}) <= sizeof(uint64_t)), .size = sizeof(\{ct}), .retain = \{retFn}, .release = \{relFn} };\n")
 		extraHelpers.append("static inline Nr_Any NryAnyBox_\{m}(\{ct} v) {\n")
 		extraHelpers.append("    Nr_Any a;\n    a.tag = &NryAnyT_\{m};\n")
 		extraHelpers.append("    if (sizeof(\{ct}) <= sizeof(uint64_t)) {\n        a.payload = 0;\n        memcpy(&a.payload, &v, sizeof(\{ct}));\n")
@@ -746,6 +753,20 @@ class _CGen {
 
 	# ---- Pass 1: Discover types & declarations ----
 
+	func _isExternalSource(filePath String) Bool {
+		if externalRoots.count == 0 || filePath.count == 0 { return false }
+		var normPath = filePath
+		while normPath.startsWith("./") { normPath = normPath.slice(2, normPath.count) }
+		for er in externalRoots {
+			var normRoot = er
+			while normRoot.startsWith("./") { normRoot = normRoot.slice(2, normRoot.count) }
+			if normRoot.count > 0 && normPath.startsWith(normRoot) {
+				return true
+			}
+		}
+		return false
+	}
+
 	func discoverAll() {
 		for s in allSources {
 			if s.modulePath.count > 0 {
@@ -756,28 +777,29 @@ class _CGen {
 		knownModules["OS"] = true
 		for s in allSources {
 			var root = s.root
+			var isExt = _isExternalSource(s.filePath)
 			if root != null && root is Source {
 				var src = root as Source
 				for st in src.body {
-					discoverStmt(s.modulePath, st, false)
+					discoverStmt(s.modulePath, st, false, isExt)
 				}
 			}
 		}
 		buildClassOrder()
 	}
 
-	func discoverStmt(modPath [String], stmt Node?, isForeign Bool) {
+	func discoverStmt(modPath [String], stmt Node?, isForeign Bool, isExternal Bool = false) {
 		if stmt == null { return }
 		if stmt is ForeignDecl {
 			for item in stmt.body {
-				discoverStmt(modPath, item, true)
+				discoverStmt(modPath, item, true, isExternal)
 			}
 		} else if stmt is ClassDecl {
 			if stmt.typeParams.count > 0 { return }
 			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
-				var e = _TypeRegistryEntry(stmt, mp, mName)
+				var e = _TypeRegistryEntry(stmt, mp, mName, isExternal)
 				for mem in stmt.members {
 					if mem is CreateDecl {
 						createDeclMap[mName] = mem as CreateDecl
@@ -814,7 +836,7 @@ class _CGen {
 			var mName = mangleSymbol(mp, stmt.name)
 			if !interfaceTable.has(mName) {
 				interfaceOrder.append(mName)
-				interfaceTable[mName] = _TypeRegistryEntry(stmt, mp, mName)
+				interfaceTable[mName] = _TypeRegistryEntry(stmt, mp, mName, isExternal)
 			}
 		} else if stmt is StructDecl {
 			if stmt.typeParams.count > 0 { return }
@@ -833,7 +855,7 @@ class _CGen {
 			var mName = if isForeign: stmt.name else: mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
 			if !structTable.has(mName) {
-				var e = _TypeRegistryEntry(stmt, mp, mName)
+				var e = _TypeRegistryEntry(stmt, mp, mName, isExternal)
 				structTable[mName] = e
 				for mem in stmt.members {
 					if mem is CreateDecl {
@@ -1391,16 +1413,26 @@ class _CGen {
 		outTypes.append("\n")
 
 		# 3. RTTI type-info descriptors
+		var splitMode = isLibrary || externalRoots.count > 0
 		for m in classOrder {
-			outTypes.append("static const NrxTypeInfo Nrti_\{m};\n")
+			var e = classTable[m]
+			if e.isExternal {
+				outTypes.append("extern const NrxTypeInfo Nrti_\{m};\n")
+			} else if splitMode {
+				outTypes.append("extern const NrxTypeInfo Nrti_\{m};\n")
+			} else {
+				outTypes.append("static const NrxTypeInfo Nrti_\{m};\n")
+			}
 		}
 		for m in classOrder {
 			var e = classTable[m]
+			if e.isExternal { continue }
 			var parentPtr = "NULL"
 			if e.baseMangledName.count > 0 && (e.baseMangledName == "Nr_Error" || classTable.has(e.baseMangledName)) {
 				parentPtr = "&Nrti_\{e.baseMangledName}"
 			}
-			outTypes.append("static const NrxTypeInfo Nrti_\{m} = { .parent = \{parentPtr} };\n")
+			var q = if splitMode: "" else: "static "
+			outTypes.append("\{q}const NrxTypeInfo Nrti_\{m} = { .parent = \{parentPtr} };\n")
 		}
 		outTypes.append("\n")
 
@@ -1928,11 +1960,12 @@ class _CGen {
 		}
 		for s in allSources {
 			var root = s.root
+			var isExt = _isExternalSource(s.filePath)
 			if root != null && root is Source {
 				var src = root as Source
 				curModulePath = s.modulePath
 				for node in src.body {
-					emitTopLevelNode(node)
+					emitTopLevelNode(node, isExt)
 				}
 			}
 		}
@@ -1946,26 +1979,33 @@ class _CGen {
 		curOwnerMangled = m
 		curOwnerType = if cl.type != null: cl.type else: UnitType(cl.name)
 
+		var skipBody = e.isExternal
+		var splitMode = isLibrary || externalRoots.count > 0
 		var dName = "Nrd\{inner}"
-		outDecls.append("static void \{dName}(NrxObject* _obj);\n")
+		if skipBody {
+			outDecls.append("extern void \{dName}(NrxObject* _obj);\n")
+		} else {
+			var dq = if splitMode: "" else: "static "
+			outDecls.append("\{dq}void \{dName}(NrxObject* _obj);\n")
 
-		outFuncs.append("static void \{dName}(NrxObject* _obj) {\n    \{m}* Nr_self = (\{m}*)_obj;\n    (void)Nr_self;\n")
-		curFuncRetType = UnitType("Void")
-		curCanThrow = false
-		for mem in cl.members {
-			if mem is DestroyDecl {
-				emitBlockContents(mem.body, outFuncs, 1)
+			outFuncs.append("\{dq}void \{dName}(NrxObject* _obj) {\n    \{m}* Nr_self = (\{m}*)_obj;\n    (void)Nr_self;\n")
+			curFuncRetType = UnitType("Void")
+			curCanThrow = false
+			for mem in cl.members {
+				if mem is DestroyDecl {
+					emitBlockContents(mem.body, outFuncs, 1)
+				}
 			}
-		}
-		if e.baseMangledName.count > 0 {
-			var baseD = "Nrd_Error"
-			if e.baseMangledName != "Nr_Error" {
-				var baseInner = innerDeclName(e.baseMangledName)
-				baseD = "Nrd\{baseInner}"
+			if e.baseMangledName.count > 0 {
+				var baseD = "Nrd_Error"
+				if e.baseMangledName != "Nr_Error" {
+					var baseInner = innerDeclName(e.baseMangledName)
+					baseD = "Nrd\{baseInner}"
+				}
+				outFuncs.append("    \{baseD}(_obj);\n")
 			}
-			outFuncs.append("    \{baseD}(_obj);\n")
+			outFuncs.append("}\n\n")
 		}
-		outFuncs.append("}\n\n")
 
 		var isClos = isClosureClass(cl)
 		for mem in cl.members {
@@ -1980,41 +2020,50 @@ class _CGen {
 				}
 				var sig = _StringBuf()
 				emitFuncSignature(sig, fnName, m, isClos && mem.name == "call", mem)
-				outDecls.append("\{sig.s};\n")
-
-				outFuncs.append("\{sig.s} {\n")
-				if isClos && mem.name == "call" {
-					outFuncs.append("    \{m}* NryCSelf = (\{m}*)Nr_self;\n    (void)NryCSelf;\n")
-				}
-				curFuncRetType = getFuncReturnType(mem)
-				curCanThrow = mem.canThrow
-				emitParamRetains(mem.params, outFuncs)
-				if isClos && mem.name == "call" {
-					outFuncs.append("    #define Nr_self NryCSelf\n")
-					emitBlockContents(mem.body, outFuncs, 1)
-					outFuncs.append("    #undef Nr_self\n")
+				var weakPrefix = if splitMode && (mem.materializedTypeArgs.count > 0 || cl.materializedTypeArgs.count > 0): "__attribute__((weak)) " else: ""
+				if skipBody {
+					outDecls.append("extern \{sig.s};\n")
 				} else {
-					emitBlockContents(mem.body, outFuncs, 1)
+					outDecls.append("\{weakPrefix}\{sig.s};\n")
+
+					outFuncs.append("\{weakPrefix}\{sig.s} {\n")
+					if isClos && mem.name == "call" {
+						outFuncs.append("    \{m}* NryCSelf = (\{m}*)Nr_self;\n    (void)NryCSelf;\n")
+					}
+					curFuncRetType = getFuncReturnType(mem)
+					curCanThrow = mem.canThrow
+					emitParamRetains(mem.params, outFuncs)
+					if isClos && mem.name == "call" {
+						outFuncs.append("    #define Nr_self NryCSelf\n")
+						emitBlockContents(mem.body, outFuncs, 1)
+						outFuncs.append("    #undef Nr_self\n")
+					} else {
+						emitBlockContents(mem.body, outFuncs, 1)
+					}
+					outFuncs.append("}\n\n")
 				}
-				outFuncs.append("}\n\n")
 
 				if isClos && mem.name == "call" && countClassFields(cl) == 0 {
 					var trampName = "NryCfn_\{m}"
 					var tSig = _StringBuf()
 					emitFuncSignature(tSig, trampName, "", false, mem)
-					outDecls.append("\{tSig.s};\n")
-					outFuncs.append("\{tSig.s} {\n    ")
-					var rt = getFuncReturnType(mem)
-					var isV = rt is UnitType && rt.symbol == "Void"
-					if !isV { outFuncs.append("return ") }
-					outFuncs.append("\{fnName}(NULL")
-					for p in mem.params {
-						outFuncs.append(", Nr_\{p.name}")
+					if skipBody {
+						outDecls.append("extern \{tSig.s};\n")
+					} else {
+						outDecls.append("\{weakPrefix}\{tSig.s};\n")
+						outFuncs.append("\{weakPrefix}\{tSig.s} {\n    ")
+						var rt = getFuncReturnType(mem)
+						var isV = rt is UnitType && rt.symbol == "Void"
+						if !isV { outFuncs.append("return ") }
+						outFuncs.append("\{fnName}(NULL")
+						for p in mem.params {
+							outFuncs.append(", Nr_\{p.name}")
+						}
+						outFuncs.append(");\n}\n\n")
 					}
-					outFuncs.append(");\n}\n\n")
 				}
 			} else if mem is PropertyDecl {
-				emitPropertyImpl(inner, m, true, mem as PropertyDecl)
+				emitPropertyImpl(inner, m, true, mem as PropertyDecl, skipBody)
 			}
 		}
 
@@ -2105,70 +2154,75 @@ class _CGen {
 		cSig.append(")")
 		nSig.append(")")
 
-		outDecls.append("\{cSig};\n\{nSig};\n\n")
-
-		outFuncs.append("\{cSig} {\n    (void)Nr_self;\n")
-		for mem in cl.members {
-			if mem is Decl {
-				var fdv = mem.value
-				if fdv != null {
-					var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
-					var val = emitExprWithPreStmts(fdv, outFuncs, 1)
-					val = wrapAssignValue(ft, fdv, val)
-					var fVar = if mem.isGenerated: "Nry\{mem.symbol}" else: "Nr_\{mem.symbol}"
-					outFuncs.append("    Nr_self->\{fVar} = \{val};\n")
-				}
-			}
-		}
-		if crRef != null && inheritedCtorBaseM.count > 0 {
-			outFuncs.append("    Nrc\{innerDeclName(inheritedCtorBaseM)}((\{inheritedCtorBaseM}*)Nr_self")
-			for p in crRef.params {
-				var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
-				outFuncs.append(", \{pVar}")
-			}
-			outFuncs.append(");\n")
-		} else if crRef != null {
-			emitParamRetains(crRef.params, outFuncs)
-			curFuncRetType = if crThrows: ErrorType(null) else: UnitType("Void")
-			curCanThrow = crThrows
-			emitBlockContents(crRef.body, outFuncs, 1)
-		}
-		if crThrows {
-			outFuncs.append("    return (\{cType(ErrorType(null))}){ .is_error = 0, .error = NULL };\n")
-		}
-		outFuncs.append("}\n\n")
-
-		outFuncs.append("\{nSig} {\n    \{m}* _obj = (\{m}*)calloc(1, sizeof(\{m}));\n")
-		outFuncs.append("    ((NrxObject*)_obj)->strong_count = 1;\n")
-		outFuncs.append("    ((NrxObject*)_obj)->weak_count = 1;\n")
-		outFuncs.append("    ((NrxObject*)_obj)->type_info = &Nrti_\{m};\n")
-		outFuncs.append("    ((NrxObject*)_obj)->destroy_fn = \{dName};\n")
-		if isClos {
-			outFuncs.append("    _obj->_call = (void*)Nrm\{inner}_call;\n")
-		} else if classNeedsVTable(m) {
-			var root = findRootBaseClass(m)
-			outFuncs.append("    ((\{root}*)_obj)->_vtable = &NryVtable_\{m};\n")
-		}
-		if crThrows {
-			outFuncs.append("    \{cType(ErrorType(null))} _cres = \{cName}(_obj")
-			if crRef != null {
-				for p in crRef.params {
-					var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
-					outFuncs.append(", \{pVar}")
-				}
-			}
-			outFuncs.append(");\n")
-			outFuncs.append("    if (_cres.is_error) {\n        NrxRelease(_obj);\n        return (\{retCType}){ .is_error = 1, .error = _cres.error };\n    }\n")
-			outFuncs.append("    return (\{retCType}){ .is_error = 0, .value = _obj };\n}\n\n")
+		var ctorWeak = if splitMode && cl.materializedTypeArgs.count > 0: "__attribute__((weak)) " else: ""
+		if skipBody {
+			outDecls.append("extern \{cSig};\nextern \{nSig};\n\n")
 		} else {
-			outFuncs.append("    \{cName}(_obj")
-			if crRef != null {
+			outDecls.append("\{ctorWeak}\{cSig};\n\{ctorWeak}\{nSig};\n\n")
+
+			outFuncs.append("\{ctorWeak}\{cSig} {\n    (void)Nr_self;\n")
+			for mem in cl.members {
+				if mem is Decl {
+					var fdv = mem.value
+					if fdv != null {
+						var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
+						var val = emitExprWithPreStmts(fdv, outFuncs, 1)
+						val = wrapAssignValue(ft, fdv, val)
+						var fVar = if mem.isGenerated: "Nry\{mem.symbol}" else: "Nr_\{mem.symbol}"
+						outFuncs.append("    Nr_self->\{fVar} = \{val};\n")
+					}
+				}
+			}
+			if crRef != null && inheritedCtorBaseM.count > 0 {
+				outFuncs.append("    Nrc\{innerDeclName(inheritedCtorBaseM)}((\{inheritedCtorBaseM}*)Nr_self")
 				for p in crRef.params {
 					var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
 					outFuncs.append(", \{pVar}")
 				}
+				outFuncs.append(");\n")
+			} else if crRef != null {
+				emitParamRetains(crRef.params, outFuncs)
+				curFuncRetType = if crThrows: ErrorType(null) else: UnitType("Void")
+				curCanThrow = crThrows
+				emitBlockContents(crRef.body, outFuncs, 1)
 			}
-			outFuncs.append(");\n    return _obj;\n}\n\n")
+			if crThrows {
+				outFuncs.append("    return (\{cType(ErrorType(null))}){ .is_error = 0, .error = NULL };\n")
+			}
+			outFuncs.append("}\n\n")
+
+			outFuncs.append("\{ctorWeak}\{nSig} {\n    \{m}* _obj = (\{m}*)calloc(1, sizeof(\{m}));\n")
+			outFuncs.append("    ((NrxObject*)_obj)->strong_count = 1;\n")
+			outFuncs.append("    ((NrxObject*)_obj)->weak_count = 1;\n")
+			outFuncs.append("    ((NrxObject*)_obj)->type_info = &Nrti_\{m};\n")
+			outFuncs.append("    ((NrxObject*)_obj)->destroy_fn = \{dName};\n")
+			if isClos {
+				outFuncs.append("    _obj->_call = (void*)Nrm\{inner}_call;\n")
+			} else if classNeedsVTable(m) {
+				var root = findRootBaseClass(m)
+				outFuncs.append("    ((\{root}*)_obj)->_vtable = &NryVtable_\{m};\n")
+			}
+			if crThrows {
+				outFuncs.append("    \{cType(ErrorType(null))} _cres = \{cName}(_obj")
+				if crRef != null {
+					for p in crRef.params {
+						var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
+						outFuncs.append(", \{pVar}")
+					}
+				}
+				outFuncs.append(");\n")
+				outFuncs.append("    if (_cres.is_error) {\n        NrxRelease(_obj);\n        return (\{retCType}){ .is_error = 1, .error = _cres.error };\n    }\n")
+				outFuncs.append("    return (\{retCType}){ .is_error = 0, .value = _obj };\n}\n\n")
+			} else {
+				outFuncs.append("    \{cName}(_obj")
+				if crRef != null {
+					for p in crRef.params {
+						var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
+						outFuncs.append(", \{pVar}")
+					}
+				}
+				outFuncs.append(");\n    return _obj;\n}\n\n")
+			}
 		}
 
 		curClass = null
@@ -2204,18 +2258,25 @@ class _CGen {
 		curOwnerMangled = m
 		curOwnerType = if st.type != null: st.type else: UnitType(st.name)
 
+		var skipBody = e.isExternal
+		var splitMode = isLibrary || externalRoots.count > 0
 		if isManagedStruct(m) {
 			var dSig = "void Nrd\{inner}(\{m}* Nr_self)"
-			outDecls.append("static \{dSig};\n")
-			outFuncs.append("static \{dSig} {\n    (void)Nr_self;\n")
-			curFuncRetType = UnitType("Void")
-			curCanThrow = false
-			for mem in st.members {
-				if mem is DestroyDecl {
-					emitBlockContents(mem.body, outFuncs, 1)
+			if skipBody {
+				outDecls.append("extern \{dSig};\n")
+			} else {
+				var dq = if splitMode: "" else: "static "
+				outDecls.append("\{dq}\{dSig};\n")
+				outFuncs.append("\{dq}\{dSig} {\n    (void)Nr_self;\n")
+				curFuncRetType = UnitType("Void")
+				curCanThrow = false
+				for mem in st.members {
+					if mem is DestroyDecl {
+						emitBlockContents(mem.body, outFuncs, 1)
+					}
 				}
+				outFuncs.append("}\n\n")
 			}
-			outFuncs.append("}\n\n")
 		}
 
 		for mem in st.members {
@@ -2230,15 +2291,20 @@ class _CGen {
 				}
 				var sig = _StringBuf()
 				emitFuncSignature(sig, fnName, m, false, mem)
-				outDecls.append("\{sig.s};\n")
-				outFuncs.append("\{sig.s} {\n    (void)Nr_self;\n")
-				emitParamRetains(mem.params, outFuncs)
-				curFuncRetType = getFuncReturnType(mem)
-				curCanThrow = mem.canThrow
-				emitBlockContents(mem.body, outFuncs, 1)
-				outFuncs.append("}\n\n")
+				var weakPrefix = if splitMode && (mem.materializedTypeArgs.count > 0 || st.materializedTypeArgs.count > 0): "__attribute__((weak)) " else: ""
+				if skipBody {
+					outDecls.append("extern \{sig.s};\n")
+				} else {
+					outDecls.append("\{weakPrefix}\{sig.s};\n")
+					outFuncs.append("\{weakPrefix}\{sig.s} {\n    (void)Nr_self;\n")
+					emitParamRetains(mem.params, outFuncs)
+					curFuncRetType = getFuncReturnType(mem)
+					curCanThrow = mem.canThrow
+					emitBlockContents(mem.body, outFuncs, 1)
+					outFuncs.append("}\n\n")
+				}
 			} else if mem is PropertyDecl {
-				emitPropertyImpl(inner, m, false, mem as PropertyDecl)
+				emitPropertyImpl(inner, m, false, mem as PropertyDecl, skipBody)
 			}
 		}
 
@@ -2265,70 +2331,83 @@ class _CGen {
 			cSig.append("void")
 		}
 		cSig.append(")")
-		outDecls.append("\{cSig};\n\n")
+		var ctorWeak = if splitMode && st.materializedTypeArgs.count > 0: "__attribute__((weak)) " else: ""
+		if skipBody {
+			outDecls.append("extern \{cSig};\n\n")
+		} else {
+			outDecls.append("\{ctorWeak}\{cSig};\n\n")
 
-		outFuncs.append("\{cSig} {\n    \{m} _val = {0};\n    \{m}* Nr_self = &_val;\n    (void)Nr_self;\n")
-		for mem in st.members {
-			if mem is Decl {
-				var fdv = mem.value
-				if fdv != null {
-					var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
-					var val = emitExprWithPreStmts(fdv, outFuncs, 1)
-					val = wrapAssignValue(ft, fdv, val)
-					outFuncs.append("    Nr_self->Nr_\{mem.symbol} = \{val};\n")
+			outFuncs.append("\{ctorWeak}\{cSig} {\n    \{m} _val = {0};\n    \{m}* Nr_self = &_val;\n    (void)Nr_self;\n")
+			for mem in st.members {
+				if mem is Decl {
+					var fdv = mem.value
+					if fdv != null {
+						var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
+						var val = emitExprWithPreStmts(fdv, outFuncs, 1)
+						val = wrapAssignValue(ft, fdv, val)
+						outFuncs.append("    Nr_self->Nr_\{mem.symbol} = \{val};\n")
+					}
 				}
 			}
+			if crRef != null {
+				emitParamRetains(crRef.params, outFuncs)
+				curFuncRetType = UnitType("Void")
+				curCanThrow = crRef.canThrow
+				emitBlockContents(crRef.body, outFuncs, 1)
+			}
+			outFuncs.append("    return _val;\n}\n\n")
 		}
-		if crRef != null {
-			emitParamRetains(crRef.params, outFuncs)
-			curFuncRetType = UnitType("Void")
-			curCanThrow = crRef.canThrow
-			emitBlockContents(crRef.body, outFuncs, 1)
-		}
-		outFuncs.append("    return _val;\n}\n\n")
 		curStruct = null
 	}
 
-	func emitPropertyImpl(inner String, ownerMangled String, isClass Bool, prop PropertyDecl) {
+	func emitPropertyImpl(inner String, ownerMangled String, isClass Bool, prop PropertyDecl, skipBody Bool = false) {
 		var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
 		var gb = prop.getterBody
 		if prop.hasGetter && gb != null {
 			var gName = "Nrpg\{inner}_\{prop.symbol}"
 			var retT Type? = if prop.getterCanThrow: ErrorType(pt) else: pt
 			var sig = "\{cType(retT)} \{gName}(\{ownerMangled}* Nr_self)"
-			outDecls.append("\{sig};\n")
-			outFuncs.append("\{sig} {\n    (void)Nr_self;\n")
-			curFuncRetType = retT
-			curCanThrow = prop.getterCanThrow
-			varDeclTypes = globalVarTypes
-			emitBlockContents(gb, outFuncs, 1)
-			outFuncs.append("}\n\n")
+			if skipBody {
+				outDecls.append("extern \{sig};\n")
+			} else {
+				outDecls.append("\{sig};\n")
+				outFuncs.append("\{sig} {\n    (void)Nr_self;\n")
+				curFuncRetType = retT
+				curCanThrow = prop.getterCanThrow
+				varDeclTypes = globalVarTypes
+				emitBlockContents(gb, outFuncs, 1)
+				outFuncs.append("}\n\n")
+			}
 		}
 		var sb = prop.setterBody
 		if prop.hasSetter && sb != null {
 			var sName = "Nrps\{inner}_\{prop.symbol}"
 			var retT Type = if prop.setterCanThrow: ErrorType(null) else: UnitType("Void")
 			var sig = "\{cType(retT)} \{sName}(\{ownerMangled}* Nr_self, \{cDeclVar(pt, "Nr_value")})"
-			outDecls.append("\{sig};\n")
-			outFuncs.append("\{sig} {\n    (void)Nr_self;\n    (void)Nr_value;\n")
-			if isManagedType(pt) {
-				outFuncs.append("    Nr_value = \{emitRetainExpr(pt, "Nr_value")};\n")
+			if skipBody {
+				outDecls.append("extern \{sig};\n")
+			} else {
+				outDecls.append("\{sig};\n")
+				outFuncs.append("\{sig} {\n    (void)Nr_self;\n    (void)Nr_value;\n")
+				if isManagedType(pt) {
+					outFuncs.append("    Nr_value = \{emitRetainExpr(pt, "Nr_value")};\n")
+				}
+				curFuncRetType = retT
+				curCanThrow = prop.setterCanThrow
+				varDeclTypes = globalVarTypes
+				if pt != null {
+					varDeclTypes["Nr_value"] = pt
+				}
+				emitBlockContents(sb, outFuncs, 1)
+				if prop.setterCanThrow {
+					outFuncs.append("    return (\{cType(retT)}){ .is_error = 0, .error = NULL };\n")
+				}
+				outFuncs.append("}\n\n")
 			}
-			curFuncRetType = retT
-			curCanThrow = prop.setterCanThrow
-			varDeclTypes = globalVarTypes
-			if pt != null {
-				varDeclTypes["Nr_value"] = pt
-			}
-			emitBlockContents(sb, outFuncs, 1)
-			if prop.setterCanThrow {
-				outFuncs.append("    return (\{cType(retT)}){ .is_error = 0, .error = NULL };\n")
-			}
-			outFuncs.append("}\n\n")
 		}
 	}
 
-	func emitTopLevelNode(node Node?) {
+	func emitTopLevelNode(node Node?, isExternal Bool = false) {
 		if node == null { return }
 		if node is Import || node is ClassDecl || node is InterfaceDecl || node is StructDecl || node is UnionDecl || node is EnumDecl || node is TypeAliasDecl { return } else if node is ForeignDecl {
 			for m in node.body {
@@ -2357,9 +2436,16 @@ class _CGen {
 			var fnName = mangleDeclType(mp, node.name, node.materializedTypeArgs)
 			var sig = _StringBuf()
 			emitFuncSignature(sig, fnName, "", false, node)
-			outDecls.append("\{sig.s};\n")
+			var splitMode = isLibrary || externalRoots.count > 0
+			var isMat = node.materializedTypeArgs.count > 0
+			if isExternal && !isMat {
+				outDecls.append("extern \{sig.s};\n")
+				return
+			}
+			var fnQual = if splitMode && isMat: "__attribute__((weak)) " else: ""
+			outDecls.append("\{fnQual}\{sig.s};\n")
 
-			outFuncs.append("\{sig.s} {\n")
+			outFuncs.append("\{fnQual}\{sig.s} {\n")
 			emitParamRetains(node.params, outFuncs)
 			curFuncRetType = getFuncReturnType(node)
 			curCanThrow = node.canThrow
@@ -2378,7 +2464,18 @@ class _CGen {
 				globalVarTypes[gName] = dt
 				varDeclTypes[gName] = dt
 			}
-			outGlobals.append("static \{cDeclVar(dt, gName)} = {0};\n")
+			var splitMode = isLibrary || externalRoots.count > 0
+			if isExternal {
+				if !node.symbol.startsWith("_") {
+					outDecls.append("extern \{cDeclVar(dt, gName)};\n")
+				}
+				return
+			}
+			var gq = if splitMode && !node.symbol.startsWith("_"): "" else: "static "
+			if splitMode && !node.symbol.startsWith("_") {
+				outDecls.append("extern \{cDeclVar(dt, gName)};\n")
+			}
+			outGlobals.append("\{gq}\{cDeclVar(dt, gName)} = {0};\n")
 			var dv = node.value
 			if dv != null {
 				inTopLevelMain = true
@@ -2390,6 +2487,7 @@ class _CGen {
 				inTopLevelMain = false
 			}
 		} else {
+			if isExternal { return }
 			inTopLevelMain = true
 			curFuncRetType = UnitType("Void")
 			curCanThrow = true
@@ -4162,15 +4260,30 @@ class _CGen {
 		full.append(typeHelpers.s)
 		full.append(extraHelpers.s)
 		full.append(outFuncs.s)
-		full.append("int main(int argc, char** argv) {\n    NrxCliArgc = argc; NrxCliArgv = argv;\n")
-		full.append(outMain.s)
-		full.append("    return 0;\n}\n")
+		if isLibrary {
+			if outMain.s.count > 0 {
+				full.append("__attribute__((constructor)) static void NrxLibInit(void) {\n")
+				full.append(outMain.s)
+				full.append("}\n")
+			}
+		} else {
+			full.append("int main(int argc, char** argv) {\n    NrxCliArgc = argc; NrxCliArgv = argv;\n")
+			full.append(outMain.s)
+			full.append("    return 0;\n}\n")
+		}
 		return full
 	}
 }
 
-func generateCCode(files [ModuleSourceInput], importedFiles [ModuleSourceInput]) String {
+func generateCCode(
+	files [ModuleSourceInput],
+	importedFiles [ModuleSourceInput],
+	externalRoots [String] = [],
+	isLibrary Bool = false
+) String {
 	var gen = _CGen()
+	gen.externalRoots = externalRoots
+	gen.isLibrary = isLibrary
 	for im in importedFiles {
 		gen.allSources.append(im)
 	}
@@ -4180,7 +4293,12 @@ func generateCCode(files [ModuleSourceInput], importedFiles [ModuleSourceInput])
 	return gen.generate()
 }
 
-func generateCCodeSingle(root Node?, importedFiles [ModuleSourceInput]) String {
+func generateCCodeSingle(
+	root Node?,
+	importedFiles [ModuleSourceInput],
+	externalRoots [String] = [],
+	isLibrary Bool = false
+) String {
 	var files [ModuleSourceInput] = [ModuleSourceInput("", root, [])]
-	return generateCCode(files, importedFiles)
+	return generateCCode(files, importedFiles, externalRoots, isLibrary)
 }
