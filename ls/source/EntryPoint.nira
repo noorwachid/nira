@@ -2,40 +2,14 @@ import Platform
 import Parser
 import Analyzer
 import Serialization.Json
-import Package
+import LspWorkspace
 import LspSupport
-
-func _lspRange(r Range) [String: Any] {
-	var startObj [String: Any] = [
-		"line": r.start.line,
-		"character": r.start.column,
-	]
-	var endObj [String: Any] = [
-		"line": r.end.line,
-		"character": r.end.column,
-	]
-	var out [String: Any] = [
-		"start": startObj,
-		"end": endObj,
-	]
-	return out
-}
 
 func _uriToPath(uri String) String {
 	if uri.startsWith("file://") {
 		return uri.slice(7, uri.count)
 	}
 	return uri
-}
-
-func _stringToBytes(s String) [Byte] {
-	var out [Byte] = []
-	var i = 0
-	while i < s.count {
-		out.append(s[i])
-		i += 1
-	}
-	return out
 }
 
 class _LspServer {
@@ -53,30 +27,6 @@ class _LspServer {
 		_rootDir = ""
 		_shutdownRequested = false
 		_running = true
-	}
-
-	func _getPkgContext(filePath String) LspPkgContext {
-		var key = if filePath.count > 0: getParentDirectory(filePath) else: _rootDir
-		if key.count == 0 { key = _rootDir }
-		if _pkgCache.has(key) {
-			return _pkgCache[key]
-		}
-		var ctx = lspResolvePackageContext(filePath, _rootDir)
-		_pkgCache[key] = ctx
-		return ctx
-	}
-
-	func _collectAnalysisSources(res AnalysisResult) [Source] {
-		var out [Source] = []
-		if res.root != null && res.root is Source {
-			out.append(res.root as Source)
-		}
-		for imp in res.importedFiles {
-			if imp.root != null && imp.root is Source {
-				out.append(imp.root as Source)
-			}
-		}
-		return out
 	}
 
 	func _sendMessage(payload [String: Any]) {
@@ -155,34 +105,78 @@ class _LspServer {
 		return body
 	}
 
+	func _getPkgContext(filePath String) LspPkgContext {
+		var key = if filePath.count > 0: getParentDirectory(filePath) else: _rootDir
+		if key.count == 0 { key = _rootDir }
+		if _pkgCache.has(key) {
+			return _pkgCache[key]
+		}
+		var ctx = lspResolvePackageContext(filePath, _rootDir)
+		_pkgCache[key] = ctx
+		return ctx
+	}
+
+	func _getSources(uri String) [Source] {
+		if _docs.has(uri) {
+			var text = _docs[uri]
+			var filePath = _uriToPath(uri)
+			var pkgCtx = _getPkgContext(filePath)
+			var analyzed = lspAnalyzeDocument(filePath, text, pkgCtx, true)
+			if analyzed.sources.count > 0 {
+				_sourcesCache[uri] = analyzed.sources
+				return analyzed.sources
+			}
+		}
+		if _sourcesCache.has(uri) {
+			return _sourcesCache[uri]
+		}
+		return []
+	}
+
 	func _publishDiagnostics(uri String, text String) {
 		var diags [Any] = []
 		var filePath = _uriToPath(uri)
-		var bytes = _stringToBytes(text)
-		var node = Parser.parse(bytes, false)
-		if node != null {
-			var pkgCtx = _getPkgContext(filePath)
-			var res = analyzeWithDiagnostics(node, filePath, AstStage.typeCheck, null, pkgCtx.repoDirs, pkgCtx.packageRoots)
-			var srcs = _collectAnalysisSources(res)
-			if srcs.count > 0 {
-				_sourcesCache[uri] = srcs
-			}
-			for e in res.errors {
-				if e.filePath.count > 0 && e.filePath != filePath { continue }
-				var d [String: Any] = [
-					"range": _lspRange(e.range),
-					"severity": 1,
-					"source": "nira",
-					"message": e.message,
-				]
-				diags.append(d)
-			}
+		var pkgCtx = _getPkgContext(filePath)
+		var analyzed = lspAnalyzeDocument(filePath, text, pkgCtx, false)
+		if analyzed.sources.count > 0 {
+			_sourcesCache[uri] = analyzed.sources
+		}
+		for e in analyzed.errors {
+			if e.filePath.count > 0 && e.filePath != filePath { continue }
+			var d [String: Any] = [
+				"range": lspRange(e.range),
+				"severity": 1,
+				"source": "nira",
+				"message": e.message,
+			]
+			diags.append(d)
 		}
 		var params [String: Any] = [
 			"uri": uri,
 			"diagnostics": diags,
 		]
 		_sendNotification("textDocument/publishDiagnostics", params)
+	}
+
+	func _extractTextDocPos(params [String: Any]) (ok Bool, uri String, line Int, ch Int) {
+		if !params.has("textDocument") || !params.has("position") {
+			return (ok: false, uri: "", line: 0, ch: 0)
+		}
+		var td = params["textDocument"]
+		var pos = params["position"]
+		if !(td is [String: Any]) || !(pos is [String: Any]) {
+			return (ok: false, uri: "", line: 0, ch: 0)
+		}
+		var uriAny = td["uri"]
+		var lineAny = pos["line"]
+		var chAny = pos["character"]
+		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
+			return (ok: false, uri: "", line: 0, ch: 0)
+		}
+		if !_docs.has(uriAny) {
+			return (ok: false, uri: "", line: 0, ch: 0)
+		}
+		return (ok: true, uri: uriAny, line: lineAny, ch: chAny)
 	}
 
 	func _handleInitialize(id Any, params [String: Any]) {
@@ -206,8 +200,10 @@ class _LspServer {
 			"triggerCharacters": triggers,
 		]
 		var sigTriggers [Any] = ["(", ","]
+		var sigRetriggers [Any] = [","]
 		var sigOpts [String: Any] = [
 			"triggerCharacters": sigTriggers,
+			"retriggerCharacters": sigRetriggers,
 		]
 		var caps [String: Any] = [
 			"textDocumentSync": syncOpts,
@@ -228,156 +224,18 @@ class _LspServer {
 		_sendResponse(id, result)
 	}
 
-	func _collectDocumentSymbols(uri String) [Any] {
-		var syms [Any] = []
-		if !_docs.has(uri) { return syms }
-		var text = _docs[uri]
-		var node = Parser.parse(_stringToBytes(text), false)
-		if node == null || !(node is Source) { return syms }
-		var src = node as Source
-		for st in src.body {
-			var name = ""
-			var kind = 13
-			var detail = ""
-			if st is FuncDecl {
-				name = st.name
-				kind = 12
-				detail = "func"
-			} else if st is ClassDecl {
-				name = st.name
-				kind = 5
-				detail = "class"
-			} else if st is StructDecl {
-				name = st.name
-				kind = 23
-				detail = "struct"
-			} else if st is InterfaceDecl {
-				name = st.name
-				kind = 11
-				detail = "interface"
-			} else if st is EnumDecl {
-				name = st.name
-				kind = 10
-				detail = "enum"
-			} else if st is UnionDecl {
-				name = st.name
-				kind = 23
-				detail = "union"
-			} else if st is TypeAliasDecl {
-				name = st.name
-				kind = 26
-				detail = "typealias"
-			} else if st is Decl {
-				name = st.symbol
-				kind = 13
-				detail = "var"
-			}
-			if name.count > 0 {
-				var rObj = _lspRange(st.range)
-				var symObj [String: Any] = [
-					"name": name,
-					"detail": detail,
-					"kind": kind,
-					"range": rObj,
-					"selectionRange": rObj,
-				]
-				syms.append(symObj)
-			}
-		}
-		return syms
-	}
-
-	func _tokenAtPos(text String, line Int, ch Int) String {
-		var tokens = lex(_stringToBytes(text))
-		for t in tokens {
-			if t.kind != TokenKind.symbol { continue }
-			var r = t.range
-			if r.start.line <= line && r.end.line >= line {
-				if (r.start.line < line || r.start.column <= ch) &&
-					(r.end.line > line || r.end.column >= ch) {
-					return t.content
-				}
-			}
-		}
-		return ""
-	}
-
-	func _findDeclInSource(src Source, name String) (found Bool, detail String, range Range) {
-		for st in src.body {
-			if st is FuncDecl && st.name == name {
-				return (found: true, detail: "func \{st.name}(...)", range: st.range)
-			} else if st is ClassDecl && st.name == name {
-				return (found: true, detail: "class \{st.name}", range: st.range)
-			} else if st is StructDecl && st.name == name {
-				return (found: true, detail: "struct \{st.name}", range: st.range)
-			} else if st is InterfaceDecl && st.name == name {
-				return (found: true, detail: "interface \{st.name}", range: st.range)
-			} else if st is EnumDecl && st.name == name {
-				return (found: true, detail: "enum \{st.name}", range: st.range)
-			} else if st is TypeAliasDecl && st.name == name {
-				return (found: true, detail: "typealias \{st.name}", range: st.range)
-			} else if st is Decl && st.symbol == name {
-				return (found: true, detail: "var \{st.symbol}", range: st.range)
-			}
-		}
-		return (found: false, detail: "", range: Range())
-	}
-
-	func _getSources(uri String) [Source] {
-		if _docs.has(uri) {
-			var text = _docs[uri]
-			var filePath = _uriToPath(uri)
-			var node = Parser.parse(_stringToBytes(text), false)
-			if node == null {
-				var sanitized = lspSanitizeIncompleteText(text)
-				node = Parser.parse(_stringToBytes(sanitized), false)
-			}
-			if node != null && node is Source {
-				var pkgCtx = _getPkgContext(filePath)
-				var res = analyzeWithDiagnostics(node, filePath, AstStage.typeCheck, null, pkgCtx.repoDirs, pkgCtx.packageRoots)
-				var srcs = _collectAnalysisSources(res)
-				if srcs.count > 0 {
-					_sourcesCache[uri] = srcs
-					return srcs
-				}
-				return [node as Source]
-			}
-		}
-		if _sourcesCache.has(uri) {
-			return _sourcesCache[uri]
-		}
-		return []
-	}
-
 	func _handleHover(id Any, params [String: Any]) {
-		if !params.has("textDocument") || !params.has("position") {
+		var req = _extractTextDocPos(params)
+		if !req.ok {
 			_sendResponse(id, null)
 			return
 		}
-		var td = params["textDocument"]
-		var pos = params["position"]
-		if !(td is [String: Any]) || !(pos is [String: Any]) {
-			_sendResponse(id, null)
-			return
-		}
-		var uriAny = td["uri"]
-		var lineAny = pos["line"]
-		var chAny = pos["character"]
-		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
-			_sendResponse(id, null)
-			return
-		}
-		if !_docs.has(uriAny) {
-			_sendResponse(id, null)
-			return
-		}
-		var text = _docs[uriAny]
-		var srcs = _getSources(uriAny)
+		var srcs = _getSources(req.uri)
 		if srcs.count == 0 {
 			_sendResponse(id, null)
 			return
 		}
-		var info = lspFindHoverInfo(srcs, text, lineAny, chAny)
+		var info = lspFindHoverInfo(srcs, _docs[req.uri], req.line, req.ch)
 		if !info.found {
 			_sendResponse(id, null)
 			return
@@ -388,47 +246,30 @@ class _LspServer {
 		]
 		var res [String: Any] = [
 			"contents": contents,
-			"range": _lspRange(info.range),
+			"range": lspRange(info.range),
 		]
 		_sendResponse(id, res)
 	}
 
 	func _handleDefinition(id Any, params [String: Any]) {
-		if !params.has("textDocument") || !params.has("position") {
+		var req = _extractTextDocPos(params)
+		if !req.ok {
 			_sendResponse(id, null)
 			return
 		}
-		var td = params["textDocument"]
-		var pos = params["position"]
-		if !(td is [String: Any]) || !(pos is [String: Any]) {
-			_sendResponse(id, null)
-			return
-		}
-		var uriAny = td["uri"]
-		var lineAny = pos["line"]
-		var chAny = pos["character"]
-		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
-			_sendResponse(id, null)
-			return
-		}
-		if !_docs.has(uriAny) {
-			_sendResponse(id, null)
-			return
-		}
-		var text = _docs[uriAny]
-		var srcs = _getSources(uriAny)
+		var srcs = _getSources(req.uri)
 		if srcs.count == 0 {
 			_sendResponse(id, null)
 			return
 		}
-		var info = lspFindHoverInfo(srcs, text, lineAny, chAny)
+		var info = lspFindHoverInfo(srcs, _docs[req.uri], req.line, req.ch)
 		if !info.found {
 			_sendResponse(id, null)
 			return
 		}
 		var loc [String: Any] = [
-			"uri": uriAny,
-			"range": _lspRange(info.range),
+			"uri": req.uri,
+			"range": lspRange(info.range),
 		]
 		_sendResponse(id, loc)
 	}
@@ -462,30 +303,13 @@ class _LspServer {
 	}
 
 	func _handleSignatureHelp(id Any, params [String: Any]) {
-		if !params.has("textDocument") || !params.has("position") {
+		var req = _extractTextDocPos(params)
+		if !req.ok {
 			_sendResponse(id, null)
 			return
 		}
-		var td = params["textDocument"]
-		var pos = params["position"]
-		if !(td is [String: Any]) || !(pos is [String: Any]) {
-			_sendResponse(id, null)
-			return
-		}
-		var uriAny = td["uri"]
-		var lineAny = pos["line"]
-		var chAny = pos["character"]
-		if !(uriAny is String) || !(lineAny is Int) || !(chAny is Int) {
-			_sendResponse(id, null)
-			return
-		}
-		if !_docs.has(uriAny) {
-			_sendResponse(id, null)
-			return
-		}
-		var text = _docs[uriAny]
-		var srcs = _getSources(uriAny)
-		var res = lspBuildSignatureHelp(srcs, text, lineAny, chAny)
+		var srcs = _getSources(req.uri)
+		var res = lspBuildSignatureHelp(srcs, _docs[req.uri], req.line, req.ch)
 		_sendResponse(id, res)
 	}
 
@@ -567,12 +391,12 @@ class _LspServer {
 			return 0
 		}
 		if methodAny == "textDocument/documentSymbol" {
-			if hasId && params.has("textDocument") {
+			if params.has("textDocument") {
 				var td = params["textDocument"]
 				if td is [String: Any] && td.has("uri") {
 					var uri = td["uri"]
-					if uri is String {
-						_sendResponse(idVal, _collectDocumentSymbols(uri))
+					if uri is String && _docs.has(uri) {
+						_sendResponse(idVal, lspCollectDocumentSymbols(_docs[uri]))
 						return 0
 					}
 				}
@@ -620,6 +444,3 @@ class _LspServer {
 
 var server = _LspServer()
 var code = server.run()
-if code != 0 {
-	OS.exit(code)
-}

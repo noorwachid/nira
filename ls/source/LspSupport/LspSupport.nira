@@ -1,41 +1,7 @@
 import Platform
 import Parser
 import Analyzer
-import Package
-
-func lspSanitizeIncompleteText(text String) String {
-	var out = ""
-	var lineStart = 0
-	var i = 0
-	while i <= text.count {
-		if i == text.count || text[i] == '\n' {
-			var line = text.slice(lineStart, i)
-			var end = line.count
-			while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r') {
-				end -= 1
-			}
-			if !(end > 0 && line[end - 1] == '.') {
-				out.append(line)
-			}
-			if i < text.count {
-				out.appendByte('\n')
-			}
-			lineStart = i + 1
-		}
-		i += 1
-	}
-	return out
-}
-
-func lspStringToBytes(s String) [Byte] {
-	var out [Byte] = []
-	var i = 0
-	while i < s.count {
-		out.append(s[i])
-		i += 1
-	}
-	return out
-}
+import LspWorkspace
 
 func lspRange(r Range) [String: Any] {
 	var startObj [String: Any] = [
@@ -53,6 +19,10 @@ func lspRange(r Range) [String: Any] {
 	return out
 }
 
+func lspPosBefore(p Pos, line Int, ch Int) Bool {
+	return p.line < line || (p.line == line && p.column < ch)
+}
+
 func lspPosBeforeOrAt(p Pos, line Int, ch Int) Bool {
 	return p.line < line || (p.line == line && p.column <= ch)
 }
@@ -62,123 +32,6 @@ func lspPosInRange(r Range, line Int, ch Int) Bool {
 	if r.start.line == line && r.start.column > ch { return false }
 	if r.end.line == line && r.end.column < ch { return false }
 	return true
-}
-
-class LspPkgContext {
-	var pkgDir String
-	var repoDirs [String]
-	var packageRoots [String: String]
-
-	create() {
-		self.pkgDir = ""
-		self.repoDirs = []
-		self.packageRoots = [:]
-	}
-}
-
-func _findNearestPackageWk(startDir String) (pkgDir String, wkPath String) {
-	var cur = startDir
-	var depth = 0
-	while cur.count > 0 && depth < 16 {
-		var cand = joinPackagePath(cur, "package.wk")
-		if OS.getFileModifiedTime(cand) >= 0 {
-			return (pkgDir: cur, wkPath: cand)
-		}
-		var parent = getParentDirectory(cur)
-		if parent.count == 0 || parent == cur { break }
-		cur = parent
-		depth += 1
-	}
-	return (pkgDir: "", wkPath: "")
-}
-
-func _resolveDepsRecursive(
-	manifest PackageManifest,
-	searchRepos [String],
-	visited [String: Bool],
-	vendorCache [String: String],
-	out LspPkgContext
-) [String: String] {
-	var cache = vendorCache
-	for depId in manifest.dependencies {
-		if visited.has(depId) { continue }
-		visited[depId] = true
-
-		var depDir = ""
-		if cache.has(depId) {
-			var cachedDir = cache[depId]
-			if OS.getFileModifiedTime(joinPackagePath(cachedDir, "package.wk")) >= 0 {
-				depDir = cachedDir
-			}
-		}
-		if depDir.count == 0 {
-			cache = scanRepositoriesForVendors(searchRepos, cache)
-			if cache.has(depId) {
-				depDir = cache[depId]
-			}
-		}
-		if depDir.count == 0 { continue }
-
-		var depWk = joinPackagePath(depDir, "package.wk")
-		var depManifest = parsePackageWkFile(depWk, depDir) or {
-			continue
-		}
-		if depManifest.sources.count > 0 {
-			var depSrc = joinPackagePath(depDir, depManifest.sources[0])
-			out.packageRoots[depId] = depSrc
-			out.repoDirs.append(depSrc)
-		}
-		var subRepos [String] = []
-		for r in searchRepos { subRepos.append(r) }
-		for r in depManifest.repositories {
-			subRepos.append(joinPackagePath(depDir, r))
-		}
-		cache = _resolveDepsRecursive(depManifest, subRepos, visited, cache, out)
-	}
-	return cache
-}
-
-func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
-	var out = LspPkgContext()
-	var startDir = if filePath.count > 0: getParentDirectory(filePath) else: rootDir
-	if startDir.count == 0 { startDir = rootDir }
-	if startDir.count == 0 { return out }
-
-	var found = _findNearestPackageWk(startDir)
-	if found.wkPath.count == 0 && rootDir.count > 0 && rootDir != startDir {
-		found = _findNearestPackageWk(rootDir)
-	}
-	if found.wkPath.count == 0 { return out }
-
-	out.pkgDir = found.pkgDir
-	var manifest = parsePackageWkFile(found.wkPath, found.pkgDir) or {
-		return out
-	}
-
-	var searchRepos [String] = []
-	for s in manifest.sources {
-		var sp = joinPackagePath(found.pkgDir, s)
-		if isDirectory(sp) {
-			searchRepos.append(sp)
-			out.repoDirs.append(sp)
-		} else {
-			var spDir = getParentDirectory(sp)
-			if spDir.count > 0 && isDirectory(spDir) {
-				searchRepos.append(spDir)
-				out.repoDirs.append(spDir)
-			}
-		}
-	}
-	for r in manifest.repositories {
-		var rp = joinPackagePath(found.pkgDir, r)
-		searchRepos.append(rp)
-		out.repoDirs.append(rp)
-	}
-
-	var visited [String: Bool] = [:]
-	var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
-	_resolveDepsRecursive(manifest, searchRepos, visited, vendorCache, out)
-	return out
 }
 
 func lspTypeLiteralToString(tl TypeLiteral?) String {
@@ -772,13 +625,35 @@ func lspBuildCompletionItems(sources [Source], text String, line Int, ch Int) [A
 	return items
 }
 
+func _sigParamsFromFunc(fn FuncDecl) [Any] {
+	var paramLabels [Any] = []
+	for p in fn.params {
+		var pt = lspTypeLiteralToString(p.typeLiteral)
+		var pl = if pt.count > 0: "\{p.name} \{pt}" else: p.name
+		var po [String: Any] = ["label": pl]
+		paramLabels.append(po)
+	}
+	return paramLabels
+}
+
+func _sigParamsFromCreate(cr CreateDecl) [Any] {
+	var paramLabels [Any] = []
+	for p in cr.params {
+		var pt = lspTypeLiteralToString(p.typeLiteral)
+		var pl = if pt.count > 0: "\{p.name} \{pt}" else: p.name
+		var po [String: Any] = ["label": pl]
+		paramLabels.append(po)
+	}
+	return paramLabels
+}
+
 func lspBuildSignatureHelp(sources [Source], text String, line Int, ch Int) Any {
 	if sources.count == 0 { return null }
 	var tokens = lex(lspStringToBytes(text))
 	var before [Token] = []
 	for t in tokens {
 		if t.kind == TokenKind.newline { continue }
-		if lspPosBeforeOrAt(t.range.start, line, ch) {
+		if lspPosBefore(t.range.start, line, ch) {
 			before.append(t)
 		} else {
 			break
@@ -820,47 +695,43 @@ func lspBuildSignatureHelp(sources [Source], text String, line Int, ch Int) Any 
 			for m in lspCollectTypeMembers(sources, recvType) {
 				if m is FuncDecl && m.name == calleeTok.content {
 					sigLabel = lspFormatFuncSig(m)
-					for p in m.params {
-						var pt = lspTypeLiteralToString(p.typeLiteral)
-						var pl = if pt.count > 0: "\{p.name} \{pt}" else: p.name
-						var po [String: Any] = ["label": pl]
-						paramLabels.append(po)
-					}
+					paramLabels = _sigParamsFromFunc(m)
 					break
 				}
 			}
 		}
 	} else {
-		for src in sources {
-			for st in src.body {
-				if st is FuncDecl && st.name == calleeTok.content {
-					sigLabel = lspFormatFuncSig(st)
-					for p in st.params {
-						var pt = lspTypeLiteralToString(p.typeLiteral)
-						var pl = if pt.count > 0: "\{p.name} \{pt}" else: p.name
-						var po [String: Any] = ["label": pl]
-						paramLabels.append(po)
-					}
+		if scope.enclosingType.count > 0 {
+			for m in lspCollectTypeMembers(sources, scope.enclosingType) {
+				if m is FuncDecl && m.name == calleeTok.content {
+					sigLabel = lspFormatFuncSig(m)
+					paramLabels = _sigParamsFromFunc(m)
 					break
 				}
-				if (st is StructDecl || st is ClassDecl) && (if st is StructDecl: st.name else: (st as ClassDecl).name) == calleeTok.content {
-					var members = if st is StructDecl: st.members else: (st as ClassDecl).members
-					for m in members {
-						if m is CreateDecl {
-							sigLabel = lspFormatCreateSig(calleeTok.content, m)
-							for p in m.params {
-								var pt = lspTypeLiteralToString(p.typeLiteral)
-								var pl = if pt.count > 0: "\{p.name} \{pt}" else: p.name
-								var po [String: Any] = ["label": pl]
-								paramLabels.append(po)
-							}
-							break
-						}
-					}
-					if sigLabel.count > 0 { break }
-				}
 			}
-			if sigLabel.count > 0 { break }
+		}
+		if sigLabel.count == 0 {
+			for src in sources {
+				for st in src.body {
+					if st is FuncDecl && st.name == calleeTok.content {
+						sigLabel = lspFormatFuncSig(st)
+						paramLabels = _sigParamsFromFunc(st)
+						break
+					}
+					if (st is StructDecl || st is ClassDecl) && (if st is StructDecl: st.name else: (st as ClassDecl).name) == calleeTok.content {
+						var members = if st is StructDecl: st.members else: (st as ClassDecl).members
+						for m in members {
+							if m is CreateDecl {
+								sigLabel = lspFormatCreateSig(calleeTok.content, m)
+								paramLabels = _sigParamsFromCreate(m)
+								break
+							}
+						}
+						if sigLabel.count > 0 { break }
+					}
+				}
+				if sigLabel.count > 0 { break }
+			}
 		}
 	}
 
@@ -955,4 +826,61 @@ func lspFindHoverInfo(sources [Source], text String, line Int, ch Int) (found Bo
 		}
 	}
 	return (found: false, detail: "", range: Range())
+}
+
+func lspCollectDocumentSymbols(text String) [Any] {
+	var syms [Any] = []
+	var node = Parser.parse(lspStringToBytes(text), false)
+	if node == null || !(node is Source) { return syms }
+	var src = node as Source
+	for st in src.body {
+		var name = ""
+		var kind = 13
+		var detail = ""
+		if st is FuncDecl {
+			name = st.name
+			kind = 12
+			detail = "func"
+		} else if st is ClassDecl {
+			name = st.name
+			kind = 5
+			detail = "class"
+		} else if st is StructDecl {
+			name = st.name
+			kind = 23
+			detail = "struct"
+		} else if st is InterfaceDecl {
+			name = st.name
+			kind = 11
+			detail = "interface"
+		} else if st is EnumDecl {
+			name = st.name
+			kind = 10
+			detail = "enum"
+		} else if st is UnionDecl {
+			name = st.name
+			kind = 23
+			detail = "union"
+		} else if st is TypeAliasDecl {
+			name = st.name
+			kind = 26
+			detail = "typealias"
+		} else if st is Decl {
+			name = st.symbol
+			kind = 13
+			detail = "var"
+		}
+		if name.count > 0 {
+			var rObj = lspRange(st.range)
+			var symObj [String: Any] = [
+				"name": name,
+				"detail": detail,
+				"kind": kind,
+				"range": rObj,
+				"selectionRange": rObj,
+			]
+			syms.append(symObj)
+		}
+	}
+	return syms
 }

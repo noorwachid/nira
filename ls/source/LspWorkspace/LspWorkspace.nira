@@ -1,0 +1,238 @@
+import Platform
+import Parser
+import Analyzer
+import Package
+
+class LspPkgContext {
+	var pkgDir String
+	var repoDirs [String]
+	var packageRoots [String: String]
+
+	create() {
+		self.pkgDir = ""
+		self.repoDirs = []
+		self.packageRoots = [:]
+	}
+}
+
+class LspAnalyzedDoc {
+	var sources [Source]
+	var errors [SemanticError]
+
+	create(sources [Source], errors [SemanticError]) {
+		self.sources = sources
+		self.errors = errors
+	}
+}
+
+func lspStringToBytes(s String) [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < s.count {
+		out.append(s[i])
+		i += 1
+	}
+	return out
+}
+
+func _findNearestPackageWk(startDir String) (pkgDir String, wkPath String) {
+	var cur = startDir
+	var depth = 0
+	while cur.count > 0 && depth < 16 {
+		var cand = joinPackagePath(cur, "package.wk")
+		if OS.getFileModifiedTime(cand) >= 0 {
+			return (pkgDir: cur, wkPath: cand)
+		}
+		var parent = getParentDirectory(cur)
+		if parent.count == 0 || parent == cur { break }
+		cur = parent
+		depth += 1
+	}
+	return (pkgDir: "", wkPath: "")
+}
+
+func _resolveDepsRecursive(
+	manifest PackageManifest,
+	searchRepos [String],
+	visited [String: Bool],
+	vendorCache [String: String],
+	out LspPkgContext
+) [String: String] {
+	var cache = vendorCache
+	for depId in manifest.dependencies {
+		if visited.has(depId) { continue }
+		visited[depId] = true
+
+		var depDir = ""
+		if cache.has(depId) {
+			var cachedDir = cache[depId]
+			if OS.getFileModifiedTime(joinPackagePath(cachedDir, "package.wk")) >= 0 {
+				depDir = cachedDir
+			}
+		}
+		if depDir.count == 0 {
+			cache = scanRepositoriesForVendors(searchRepos, cache)
+			if cache.has(depId) {
+				depDir = cache[depId]
+			}
+		}
+		if depDir.count == 0 { continue }
+
+		var depWk = joinPackagePath(depDir, "package.wk")
+		var depManifest = parsePackageWkFile(depWk, depDir) or {
+			continue
+		}
+		if depManifest.sources.count > 0 {
+			var depSrc = joinPackagePath(depDir, depManifest.sources[0])
+			out.packageRoots[depId] = depSrc
+			out.repoDirs.append(depSrc)
+		}
+		var subRepos [String] = []
+		for r in searchRepos { subRepos.append(r) }
+		for r in depManifest.repositories {
+			subRepos.append(joinPackagePath(depDir, r))
+		}
+		cache = _resolveDepsRecursive(depManifest, subRepos, visited, cache, out)
+	}
+	return cache
+}
+
+func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
+	var out = LspPkgContext()
+	var startDir = if filePath.count > 0: getParentDirectory(filePath) else: rootDir
+	if startDir.count == 0 { startDir = rootDir }
+	if startDir.count == 0 { return out }
+
+	var found = _findNearestPackageWk(startDir)
+	if found.wkPath.count == 0 && rootDir.count > 0 && rootDir != startDir {
+		found = _findNearestPackageWk(rootDir)
+	}
+	if found.wkPath.count == 0 { return out }
+
+	out.pkgDir = found.pkgDir
+	var manifest = parsePackageWkFile(found.wkPath, found.pkgDir) or {
+		return out
+	}
+
+	var searchRepos [String] = []
+	for s in manifest.sources {
+		var sp = joinPackagePath(found.pkgDir, s)
+		if isDirectory(sp) {
+			searchRepos.append(sp)
+			out.repoDirs.append(sp)
+		} else {
+			var spDir = getParentDirectory(sp)
+			if spDir.count > 0 && isDirectory(spDir) {
+				searchRepos.append(spDir)
+				out.repoDirs.append(spDir)
+			}
+		}
+	}
+	for r in manifest.repositories {
+		var rp = joinPackagePath(found.pkgDir, r)
+		searchRepos.append(rp)
+		out.repoDirs.append(rp)
+	}
+
+	var visited [String: Bool] = [:]
+	var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
+	_resolveDepsRecursive(manifest, searchRepos, visited, vendorCache, out)
+	return out
+}
+
+func _lineHasIncompleteCallOrDot(line String) Bool {
+	var end = line.count
+	while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r') {
+		end -= 1
+	}
+	if end == 0 { return false }
+	var last = line[end - 1]
+	if last == '.' || last == ',' { return true }
+	var parenDepth = 0
+	var i = 0
+	while i < end {
+		if line[i] == '(' { parenDepth += 1 }
+		else if line[i] == ')' && parenDepth > 0 { parenDepth -= 1 }
+		i += 1
+	}
+	return parenDepth > 0
+}
+
+func lspSanitizeIncompleteText(text String) String {
+	var out = ""
+	var lineStart = 0
+	var i = 0
+	while i <= text.count {
+		if i == text.count || text[i] == '\n' {
+			var line = text.slice(lineStart, i)
+			if !_lineHasIncompleteCallOrDot(line) {
+				out.append(line)
+			}
+			if i < text.count {
+				out.appendByte('\n')
+			}
+			lineStart = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func lspAnalyzeDocument(
+	filePath String,
+	text String,
+	pkgCtx LspPkgContext,
+	allowSanitize Bool
+) LspAnalyzedDoc {
+	var node = Parser.parse(lspStringToBytes(text), false)
+	if node == null && allowSanitize {
+		var sanitized = lspSanitizeIncompleteText(text)
+		node = Parser.parse(lspStringToBytes(sanitized), false)
+	}
+	if node == null || !(node is Source) {
+		return LspAnalyzedDoc([], [])
+	}
+
+	var baseDir = if filePath.count > 0: getParentDirectory(filePath) else: pkgCtx.pkgDir
+	var inputs [ModuleSourceInput] = [ModuleSourceInput(filePath, node, [])]
+
+	if baseDir.count > 0 && isDirectory(baseDir) {
+		var entries = OS.listDirectory(baseDir)
+		for entry in entries {
+			if !entry.endsWith(".nira") { continue }
+			var sibPath = joinPackagePath(baseDir, entry)
+			if sibPath == filePath { continue }
+			var sibBytes = OS.readFile(sibPath)
+			if sibBytes.count == 0 { continue }
+			var sibNode = Parser.parse(sibBytes, false)
+			if sibNode != null {
+				inputs.append(ModuleSourceInput(sibPath, sibNode, []))
+			}
+		}
+	}
+
+	var modRes = analyzeModuleWithDiagnostics(
+		inputs,
+		baseDir,
+		AstStage.typeCheck,
+		null,
+		pkgCtx.repoDirs,
+		pkgCtx.packageRoots
+	)
+
+	var srcs [Source] = []
+	for f in modRes.files {
+		if f.root != null && f.root is Source {
+			srcs.append(f.root as Source)
+		}
+	}
+	for imp in modRes.importedFiles {
+		if imp.root != null && imp.root is Source {
+			srcs.append(imp.root as Source)
+		}
+	}
+	if srcs.count == 0 {
+		srcs.append(node as Source)
+	}
+	return LspAnalyzedDoc(srcs, modRes.errors)
+}
