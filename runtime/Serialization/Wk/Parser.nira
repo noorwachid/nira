@@ -47,7 +47,7 @@ class _WkParser {
 	}
 
 	func _isIdentStart(b Byte) Bool {
-		return (b >= 'a' && b <= 'z') || b == '_'
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
 	}
 
 	func _isIdentChar(b Byte) Bool {
@@ -271,10 +271,9 @@ class _WkParser {
 				var v Any = items
 				return v
 			}
-			if b != ',' {
-				return _fail("expected ',' or ']' in list")
+			if b == ',' {
+				_pos += 1
 			}
-			_pos += 1
 		}
 		var v Any = items
 		return v
@@ -348,15 +347,14 @@ class _WkParser {
 				var v Any = map
 				return v
 			}
-			if b != ',' {
-				return _fail("expected ',' or closing delimiter")
-			}
-			_pos += 1
-			_skipWhitespaceAndComments()
-			if !_isAtEnd() && _peek() == closeCh {
+			if b == ',' {
 				_pos += 1
-				var v Any = map
-				return v
+				_skipWhitespaceAndComments()
+				if !_isAtEnd() && _peek() == closeCh {
+					_pos += 1
+					var v Any = map
+					return v
+				}
 			}
 			var k = _parseKey(isParen)!
 			_skipWhitespaceAndComments()
