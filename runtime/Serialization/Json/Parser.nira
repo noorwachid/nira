@@ -1,6 +1,6 @@
 import OS
 
-class JsonError : Error {
+class JsonError: Error {
 	var offset Int
 
 	create(message String, offset Int = -1) {

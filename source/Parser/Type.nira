@@ -3,13 +3,13 @@ open class Type {
 	}
 }
 
-class UnknownType : Type {
+class UnknownType: Type {
 	create() {
 		base()
 	}
 }
 
-class UnitType : Type {
+class UnitType: Type {
 	var symbol String
 
 	create(symbol String) {
@@ -18,7 +18,7 @@ class UnitType : Type {
 	}
 }
 
-class MemberType : Type {
+class MemberType: Type {
 	var baseType Type
 	var member String
 
@@ -29,7 +29,7 @@ class MemberType : Type {
 	}
 }
 
-class GenericType : Type {
+class GenericType: Type {
 	var baseType Type
 	var args [Type]
 
@@ -40,7 +40,7 @@ class GenericType : Type {
 	}
 }
 
-class OptionalType : Type {
+class OptionalType: Type {
 	var inner Type
 
 	create(inner Type) {
@@ -49,7 +49,7 @@ class OptionalType : Type {
 	}
 }
 
-class ErrorType : Type {
+class ErrorType: Type {
 	var inner Type?
 
 	create(inner Type?) {
@@ -58,7 +58,7 @@ class ErrorType : Type {
 	}
 }
 
-class ArrayType : Type {
+class ArrayType: Type {
 	var element Type
 
 	create(element Type) {
@@ -67,7 +67,7 @@ class ArrayType : Type {
 	}
 }
 
-class HashTableType : Type {
+class HashTableType: Type {
 	var key Type
 	var value Type
 
@@ -78,7 +78,7 @@ class HashTableType : Type {
 	}
 }
 
-class ParenType : Type {
+class ParenType: Type {
 	var inner Type
 
 	create(inner Type) {
@@ -99,7 +99,7 @@ class TupleTypeElement {
 	}
 }
 
-class TupleType : Type {
+class TupleType: Type {
 	var elements [TupleTypeElement]
 
 	create(elements [TupleTypeElement]) {
@@ -108,7 +108,7 @@ class TupleType : Type {
 	}
 }
 
-class ClosureType : Type {
+class ClosureType: Type {
 	var params [Type]
 	var returnType Type
 
@@ -119,7 +119,7 @@ class ClosureType : Type {
 	}
 }
 
-class ConstIntType : Type {
+class ConstIntType: Type {
 	var value Int
 
 	create(value Int) {

@@ -1,6 +1,6 @@
 import Parser
 
-class _CandidateCollector : AstWalker {
+class _CandidateCollector: AstWalker {
 	var owner PassEscape
 
 	create(owner PassEscape) {

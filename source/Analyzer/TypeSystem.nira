@@ -693,6 +693,18 @@ class TypeSystem {
 		return mt.baseType is UnitType && mt.baseType.symbol == "C" && mt.member == "Bool"
 	}
 
+	func isCPointerType(t Type?) Bool {
+		if t == null { return false }
+		if t is MemberType && t.baseType is UnitType && t.baseType.symbol == "C" && t.member == "AnyPointer" {
+			return true
+		}
+		if t is GenericType && t.baseType is MemberType && t.baseType.baseType is UnitType &&
+			t.baseType.baseType.symbol == "C" && t.baseType.member == "Pointer" {
+			return true
+		}
+		return false
+	}
+
 	func isAssignable(target Type?, value Type?, valueNode Node? = null) Bool {
 		if target == null || value == null { return false }
 		var ct = canonicalizeType(target)
@@ -701,6 +713,7 @@ class TypeSystem {
 
 		if ct is UnknownType || cv is UnknownType { return true }
 		if typeEquals(ct, cv) { return true }
+		if isCPointerType(ct) && typeEquals(cv, ctx.typeNull) { return true }
 		if isAnyType(ct) {
 			return !isVoidType(cv) && !isErrorType(cv)
 		}

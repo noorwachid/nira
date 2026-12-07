@@ -4,7 +4,7 @@ open class Base {
         self.x = 7
     }
 }
-class Derived : Base {
+class Derived: Base {
     var y Int
     create() {
         self.y = 9

@@ -212,7 +212,7 @@ func _collectModuleImportPaths(baseDir String, prefix [String]) [[String]] {
 			break
 		}
 	}
-	if hasNira && prefix.count > 1 {
+	if hasNira && prefix.count >= 1 {
 		out.append(prefix)
 	}
 	for e in entries {
@@ -263,15 +263,46 @@ func _resolvePackageDeps(
 			return false
 		}
 		var depSrc = ""
-		if depManifest.sources.count > 0 {
+		if depManifest.pkgType != "c" && depManifest.sources.count > 0 {
 			depSrc = joinPackagePath(depDir, depManifest.sources[0])
 			rctx.packageRoots[depId] = depSrc
 			rctx.depRepoDirs.append(depSrc)
 		}
 		for lib in depManifest.c.libraries { rctx.cCfg.libraries.append(lib) }
 		for inc in depManifest.c.includeDirectories { rctx.cCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
-		for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 		for fl in depManifest.c.flags { rctx.cCfg.flags.append(fl) }
+
+		if depManifest.pkgType == "c" && depManifest.c.sources.count > 0 {
+			var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
+			if OS.getFileModifiedTime(cArchiveOut) < 0 {
+				var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
+				OS.createDirectory(cObjDir)
+				var cObjs [String] = []
+				var cIdx = 0
+				for csrc in depManifest.c.sources {
+					var fullCSrc = joinPackagePath(depDir, csrc)
+					var objPath = "\{cObjDir}/c_\{cIdx}.o"
+					var cUnitCfg = PackageCConfig()
+					for inc in depManifest.c.includeDirectories { cUnitCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
+					for inc in rctx.cCfg.includeDirectories { cUnitCfg.includeDirectories.append(inc) }
+					for fl in depManifest.c.flags { cUnitCfg.flags.append(fl) }
+					if !_compileCFileToTarget(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true) {
+						return false
+					}
+					cObjs.append(objPath)
+					cIdx += 1
+				}
+				var arArgs [String] = ["rcs", cArchiveOut]
+				for o in cObjs { arArgs.append(o) }
+				if OS.execute("ar", arArgs) != 0 { return false }
+				print("Built C library: \{cArchiveOut}")
+			}
+			var absLibDir = _normalizeAbsPath(rctx.libDir)
+			rctx.cCfg.flags.append("-L\{absLibDir}")
+			rctx.cCfg.flags.append("-l\{depManifest.output}")
+		} else {
+			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
+		}
 
 		if !_resolvePackageDeps(depManifest, searchRepos, rctx) {
 			return false
@@ -294,7 +325,7 @@ func _resolvePackageDeps(
 					depSearchRepos,
 					rctx.packageRoots,
 					rctx.externalRoots,
-					depManifest.c,
+					rctx.cCfg,
 					rctx.release,
 					rctx.debug
 				) {

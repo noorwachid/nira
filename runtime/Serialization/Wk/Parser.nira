@@ -1,6 +1,6 @@
 import OS
 
-class WkError : Error {
+class WkError: Error {
 	var offset Int
 
 	create(message String, offset Int = -1) {

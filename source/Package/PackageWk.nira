@@ -292,6 +292,8 @@ func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
 	} else {
 		if m.pkgType == "library" {
 			m.sources = ["source"]
+		} else if m.pkgType == "c" {
+			m.sources = []
 		} else {
 			m.sources = ["source/EntryPoint.nira"]
 		}

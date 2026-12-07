@@ -1,4 +1,4 @@
-class FileWriter : AsyncStateMachine<Bool> {
+class FileWriter: AsyncStateMachine<Bool> {
 	var _data String
 	var _path String
 	var _fd Int
@@ -58,7 +58,7 @@ class FileWriter : AsyncStateMachine<Bool> {
 	}
 }
 
-class FileReader : AsyncStateMachine<String> {
+class FileReader: AsyncStateMachine<String> {
 	var _content String
 	var _path String
 	var _fd Int

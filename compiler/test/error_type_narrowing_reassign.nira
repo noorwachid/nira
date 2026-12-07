@@ -5,14 +5,14 @@ open class Base {
     }
     func foo() Int { return self.x }
 }
-class Derived : Base {
+class Derived: Base {
     var y Int
     create() {
         self.y = 2
     }
     func derivedMethod() Int { return self.y }
 }
-class OtherDerived : Base {
+class OtherDerived: Base {
     var z Int
     create() {
         self.z = 3

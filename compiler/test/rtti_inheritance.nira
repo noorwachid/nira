@@ -6,19 +6,19 @@ open class A {
         self.a = 1
     }
 }
-open class B : A {
+open class B: A {
     var b Int
     create() {
         self.b = 2
     }
 }
-class C : B {
+class C: B {
     var c Int
     create() {
         self.c = 3
     }
 }
-class D : A {
+class D: A {
     var d Int
     create() {
         self.d = 4
