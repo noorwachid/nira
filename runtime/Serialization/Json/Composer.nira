@@ -1,14 +1,14 @@
-class JsonComposer {
-	var pretty Bool
-	var indentSize Int
+class _JsonComposer {
+	var _pretty Bool
+	var _indentSize Int
 
 	create(pretty Bool = false, indentSize Int = 2) {
-		self.pretty = pretty
-		self.indentSize = indentSize
+		_pretty = pretty
+		_indentSize = indentSize
 	}
 
-	func appendIndent(buf String, depth Int) String {
-		var spaces = depth * self.indentSize
+	func _appendIndent(buf String, depth Int) String {
+		var spaces = depth * _indentSize
 		var i = 0
 		while i < spaces {
 			buf.appendByte(' ')
@@ -17,7 +17,7 @@ class JsonComposer {
 		return buf
 	}
 
-	func escapeString(s String) String {
+	func _escapeString(s String) String {
 		var out = "\""
 		var hex = "0123456789abcdef"
 		var i = 0
@@ -52,10 +52,10 @@ class JsonComposer {
 	}
 
 	func compose(value Any) String! {
-		return self.composeValue(value, 0)!
+		return _composeValue(value, 0)!
 	}
 
-	func composeValue(value Any, depth Int) String! {
+	func _composeValue(value Any, depth Int) String! {
 		if value is Null {
 			return "null"
 		}
@@ -69,30 +69,30 @@ class JsonComposer {
 			return "\{value}"
 		}
 		if value is String {
-			return self.escapeString(value)
+			return _escapeString(value)
 		}
 		if value is [Any] {
 			if value.count == 0 {
 				return "[]"
 			}
 			var out = "["
-			if self.pretty { out.appendByte('\n') }
+			if _pretty { out.appendByte('\n') }
 			var i = 0
 			while i < value.count {
 				if i > 0 {
 					out.appendByte(',')
-					if self.pretty { out.appendByte('\n') }
+					if _pretty { out.appendByte('\n') }
 				}
-				if self.pretty {
-					out = self.appendIndent(out, depth + 1)
+				if _pretty {
+					out = _appendIndent(out, depth + 1)
 				}
-				var itemStr = self.composeValue(value[i], depth + 1)!
+				var itemStr = _composeValue(value[i], depth + 1)!
 				out.append(itemStr)
 				i += 1
 			}
-			if self.pretty {
+			if _pretty {
 				out.appendByte('\n')
-				out = self.appendIndent(out, depth)
+				out = _appendIndent(out, depth)
 			}
 			out.appendByte(']')
 			return out
@@ -103,30 +103,30 @@ class JsonComposer {
 				return "{}"
 			}
 			var out = "{"
-			if self.pretty { out.appendByte('\n') }
+			if _pretty { out.appendByte('\n') }
 			var i = 0
 			while i < keys.count {
 				var k = keys[i]
 				if i > 0 {
 					out.appendByte(',')
-					if self.pretty { out.appendByte('\n') }
+					if _pretty { out.appendByte('\n') }
 				}
-				if self.pretty {
-					out = self.appendIndent(out, depth + 1)
+				if _pretty {
+					out = _appendIndent(out, depth + 1)
 				}
-				out.append(self.escapeString(k))
-				if self.pretty {
+				out.append(_escapeString(k))
+				if _pretty {
 					out.append(": ")
 				} else {
 					out.appendByte(':')
 				}
-				var valStr = self.composeValue(value[k], depth + 1)!
+				var valStr = _composeValue(value[k], depth + 1)!
 				out.append(valStr)
 				i += 1
 			}
-			if self.pretty {
+			if _pretty {
 				out.appendByte('\n')
-				out = self.appendIndent(out, depth)
+				out = _appendIndent(out, depth)
 			}
 			out.appendByte('}')
 			return out
@@ -136,6 +136,6 @@ class JsonComposer {
 }
 
 func compose(value Any, pretty Bool = false) String! {
-	var composer = JsonComposer(pretty)
+	var composer = _JsonComposer(pretty)
 	return composer.compose(value)!
 }

@@ -179,6 +179,43 @@ class PassRefCount {
 		}
 	}
 
+	func hasManagedOwnedSubexpr(expr Node?) Bool {
+		if expr == null { return false }
+		if expr is NullLiteral || expr is RefAdd { return false }
+		if isManaged(expr.type) && isOwnedExpr(expr) { return true }
+		if expr is BinOp {
+			return hasManagedOwnedSubexpr(expr.left) || hasManagedOwnedSubexpr(expr.right)
+		} else if expr is UnOp {
+			return hasManagedOwnedSubexpr(expr.expr)
+		} else if expr is ParenExpr {
+			return hasManagedOwnedSubexpr(expr.expr)
+		} else if expr is TypeCheck {
+			return hasManagedOwnedSubexpr(expr.expr)
+		} else if expr is TypeCast {
+			return hasManagedOwnedSubexpr(expr.expr)
+		} else if expr is MemberAccess {
+			return hasManagedOwnedSubexpr(expr.target)
+		} else if expr is Call {
+			if hasManagedOwnedSubexpr(expr.callee) { return true }
+			for a in expr.args {
+				if hasManagedOwnedSubexpr(a) { return true }
+			}
+			return false
+		} else if expr is Subscript {
+			return hasManagedOwnedSubexpr(expr.target) || hasManagedOwnedSubexpr(expr.index)
+		} else if expr is StringInterp {
+			for p in expr.parts {
+				if hasManagedOwnedSubexpr(p) { return true }
+			}
+			return false
+		} else if expr is ErrorPropagate {
+			return hasManagedOwnedSubexpr(expr.expr)
+		} else if expr is ErrorOr {
+			return hasManagedOwnedSubexpr(expr.expr)
+		}
+		return false
+	}
+
 	func hoistOwnedSubexpr(expr Node?, state _RcHoistState) Node? {
 		if expr == null { return null }
 		if expr is NullLiteral || expr is RefAdd { return expr }
@@ -265,6 +302,32 @@ class PassRefCount {
 			if expr.op != Op.logicAnd && expr.op != Op.logicOr {
 				var nr = hoistOwnedSubexpr(expr.right, state)
 				if nr != null { expr.right = nr }
+			} else if hasManagedOwnedSubexpr(expr.right) {
+				var r = expr.range
+				var scName = nextTempName()
+				var initVal = BoolLiteral(r, expr.op == Op.logicOr)
+				initVal.type = ctx.typeBool
+				state.stmts.append(makeTempDecl(r, scName, ctx.typeBool, initVal))
+
+				var cond Node = expr.left
+				if expr.op == Op.logicOr {
+					var notCond = UnOp(r, Op.logicNot, cond)
+					notCond.type = ctx.typeBool
+					cond = notCond
+				}
+
+				var rhsState = _RcHoistState()
+				var nr = hoistOwnedSubexpr(expr.right, rhsState)
+				var rhsExpr Node = if nr != null: nr else: expr.right
+				var asg = Assign(r, makeTempId(r, scName, ctx.typeBool), rhsExpr)
+				asg.type = ctx.typeBool
+				rhsState.stmts.append(asg)
+				popTempVars(rhsState, r)
+
+				var ifNode = If(r, cond, Block(r, rhsState.stmts), null)
+				ifNode.type = ctx.typeVoid
+				state.stmts.append(ifNode)
+				return makeTempId(r, scName, ctx.typeBool)
 			}
 			return expr
 		} else if expr is UnOp {

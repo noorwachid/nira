@@ -1,0 +1,137 @@
+class CompletionLog {
+	var items [String]
+
+	create() {
+		items = []
+	}
+
+	func add(label String) {
+		items.append(label)
+	}
+}
+
+class ChunkedFileReader : AsyncStateMachine<String> {
+	var _label String
+	var _log CompletionLog
+	var _content String
+	var _path String
+	var _fd Int
+	var _buffer ByteArray
+
+	create(path String, label String, log CompletionLog) {
+		_label = label
+		_log = log
+		_content = ""
+		_path = path
+		_fd = OS.open(path, .read)
+		_buffer = ByteArray(4096)
+
+		if _fd == -1 {
+			reject("failed to open path: \{_path}")
+			return
+		}
+
+		OS.enqueueDescriptor(_fd, .read, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			OS.dequeueDescriptor(_fd)
+			OS.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		var read = OS.read(_fd, _buffer)
+		if read == -2 {
+			return
+		}
+		if read == 0 {
+			_close()
+			_log.add(_label)
+			resolve(_content)
+			return
+		}
+		if read < 0 {
+			_close()
+			reject("failed to read path: \{_path}")
+			return
+		}
+		_content.appendBytes(_buffer, read)
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+func makePayload(fill String, targetBytes Int) String {
+	var out = ""
+	while out.count < targetBytes {
+		out.append(fill)
+	}
+	return out
+}
+
+func main() {
+	var largePath = "/tmp/nira_multi_large.txt"
+	var smallPath = "/tmp/nira_multi_small.txt"
+	var medPath = "/tmp/nira_multi_med.txt"
+
+	var largeData = makePayload("L123456789", 40 * 1024)
+	var smallData = "small-payload-ok"
+	var medData = makePayload("M123456789", 12 * 1024)
+
+	if !OS.writeFile(largePath, largeData) || !OS.writeFile(smallPath, smallData) || !OS.writeFile(medPath, medData) {
+		print("FAIL writing test fixtures")
+		OS.exit(1)
+	}
+
+	var log = CompletionLog()
+
+	# Declared and awaited in order: large (1st), small (2nd), medium (3rd)
+	var pLarge = ChunkedFileReader(largePath, "large", log)
+	var pSmall = ChunkedFileReader(smallPath, "small", log)
+	var pMed = ChunkedFileReader(medPath, "medium", log)
+
+	var resLarge = await pLarge or {
+		print("FAIL large: \{error.message}")
+		OS.exit(1)
+		return
+	}
+	var resSmall = await pSmall or {
+		print("FAIL small: \{error.message}")
+		OS.exit(1)
+		return
+	}
+	var resMed = await pMed or {
+		print("FAIL med: \{error.message}")
+		OS.exit(1)
+		return
+	}
+
+	if resLarge != largeData || resSmall != smallData || resMed != medData {
+		print("FAIL content mismatch")
+		OS.exit(1)
+	}
+
+	if log.items.count != 3 {
+		print("FAIL expected 3 completions, got \{log.items.count}")
+		OS.exit(1)
+	}
+
+	if log.items[0] != "small" || log.items[1] != "medium" || log.items[2] != "large" {
+		print("FAIL unexpected completion order: [\{log.items[0]}, \{log.items[1]}, \{log.items[2]}]")
+		OS.exit(1)
+	}
+
+	print("Completion order: \{log.items[0]}, \{log.items[1]}, \{log.items[2]}")
+	print("ASYNC MULTI FILE TEST PASSED")
+}
+
+main()

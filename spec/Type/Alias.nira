@@ -10,5 +10,8 @@ typealias Closure = () -> Int
 typealias Closure1 = (Int) -> Int
 typealias Closure1A = Int -> Int
 typealias Closure2 = (Int, Int) -> Int
-typealias Generic = Awesome<T>
-typealias Generic2 = Awesome<A, B>
+class Awesome1<T> {}
+class Awesome2<A, B> {}
+
+typealias Generic<T> = Awesome1<T>
+typealias Generic2<A, B> = Awesome2<A, B>

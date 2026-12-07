@@ -202,6 +202,10 @@ class NodeWriter {
 			fieldNode("expr", node.expr)
 			fieldNode("handler", node.handler)
 			endNode()
+		} else if node is AwaitExpr {
+			beginNode(node)
+			fieldNode("expr", node.expr)
+			endNode()
 		} else if node is Decl {
 			beginNode(node)
 			fieldStr("symbol", node.symbol)
@@ -617,6 +621,7 @@ class NodeWriter {
 		if node is Subscript { return "Subscript" }
 		if node is ErrorPropagate { return "ErrorPropagate" }
 		if node is ErrorOr { return "ErrorOr" }
+		if node is AwaitExpr { return "AwaitExpr" }
 		if node is Decl { return "Decl" }
 		if node is TupleUnpackDecl { return "TupleUnpackDecl" }
 		if node is Assign { return "Assign" }

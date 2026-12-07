@@ -632,6 +632,11 @@ class PassTypeCheck {
 
 		currentReturnType = (fnType as ClosureType).returnType
 		currentCanThrow = fn.canThrow
+		var promInner = unwrapPromiseInnerType(fnScope, currentReturnType)
+		if promInner != null {
+			currentReturnType = promInner
+			currentCanThrow = true
+		}
 		inFunction = true
 		var checkedBody = checkBlockWithScope(fnScope, fn.body)
 		if checkedBody != null { fn.body = checkedBody }
@@ -1024,6 +1029,18 @@ class PassTypeCheck {
 			}
 			checkErrorOrHandler(scope, eo.handler)
 			return expr
+		} else if expr is AwaitExpr {
+			var ae = expr as AwaitExpr
+			ae.expr = checkExpr(scope, ae.expr, null)
+			var inner = unwrapPromiseInnerType(scope, ae.expr.type)
+			if inner == null {
+				ctx.reportError(ae.range, "cannot await non-promise type '\{typeToString(ae.expr.type)}'")
+				expr.type = ctx.typeUnknown
+			} else {
+				ensureMaterializedType(scope, GenericType(UnitType("AsyncStateMachine"), [inner]), ae.range)
+				expr.type = ErrorType(inner)
+			}
+			return expr
 		} else if expr is If { return checkIf(scope, expr as If, expr, expectedType) } else if expr is Switch { return checkSwitch(scope, expr as Switch, expr, expectedType) } else {
 			expr.type = ctx.typeUnknown
 			return expr
@@ -1037,6 +1054,31 @@ class PassTypeCheck {
 		errVar.type = ctx.typeError
 		hScope.define(errVar)
 		checkBlockWithScope(hScope, handler)
+	}
+
+	func unwrapPromiseInnerType(scope Scope, t Type?) Type? {
+		var curT = ctx.canonicalizeType(t, scope)
+		var curScope = scope
+		var guard = 0
+		while curT != null && guard < 32 {
+			guard += 1
+			if curT is GenericType && curT.baseType is UnitType &&
+				curT.baseType.symbol == "AsyncStateMachine" && curT.args.count == 1 {
+				return curT.args[0]
+			}
+			var sym = ctx.resolveTypeSymbol(curT, curScope)
+			if sym == null || sym.declNode == null || !(sym.declNode is ClassDecl) {
+				break
+			}
+			var cl = sym.declNode as ClassDecl
+			if cl.baseType == null || cl.baseType.type == null {
+				break
+			}
+			var ds = sym.getDeclScope()
+			if ds != null { curScope = ds }
+			curT = ctx.canonicalizeType(cl.baseType.type, curScope)
+		}
+		return null
 	}
 
 	func checkListLiteral(scope Scope, list ListLiteral, orig Node, expectedType Type?) Node {

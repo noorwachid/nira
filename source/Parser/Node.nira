@@ -385,6 +385,15 @@ class ErrorOr : Node {
 	}
 }
 
+class AwaitExpr : Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(range)
+		self.expr = expr
+	}
+}
+
 class Decl : Node {
 	var symbol String
 	var typeLiteral TypeLiteral?

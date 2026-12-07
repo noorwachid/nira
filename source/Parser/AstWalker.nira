@@ -98,6 +98,8 @@ open class AstWalker {
 		} else if expr is ErrorOr {
 			walkExpr(expr.expr)
 			walkStmt(expr.handler)
+		} else if expr is AwaitExpr {
+			walkExpr(expr.expr)
 		} else if expr is StringInterp {
 			for p in expr.parts {
 				walkExpr(p)

@@ -180,6 +180,7 @@ func _printUsage() {
 	print("  -o <path>                 Output binary (default: a.out) or C file with --c")
 	print("  -g, --debug               Include debug symbols (-g)")
 	print("  -r, --release             Build with optimizing C compiler (gcc/clang) and -O2")
+	print("  --release-with-debug-symbol  Build with -O2 and debug symbols (-g)")
 	print("  -l <lib>, --c-library <lib>  Link system C library (e.g. raylib)")
 	print("  --repository <dir>        Add module search directory (can be repeated)")
 	print("  --c, --emit-c             Emit C source code instead of compiling binary")
@@ -201,6 +202,9 @@ func _mainEntry() Int {
 			opts.debug = true
 		} else if arg == "-r" || arg == "--release" {
 			opts.release = true
+		} else if arg == "--release-with-debug-symbol" {
+			opts.release = true
+			opts.debug = true
 		} else if arg == "--ast" || arg == "--emit-ast" {
 			opts.emitAst = true
 			opts.astStage = AstStage.refCount

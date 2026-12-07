@@ -24,7 +24,7 @@ func read(readable Readable) {
 }
 
 func write(writeable Writeable) {
-	writable.write()
+	writeable.write()
 }
 
 # under the hood, Any is 2 WORD

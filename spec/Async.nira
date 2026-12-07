@@ -1,27 +1,68 @@
-# Promise can store result T or Error
+# Promise<T> can store result T or Error
+# AsyncStateMachine<T> is the base class for async operations
 
-class FileReader: PromiseManager {
-	func build() Promise<String> {
-		IOPoll.open(path, result -> {
-			if result.error != null {
-				return reject(result.error)
-			}
+class FileReader: AsyncStateMachine<String> {
+	var _content String
+	var _path String
+	var _fd Int
+	var _buffer ByteArray
 
-			var info = result.descriptor.getInfo()
-			var content = String.fill(info.size, 0)
-			var readCount = result.descriptor.read(content.count, C.addressOf(content))
-			if readCount < 0 {
-				return reject("failed to read")
-			}
+	create (path String) {
+		_content = ""
+		_path = path
+		_fd = OS.open(path, .read)
+		_buffer = ByteArray(16 * 1024)
 
-			resolve(content)
-		})
-	})
+		if _fd == -1 {
+			reject("failed to open path: \{_path}")
+			return
+		}
+
+		OS.enqueueDescriptor(_fd, .read, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			OS.dequeueDescriptor(_fd)
+			OS.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		var read = OS.read(_fd, _buffer)
+		if read == 0 {
+			_close()
+			resolve(_content)
+			return
+		}
+		if read == -1 {
+			_close()
+			reject("failed to read path: \{_path}")
+			return
+		}
+		_content.appendBytes(_buffer, read)
+	}
+
+	destroy {
+		_close()
+	}
 }
 
-var content = await FileReader(".env") or {
+# this function will be transformed by the compiler into an AsyncStateMachine<String>
+func readFile(path String) Promise<String> {
+	var content = await FileReader(path)!
+	# do something with the content
+	return content
+}
+
+var content = await readFile(".env") or {
 	print("error: \{error.message}")
+	return
 }
+
 print(content)
-
-

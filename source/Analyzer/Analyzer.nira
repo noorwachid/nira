@@ -33,6 +33,7 @@ func analyzeModuleWithDiagnostics(
 		}
 		if stopStage == AstStage.parse {
 			result.importedFiles = collectImportedFiles(ctx)
+			ctx.cleanup()
 			return result
 		}
 	}
@@ -63,6 +64,7 @@ func analyzeModuleWithDiagnostics(
 		if stopStage == AstStage.resolve {
 			result.importedFiles = collectImportedFiles(ctx)
 			result.errors = ctx.errors
+			ctx.cleanup()
 			return result
 		}
 	}
@@ -93,12 +95,25 @@ func analyzeModuleWithDiagnostics(
 		if stopStage == AstStage.typeCheck {
 			result.importedFiles = collectImportedFiles(ctx)
 			result.errors = ctx.errors
+			ctx.cleanup()
 			return result
 		}
 	}
 
-	# Pass 3 & 4: Lower closures and insert RefAdd / RefRemove
+	# Pass 3 & 4: Lower async, closures, and insert RefAdd / RefRemove
 	if ctx.errors.count == 0 {
+		var asyncPass = PassLowerAsync(ctx)
+		for m in ctx.loadedModules {
+			asyncPass.runFiles(m.astRoots)
+		}
+		asyncPass.runFiles(rootAsts)
+		if asyncPass.generatedClasses.count > 0 && rootAsts.count > 0 && rootAsts[0] is Source {
+			var mainSrc2 = rootAsts[0] as Source
+			for gc in asyncPass.generatedClasses {
+				mainSrc2.body.append(gc)
+			}
+		}
+
 		var closurePass = PassLowerClosure(ctx)
 		for m in ctx.loadedModules {
 			closurePass.runFiles(m.astRoots)
@@ -111,6 +126,7 @@ func analyzeModuleWithDiagnostics(
 			if stopStage == AstStage.closure {
 				result.importedFiles = collectImportedFiles(ctx)
 				result.errors = ctx.errors
+				ctx.cleanup()
 				return result
 			}
 		}

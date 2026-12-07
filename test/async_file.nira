@@ -1,0 +1,163 @@
+class FileWriter : AsyncStateMachine<Bool> {
+	var _data String
+	var _path String
+	var _fd Int
+	var _offset Int
+
+	create(path String, data String) {
+		_data = data
+		_path = path
+		_offset = 0
+		_fd = OS.open(path, .write)
+
+		if _fd == -1 {
+			reject("failed to open for write: \{_path}")
+			return
+		}
+
+		OS.enqueueDescriptor(_fd, .write, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			OS.dequeueDescriptor(_fd)
+			OS.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		if _offset >= _data.count {
+			_close()
+			resolve(true)
+			return
+		}
+		var chunk = _data.slice(_offset, _data.count)
+		var written = OS.writeString(_fd, chunk)
+		if written == -2 {
+			return
+		}
+		if written < 0 {
+			_close()
+			reject("failed to write path: \{_path}")
+			return
+		}
+		_offset += written
+		if _offset >= _data.count {
+			_close()
+			resolve(true)
+		}
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+class FileReader : AsyncStateMachine<String> {
+	var _content String
+	var _path String
+	var _fd Int
+	var _buffer ByteArray
+
+	create(path String) {
+		_content = ""
+		_path = path
+		_fd = OS.open(path, .read)
+		_buffer = ByteArray(16 * 1024)
+
+		if _fd == -1 {
+			reject("failed to open path: \{_path}")
+			return
+		}
+
+		OS.enqueueDescriptor(_fd, .read, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			OS.dequeueDescriptor(_fd)
+			OS.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		var read = OS.read(_fd, _buffer)
+		if read == -2 {
+			return
+		}
+		if read == 0 {
+			_close()
+			resolve(_content)
+			return
+		}
+		if read < 0 {
+			_close()
+			reject("failed to read path: \{_path}")
+			return
+		}
+		_content.appendBytes(_buffer, read)
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+func writeFileAsync(path String, content String) Promise<Bool> {
+	var ok = await FileWriter(path, content)!
+	return ok
+}
+
+func readFileAsync(path String) Promise<String> {
+	var content = await FileReader(path)!
+	return content
+}
+
+func roundTripAsync(path String, content String) Promise<String> {
+	var wrote = await writeFileAsync(path, content)!
+	if !wrote {
+		return ""
+	}
+	var loaded = await readFileAsync(path)!
+	return loaded
+}
+
+func testMissingFile() {
+	var missing = await readFileAsync("/tmp/does_not_exist_nira_async_999.txt") or {
+		print("Expected async error: \{error.message}")
+		return
+	}
+	print("FAIL expected error for missing file")
+	OS.exit(1)
+}
+
+func main() {
+	var testPath = "/tmp/nira_async_test_file.txt"
+	var payload = "Hello Async Nira!\nLine 2\n"
+
+	var result = await roundTripAsync(testPath, payload) or {
+		print("FAIL unexpected async error: \{error.message}")
+		OS.exit(1)
+		return
+	}
+
+	if result != payload {
+		print("FAIL content mismatch: got '\{result}'")
+		OS.exit(1)
+	}
+
+	testMissingFile()
+	print("ASYNC FILE TEST PASSED")
+}
+
+main()

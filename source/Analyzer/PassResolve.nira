@@ -751,6 +751,10 @@ class PassResolve {
 			handlerScope.define(errVar)
 			eo.handler = visitBlockBodyWithExistingScope(handlerScope, eo.handler)
 			return expr
+		} else if expr is AwaitExpr {
+			var ae = expr as AwaitExpr
+			ae.expr = visitExpr(scope, ae.expr)
+			return expr
 		} else if expr is If {
 			expr.condition = visitExpr(scope, expr.condition)
 			expr.thenBranch = visitBranch(scope, expr.thenBranch)

@@ -401,7 +401,7 @@ class _CGen {
 		if t is ParenType { return isStrongRefType(t.inner) }
 		if t is UnitType {
 			var s = t.symbol
-			if s == "Error" { return true }
+			if s == "Error" || s == "ByteArray" { return true }
 			if s == "String" { return false }
 			var m = mangleSymbol([], s)
 			return classTable.has(m)
@@ -518,7 +518,7 @@ class _CGen {
 		}
 		if t is UnitType {
 			var s = t.symbol
-			if s == "String" || s == "Error" || s == "Any" { return true }
+			if s == "String" || s == "Error" || s == "ByteArray" || s == "Any" { return true }
 			var m = mangleSymbol([], s)
 			if classTable.has(m) || interfaceTable.has(m) { return true }
 			if structTable.has(m) { return isManagedStructImpl(m, visited) }
@@ -565,6 +565,7 @@ class _CGen {
 			if s == "Void" { return "void" }
 			if s == "String" { return "Nr_String" }
 			if s == "Error" { return "Nr_Error*" }
+			if s == "ByteArray" { return "Nr_ByteArray*" }
 			if _isCBuiltinScalar(s) { return "Nr_\{s}" }
 			if foreignTypeSyms.has(s) { return s }
 			var m = mangleSymbol([], s)
@@ -1957,7 +1958,11 @@ class _CGen {
 			}
 		}
 		if e.baseMangledName.count > 0 {
-			var baseD = if e.baseMangledName == "Nr_Error": "Nrd_Error" else: "Nrd\{innerDeclName(e.baseMangledName)}"
+			var baseD = "Nrd_Error"
+			if e.baseMangledName != "Nr_Error" {
+				var baseInner = innerDeclName(e.baseMangledName)
+				baseD = "Nrd\{baseInner}"
+			}
 			outFuncs.append("    \{baseD}(_obj);\n")
 		}
 		outFuncs.append("}\n\n")
@@ -3373,6 +3378,10 @@ class _CGen {
 				var am = ensureAnyType(expr.type)
 				return "NryAnyUnbox_\{am}(\{emitExpr(expr.expr)})"
 			}
+			if isAnyType(expr.type) && expr.expr.type != null && !isAnyType(expr.expr.type) {
+				var am = ensureAnyType(expr.expr.type)
+				return "NryAnyBox_\{am}(\{emitExpr(expr.expr)})"
+			}
 			return "((\{cType(expr.type)})\{emitExpr(expr.expr)})"
 		} else if expr is UnOp {
 			var opStr = "-"
@@ -3461,6 +3470,12 @@ class _CGen {
 						if expr.member == "maxValue" { return "DBL_MAX" }
 						if expr.member == "minSafeIntValue" { return "(-9007199254740991.0)" }
 						if expr.member == "maxSafeIntValue" { return "9007199254740991.0" }
+					}
+					if tName == "OpenMode" {
+						return "Nr_OpenMode_\{expr.member}"
+					}
+					if tName == "IoEvent" {
+						return "Nr_IoEvent_\{expr.member}"
 					}
 					var emKey = "\{mangleSymbol([], tName)}::\{expr.member}"
 					if enumMemberToFull.has(emKey) { return enumMemberToFull[emKey] }
@@ -3710,6 +3725,9 @@ class _CGen {
 			if sym == "Error" {
 				return "Nrn_Error(\{emitCallArgsList(c.args, false)})"
 			}
+			if sym == "ByteArray" {
+				return "Nrn_ByteArray(\{emitCallArgsList(c.args, false)})"
+			}
 			if sym == "WeakRef" {
 				if c.args.count == 0 { return "((NrxWeakRef){NULL})" }
 				return "NrxWeakCreate((void*)(\{emitExpr(c.args[0])}))"
@@ -3777,6 +3795,13 @@ class _CGen {
 				}
 				var hasFd = funcDeclMap.has(fnM)
 				var ps [FuncParam] = if hasFd: funcDeclMap[fnM].params else: []
+				if !hasFd && baseCallee.type != null && baseCallee.type is ClosureType {
+					var ct = baseCallee.type as ClosureType
+					for pt in ct.params {
+						ps.append(FuncParam(c.range, "", TypeLiteral(c.range, pt), null))
+					}
+					hasFd = true
+				}
 				return "\{fnM}(\{emitCallArgsList(c.args, false, ps, hasFd)})"
 			}
 
@@ -3829,6 +3854,13 @@ class _CGen {
 				}
 				var hasFd = funcDeclMap.has(fnM)
 				var ps [FuncParam] = if hasFd: funcDeclMap[fnM].params else: []
+				if !hasFd && baseCallee.type != null && baseCallee.type is ClosureType {
+					var ct = baseCallee.type as ClosureType
+					for pt in ct.params {
+						ps.append(FuncParam(c.range, "", TypeLiteral(c.range, pt), null))
+					}
+					hasFd = true
+				}
 				return "\{fnM}(\{emitCallArgsList(c.args, false, ps, hasFd)})"
 			}
 
@@ -3888,6 +3920,18 @@ class _CGen {
 					extraHelpers.append("static void \{hName}(Nr_String s, Nr_Byte b) { NrxStringAppendByte(&s, b); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
+				if baseCallee.member == "appendBytes" && c.args.count == 2 {
+					if isSubscriptBasedLValue(baseCallee.target) {
+						return "NrxStringAppendBytes(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						return "NrxStringAppendBytes(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+					}
+					var hName = "NryStrappbs_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
+					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "NrxStringSlice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
@@ -3916,6 +3960,18 @@ class _CGen {
 				}
 				if baseCallee.member == "remove" && c.args.count == 1 {
 					return emitArrMutHelper(arrM, baseCallee.target, tt, "_remove", ", Nr_Int idx", "idx", emitExpr(c.args[0]), c.isUniqueTarget)
+				}
+				if baseCallee.member == "appendBytes" && c.args.count == 2 {
+					if isSubscriptBasedLValue(baseCallee.target) {
+						return "NrxStringAppendBytes(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						return "NrxStringAppendBytes(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+					}
+					var hName = "NryStrappbs_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
+					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"

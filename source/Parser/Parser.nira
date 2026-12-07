@@ -1078,6 +1078,41 @@ class Parser {
 	}
 
 	func parsePostfix() Node? {
+		var hasAwait = false
+		var awaitR = Range()
+		if bound() && isKind(TokenKind.symbol) && isSym("await") {
+			hasAwait = true
+			awaitR = get().range
+			if !advanceSkipNLBound("unexpected end of line after 'await'") { return null }
+		}
+
+		var expr = parsePostfixPrimary()
+		if expr == null { return null }
+		if hasAwait {
+			expr = AwaitExpr(mergeRange(awaitR, expr.range), expr)
+		}
+
+		while bound() {
+			if isKind(TokenKind.exclMark) {
+				var endR = get().range
+				advance()
+				expr = ErrorPropagate(mergeRange(expr.range, endR), expr)
+				continue
+			}
+			if isKind(TokenKind.symbol) && isSym("or") && peekIs(1, TokenKind.curlyOpen) {
+				advance()
+				var handler = parseBlock()
+				if handler == null { return null }
+				expr = ErrorOr(mergeRange(expr.range, handler.range), expr, handler)
+				continue
+			}
+			break
+		}
+
+		return expr
+	}
+
+	func parsePostfixPrimary() Node? {
 		var expr = parseAtom()
 		if expr == null { return null }
 
@@ -1140,19 +1175,6 @@ class Parser {
 				var endR = get().range
 				advance()
 				expr = Subscript(mergeRange(expr.range, endR), expr, idx)
-				continue
-			}
-			if isKind(TokenKind.exclMark) {
-				var endR = get().range
-				advance()
-				expr = ErrorPropagate(mergeRange(expr.range, endR), expr)
-				continue
-			}
-			if isKind(TokenKind.symbol) && isSym("or") && peekIs(1, TokenKind.curlyOpen) {
-				advance()
-				var handler = parseBlock()
-				if handler == null { return null }
-				expr = ErrorOr(mergeRange(expr.range, handler.range), expr, handler)
 				continue
 			}
 			break
