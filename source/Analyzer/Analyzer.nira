@@ -6,7 +6,8 @@ func analyzeModuleWithDiagnostics(
 	baseDir String = "",
 	stopStage AstStage = AstStage.refCount,
 	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null,
-	repoDirs [String] = []
+	repoDirs [String] = [],
+	packageRoots [String: String] = [:]
 ) ModuleAnalysisResult {
 	var result = ModuleAnalysisResult()
 	result.files = files
@@ -25,7 +26,7 @@ func analyzeModuleWithDiagnostics(
 
 	# Discover and parse all imported modules recursively
 	for r in rootAsts {
-		loadImportedModulesFromAst(ctx, r, baseDir, repoDirs)
+		loadImportedModulesFromAst(ctx, r, baseDir, repoDirs, packageRoots)
 	}
 	if stopStage == AstStage.parse || stopStage == AstStage.all {
 		if stageCb != null {
@@ -160,7 +161,8 @@ func analyzeWithDiagnostics(
 	sourcePath String = "",
 	stopStage AstStage = AstStage.refCount,
 	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null,
-	repoDirs [String] = []
+	repoDirs [String] = [],
+	packageRoots [String: String] = [:]
 ) AnalysisResult {
 	var result = AnalysisResult()
 	result.root = node
@@ -172,7 +174,7 @@ func analyzeWithDiagnostics(
 	}
 
 	var inputs [ModuleSourceInput] = [ModuleSourceInput(sourcePath, node, [])]
-	var modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, repoDirs)
+	var modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, repoDirs, packageRoots)
 	if modRes.files.count > 0 {
 		result.root = modRes.files[0].root
 	}

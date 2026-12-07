@@ -18,8 +18,33 @@ func _findModuleDirInRoots(searchRoots [String], impPath [String]) String {
 	return ""
 }
 
-func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String, repoDirs [String] = []) {
-	if (baseDir.count == 0 && repoDirs.count == 0) || root == null || !(root is Source) { return }
+func _findModuleDirInPackageRoots(packageRoots [String: String], impPath [String]) String {
+	if impPath.count == 0 { return "" }
+	var rootId = impPath[0]
+	if !packageRoots.has(rootId) { return "" }
+	var modDir = packageRoots[rootId]
+	var i = 1
+	while i < impPath.count {
+		if !modDir.endsWith("/") && !modDir.endsWith("\\") {
+			modDir.append("/")
+		}
+		modDir.append(impPath[i])
+		i += 1
+	}
+	if isDirectory(modDir) {
+		return modDir
+	}
+	return ""
+}
+
+func loadImportedModulesFromAst(
+	ctx AnalyzerContext,
+	root Node?,
+	baseDir String,
+	repoDirs [String] = [],
+	packageRoots [String: String] = [:]
+) {
+	if (baseDir.count == 0 && repoDirs.count == 0 && packageRoots.count == 0) || root == null || !(root is Source) { return }
 
 	var searchRoots [String] = []
 	if baseDir.count > 0 {
@@ -38,7 +63,10 @@ func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String,
 		var modKey = ctx.joinModulePath(imp.path)
 		if ctx.moduleScopes.has(modKey) { continue }
 
-		var modDir = _findModuleDirInRoots(searchRoots, imp.path)
+		var modDir = _findModuleDirInPackageRoots(packageRoots, imp.path)
+		if modDir.count == 0 {
+			modDir = _findModuleDirInRoots(searchRoots, imp.path)
+		}
 		if modDir.count == 0 { continue }
 
 		var niraFiles = listNiraFilesInDir(modDir)
@@ -56,7 +84,7 @@ func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String,
 		}
 
 		for a in entry.astRoots {
-			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs)
+			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs, packageRoots)
 		}
 
 		ctx.loadedModules.append(entry)

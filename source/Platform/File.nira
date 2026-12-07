@@ -9,7 +9,7 @@ func readFile(path String) [Byte] {
 func writeTextFile(path String, text String) Bool {
 	var ok = OS.writeFile(path, text)
 	if !ok {
-		OS.eprintln("cannot open output file \{path}")
+		OS.writeStderr("cannot open output file \{path}\n")
 	}
 	return ok
 }
@@ -61,7 +61,7 @@ func _joinPath(dir String, child String) String {
 
 func listNiraFilesInDir(dirPath String) [String] {
 	var cleanDir = stripTrailingSlashes(dirPath)
-	var entries = OS.listDir(cleanDir)
+	var entries = OS.listDirectory(cleanDir)
 	var files [String] = []
 	for name in entries {
 		if !name.endsWith(".nira") {

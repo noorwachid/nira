@@ -1,0 +1,511 @@
+import OS
+
+class WkError : Error {
+	var offset Int
+
+	create(message String, offset Int = -1) {
+		self.message = message
+		self.offset = offset
+	}
+}
+
+class _WkParser {
+	var _input String
+	var _pos Int
+
+	create(input String) {
+		_input = input
+		_pos = 0
+	}
+
+	func _isAtEnd() Bool {
+		return _pos >= _input.count
+	}
+
+	func _peek() Byte {
+		if _pos >= _input.count { return 0 }
+		return _input[_pos]
+	}
+
+	func _skipWhitespaceAndComments() {
+		while _pos < _input.count {
+			var b = _input[_pos]
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+				_pos += 1
+			} else if b == '#' {
+				while _pos < _input.count && _input[_pos] != '\n' {
+					_pos += 1
+				}
+			} else {
+				break
+			}
+		}
+	}
+
+	func _fail(msg String) WkError {
+		return WkError("WK parse error at offset \{_pos}: \{msg}", _pos)
+	}
+
+	func _isIdentStart(b Byte) Bool {
+		return (b >= 'a' && b <= 'z') || b == '_'
+	}
+
+	func _isIdentChar(b Byte) Bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+
+	func _isDigit(b Byte) Bool {
+		return b >= '0' && b <= '9'
+	}
+
+	func _parseHexDigit(b Byte) Int! {
+		if b >= '0' && b <= '9' { return (b as Int) - ('0' as Int) }
+		if b >= 'a' && b <= 'f' { return 10 + (b as Int) - ('a' as Int) }
+		if b >= 'A' && b <= 'F' { return 10 + (b as Int) - ('A' as Int) }
+		return _fail("invalid hex digit")
+	}
+
+	func parse() Any! {
+		_skipWhitespaceAndComments()
+		if _isAtEnd() {
+			return _fail("unexpected end of input")
+		}
+		var val = _parseValue()!
+		_skipWhitespaceAndComments()
+		if !_isAtEnd() {
+			return _fail("unexpected trailing character")
+		}
+		return val
+	}
+
+	func _parseValue() Any! {
+		_skipWhitespaceAndComments()
+		if _isAtEnd() {
+			return _fail("expected WK value")
+		}
+		var b = _peek()
+		if b == '[' {
+			return _parseList()!
+		}
+		if b == '{' {
+			return _parseBrace()!
+		}
+		if b == '(' {
+			return _parseParen()!
+		}
+		if b == '"' {
+			var s Any = _parseStringRaw()!
+			return s
+		}
+		if b == 't' {
+			return _parseKeyword("true", true)!
+		}
+		if b == 'f' {
+			return _parseKeyword("false", false)!
+		}
+		if b == 'n' {
+			return _parseNull()!
+		}
+		if b == '-' || _isDigit(b) {
+			return _parseNumber()!
+		}
+		return _fail("unexpected character")
+	}
+
+	func _matchLiteral(lit String) Bool {
+		if _pos + lit.count > _input.count {
+			return false
+		}
+		var i = 0
+		while i < lit.count {
+			if _input[_pos + i] != lit[i] {
+				return false
+			}
+			i += 1
+		}
+		if _pos + lit.count < _input.count && _isIdentChar(_input[_pos + lit.count]) {
+			return false
+		}
+		_pos += lit.count
+		return true
+	}
+
+	func _parseKeyword(lit String, val Bool) Any! {
+		if _matchLiteral(lit) {
+			var v Any = val
+			return v
+		}
+		return _fail("invalid '\{lit}' literal")
+	}
+
+	func _parseNull() Any! {
+		if _matchLiteral("null") {
+			var v Any = null
+			return v
+		}
+		return _fail("invalid 'null' literal")
+	}
+
+	func _parseIdent() String! {
+		_skipWhitespaceAndComments()
+		if _isAtEnd() || !_isIdentStart(_peek()) {
+			return _fail("expected identifier")
+		}
+		var start = _pos
+		_pos += 1
+		while !_isAtEnd() && _isIdentChar(_peek()) {
+			_pos += 1
+		}
+		return _input.slice(start, _pos)
+	}
+
+	func _parseStringRaw() String! {
+		_skipWhitespaceAndComments()
+		if _isAtEnd() || _peek() != '"' {
+			return _fail("expected '\"'")
+		}
+		_pos += 1
+		var out = ""
+		while _pos < _input.count {
+			var b = _input[_pos]
+			_pos += 1
+			if b == '"' {
+				return out
+			}
+			if b == '\\' {
+				if _isAtEnd() {
+					return _fail("unterminated escape sequence")
+				}
+				var esc = _input[_pos]
+				_pos += 1
+				if esc == '"' {
+					out.appendByte('"')
+				} else if esc == '\\' {
+					out.appendByte('\\')
+				} else if esc == 't' {
+					out.appendByte('\t')
+				} else if esc == 'r' {
+					out.appendByte('\r')
+				} else if esc == 'n' {
+					out.appendByte('\n')
+				} else if esc == 'x' {
+					if _pos + 2 > _input.count {
+						return _fail("incomplete \\x escape")
+					}
+					var hi = _parseHexDigit(_input[_pos])!
+					var lo = _parseHexDigit(_input[_pos + 1])!
+					_pos += 2
+					out.appendByte(((hi << 4) | lo) as Byte)
+				} else {
+					return _fail("unknown escape character")
+				}
+			} else {
+				out.appendByte(b)
+			}
+		}
+		return _fail("unterminated string")
+	}
+
+	func _parseNumber() Any! {
+		var clean = ""
+		if _peek() == '-' {
+			clean.appendByte('-')
+			_pos += 1
+		}
+		if _isAtEnd() || !_isDigit(_peek()) {
+			return _fail("invalid number")
+		}
+		while !_isAtEnd() && (_isDigit(_peek()) || _peek() == '\'') {
+			var b = _peek()
+			_pos += 1
+			if b != '\'' {
+				clean.appendByte(b)
+			}
+		}
+		var isFloat = false
+		if !_isAtEnd() && _peek() == '.' {
+			isFloat = true
+			clean.appendByte('.')
+			_pos += 1
+			if _isAtEnd() || !_isDigit(_peek()) {
+				return _fail("expected digits after '.'")
+			}
+			while !_isAtEnd() && (_isDigit(_peek()) || _peek() == '\'') {
+				var b = _peek()
+				_pos += 1
+				if b != '\'' {
+					clean.appendByte(b)
+				}
+			}
+		}
+		if isFloat {
+			var v Any = OS.parseFloat(clean)
+			return v
+		}
+		var v Any = OS.parseInt(clean)
+		return v
+	}
+
+	func _parseList() Any! {
+		_pos += 1
+		var items [Any] = []
+		while true {
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated list")
+			}
+			if _peek() == ']' {
+				_pos += 1
+				var v Any = items
+				return v
+			}
+			var elem = _parseValue()!
+			items.append(elem)
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated list")
+			}
+			var b = _peek()
+			if b == ']' {
+				_pos += 1
+				var v Any = items
+				return v
+			}
+			if b != ',' {
+				return _fail("expected ',' or ']' in list")
+			}
+			_pos += 1
+		}
+		var v Any = items
+		return v
+	}
+
+	func _parseKey(isParen Bool) String! {
+		if isParen {
+			return _parseIdent()!
+		}
+		return _parseStringRaw()!
+	}
+
+	func _parseKeyedOrCompact(isParen Bool) Any! {
+		var closeCh Byte = if isParen: ')' else: '}'
+		_pos += 1
+		_skipWhitespaceAndComments()
+		if _isAtEnd() {
+			return _fail("unterminated container")
+		}
+		if _peek() == closeCh {
+			_pos += 1
+			var empty [String: Any] = [:]
+			var v Any = empty
+			return v
+		}
+
+		var firstKey = _parseKey(isParen)!
+		_skipWhitespaceAndComments()
+		if _isAtEnd() {
+			return _fail("expected ':' or ',' after key")
+		}
+
+		if _peek() == ',' {
+			var cols [String] = [firstKey]
+			while !_isAtEnd() && _peek() == ',' {
+				_pos += 1
+				_skipWhitespaceAndComments()
+				var nextKey = _parseKey(isParen)!
+				cols.append(nextKey)
+				_skipWhitespaceAndComments()
+			}
+			if _isAtEnd() || _peek() != ':' {
+				return _fail("expected ':' after compact column list")
+			}
+			_pos += 1
+			var compactVal = _parseCompactBody(cols)!
+			_skipWhitespaceAndComments()
+			if _isAtEnd() || _peek() != closeCh {
+				return _fail("expected closing delimiter after compact body")
+			}
+			_pos += 1
+			return compactVal
+		}
+
+		if _peek() != ':' {
+			return _fail("expected ':' after key")
+		}
+		_pos += 1
+		var firstVal = _parseValue()!
+		var map [String: Any] = [:]
+		map[firstKey] = firstVal
+
+		while true {
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated container")
+			}
+			var b = _peek()
+			if b == closeCh {
+				_pos += 1
+				var v Any = map
+				return v
+			}
+			if b != ',' {
+				return _fail("expected ',' or closing delimiter")
+			}
+			_pos += 1
+			_skipWhitespaceAndComments()
+			if !_isAtEnd() && _peek() == closeCh {
+				_pos += 1
+				var v Any = map
+				return v
+			}
+			var k = _parseKey(isParen)!
+			_skipWhitespaceAndComments()
+			if _isAtEnd() || _peek() != ':' {
+				return _fail("expected ':' after key")
+			}
+			_pos += 1
+			var val = _parseValue()!
+			map[k] = val
+		}
+		var v Any = map
+		return v
+	}
+
+	func _parseBrace() Any! {
+		return _parseKeyedOrCompact(false)!
+	}
+
+	func _parseParen() Any! {
+		return _parseKeyedOrCompact(true)!
+	}
+
+	func _parseCompactBody(cols [String]) Any! {
+		_skipWhitespaceAndComments()
+		if _isAtEnd() {
+			return _fail("expected compact body '[', '{', or '('")
+		}
+		var b = _peek()
+		if b == '[' {
+			return _parseCompactArrayBody(cols)!
+		}
+		if b == '{' {
+			return _parseCompactMapBody(cols, false)!
+		}
+		if b == '(' {
+			return _parseCompactMapBody(cols, true)!
+		}
+		return _fail("expected '[', '{', or '(' for compact body")
+	}
+
+	func _parseCompactArrayBody(cols [String]) Any! {
+		_pos += 1
+		var rows [Any] = []
+		while true {
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated compact array")
+			}
+			if _peek() == ']' {
+				_pos += 1
+				var v Any = rows
+				return v
+			}
+			var row [String: Any] = [:]
+			var c = 0
+			while c < cols.count {
+				var val = _parseValue()!
+				row[cols[c]] = val
+				c += 1
+				_skipWhitespaceAndComments()
+				if _isAtEnd() {
+					return _fail("unterminated compact array row")
+				}
+				if c < cols.count {
+					if _peek() != ',' {
+						return _fail("expected ',' between compact row values")
+					}
+					_pos += 1
+				}
+			}
+			var rowAny Any = row
+			rows.append(rowAny)
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated compact array")
+			}
+			if _peek() == ']' {
+				_pos += 1
+				var v Any = rows
+				return v
+			}
+			if _peek() != ',' {
+				return _fail("expected ',' or ']' after compact row")
+			}
+			_pos += 1
+		}
+		var v Any = rows
+		return v
+	}
+
+	func _parseCompactMapBody(cols [String], isParen Bool) Any! {
+		var closeCh Byte = if isParen: ')' else: '}'
+		_pos += 1
+		var table [String: Any] = [:]
+		while true {
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated compact map")
+			}
+			if _peek() == closeCh {
+				_pos += 1
+				var v Any = table
+				return v
+			}
+			var rowKey = _parseKey(isParen)!
+			_skipWhitespaceAndComments()
+			if _isAtEnd() || _peek() != ':' {
+				return _fail("expected ':' after compact row key")
+			}
+			_pos += 1
+			var row [String: Any] = [:]
+			var c = 0
+			while c < cols.count {
+				var val = _parseValue()!
+				row[cols[c]] = val
+				c += 1
+				_skipWhitespaceAndComments()
+				if _isAtEnd() {
+					return _fail("unterminated compact map row")
+				}
+				if c < cols.count {
+					if _peek() != ',' {
+						return _fail("expected ',' between compact row values")
+					}
+					_pos += 1
+				}
+			}
+			var rowAny Any = row
+			table[rowKey] = rowAny
+			_skipWhitespaceAndComments()
+			if _isAtEnd() {
+				return _fail("unterminated compact map")
+			}
+			if _peek() == closeCh {
+				_pos += 1
+				var v Any = table
+				return v
+			}
+			if _peek() != ',' {
+				return _fail("expected ',' or closing delimiter after compact row")
+			}
+			_pos += 1
+		}
+		var v Any = table
+		return v
+	}
+}
+
+func parse(input String) Any! {
+	var parser = _WkParser(input)
+	return parser.parse()!
+}

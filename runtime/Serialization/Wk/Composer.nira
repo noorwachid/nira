@@ -1,0 +1,167 @@
+class _WkComposer {
+	var _pretty Bool
+	var _indentSize Int
+
+	create(pretty Bool = false, indentSize Int = 2) {
+		_pretty = pretty
+		_indentSize = indentSize
+	}
+
+	func _appendIndent(buf String, depth Int) String {
+		var spaces = depth * _indentSize
+		var i = 0
+		while i < spaces {
+			buf.appendByte(' ')
+			i += 1
+		}
+		return buf
+	}
+
+	func _escapeString(s String) String {
+		var out = "\""
+		var hex = "0123456789abcdef"
+		var i = 0
+		while i < s.count {
+			var b = s[i]
+			if b == '"' {
+				out.append("\\\"")
+			} else if b == '\\' {
+				out.append("\\\\")
+			} else if b == '\n' {
+				out.append("\\n")
+			} else if b == '\r' {
+				out.append("\\r")
+			} else if b == '\t' {
+				out.append("\\t")
+			} else if (b as Int) < 32 {
+				var code = b as Int
+				out.append("\\x")
+				out.appendByte(hex[(code >> 4) & 15])
+				out.appendByte(hex[code & 15])
+			} else {
+				out.appendByte(b)
+			}
+			i += 1
+		}
+		out.appendByte('"')
+		return out
+	}
+
+	func _isIdent(s String) Bool {
+		if s.count == 0 { return false }
+		var b0 = s[0]
+		if !((b0 >= 'a' && b0 <= 'z') || b0 == '_') {
+			return false
+		}
+		var i = 1
+		while i < s.count {
+			var b = s[i]
+			if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') {
+				return false
+			}
+			i += 1
+		}
+		return true
+	}
+
+	func compose(value Any) String! {
+		return _composeValue(value, 0)!
+	}
+
+	func _composeValue(value Any, depth Int) String! {
+		if value is Null {
+			return "null"
+		}
+		if value is Bool {
+			return if value: "true" else: "false"
+		}
+		if value is Int {
+			return "\{value}"
+		}
+		if value is Float {
+			return "\{value}"
+		}
+		if value is String {
+			return _escapeString(value)
+		}
+		if value is [Any] {
+			if value.count == 0 {
+				return "[]"
+			}
+			var out = "["
+			if _pretty { out.appendByte('\n') }
+			var i = 0
+			while i < value.count {
+				if i > 0 {
+					out.appendByte(',')
+					if _pretty { out.appendByte('\n') }
+				}
+				if _pretty {
+					out = _appendIndent(out, depth + 1)
+				}
+				var itemStr = _composeValue(value[i], depth + 1)!
+				out.append(itemStr)
+				i += 1
+			}
+			if _pretty {
+				out.appendByte('\n')
+				out = _appendIndent(out, depth)
+			}
+			out.appendByte(']')
+			return out
+		}
+		if value is [String: Any] {
+			var keys = value.keys()
+			if keys.count == 0 {
+				return "{}"
+			}
+			var allIdent = true
+			for k in keys {
+				if !_isIdent(k) {
+					allIdent = false
+					break
+				}
+			}
+			var openCh = if allIdent: "(" else: "{"
+			var closeCh = if allIdent: ")" else: "}"
+			var out = openCh
+			if _pretty { out.appendByte('\n') }
+			var i = 0
+			while i < keys.count {
+				var k = keys[i]
+				if i > 0 {
+					out.appendByte(',')
+					if _pretty { out.appendByte('\n') }
+				}
+				if _pretty {
+					out = _appendIndent(out, depth + 1)
+				}
+				if allIdent {
+					out.append(k)
+				} else {
+					out.append(_escapeString(k))
+				}
+				if _pretty {
+					out.append(": ")
+				} else {
+					out.appendByte(':')
+				}
+				var valStr = _composeValue(value[k], depth + 1)!
+				out.append(valStr)
+				i += 1
+			}
+			if _pretty {
+				out.appendByte('\n')
+				out = _appendIndent(out, depth)
+			}
+			out.append(closeCh)
+			return out
+		}
+		return WkError("cannot compose non-WK value")
+	}
+}
+
+func compose(value Any, pretty Bool = false) String! {
+	var composer = _WkComposer(pretty)
+	return composer.compose(value)!
+}

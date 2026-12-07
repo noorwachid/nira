@@ -1,0 +1,567 @@
+import Platform
+import Parser
+import Analyzer
+import Generator.C
+import Package
+
+class _BuildOptions {
+	var command String
+	var path String
+	var outPath String
+	var emitAst Bool
+	var astStage AstStage
+	var emitC Bool
+	var release Bool
+	var debug Bool
+	var unity Bool
+	var linkLibs [String]
+	var repositoryDirs [String]
+	var runArgs [String]
+
+	create() {
+		self.command = ""
+		self.path = ""
+		self.outPath = ""
+		self.emitAst = false
+		self.astStage = AstStage.refCount
+		self.emitC = false
+		self.release = false
+		self.debug = false
+		self.unity = false
+		self.linkLibs = []
+		self.repositoryDirs = []
+		self.runArgs = []
+	}
+}
+
+func _printSemanticErrors(errors [SemanticError], singleFilePath String = "") {
+	for e in errors {
+		var start = e.range.start
+		var end = e.range.end
+		if e.filePath.count > 0 && e.filePath != singleFilePath {
+			print("[SemanticError] \{e.filePath}:\{start.line + 1},\{start.column + 1}-\{end.line + 1},\{end.column + 1}: \{e.message}")
+		} else {
+			print("[SemanticError] \{start.line + 1},\{start.column + 1}-\{end.line + 1},\{end.column + 1}: \{e.message}")
+		}
+	}
+}
+
+func _parseAstStage(name String) (ok Bool, stage AstStage) {
+	if name == "parse" || name == "parser" || name == "parsed" {
+		return (ok: true, stage: AstStage.parse)
+	}
+	if name == "resolve" || name == "resolved" {
+		return (ok: true, stage: AstStage.resolve)
+	}
+	if name == "typecheck" || name == "type" || name == "check" || name == "typed" {
+		return (ok: true, stage: AstStage.typeCheck)
+	}
+	if name == "closure" || name == "lower" || name == "lower-closure" {
+		return (ok: true, stage: AstStage.closure)
+	}
+	if name == "refcount" || name == "rc" || name == "final" {
+		return (ok: true, stage: AstStage.refCount)
+	}
+	if name == "all" {
+		return (ok: true, stage: AstStage.all)
+	}
+	return (ok: false, stage: AstStage.refCount)
+}
+
+func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
+	var compiler = findCCompiler(release)
+	if compiler.count == 0 {
+		if release {
+			OS.writeStderr("error: no optimizing C compiler found (tried gcc, clang)\n")
+		} else {
+			OS.writeStderr("error: no C compiler found (tried tcc, gcc, clang)\n")
+		}
+		return false
+	}
+	var cFlags [String] = if release: ["-O2"] else: ["-O0"]
+	if debug {
+		cFlags.append("-g")
+	}
+	return OS.compileCWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
+}
+
+func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
+	if opts.astStage == AstStage.all {
+		print("=== AST Stage: \{stageName} ===")
+	}
+	for f in files {
+		if files.count > 1 {
+			print("=== \{f.filePath} ===")
+		}
+		writeNode(f.root)
+	}
+}
+
+func _emitOutput(
+	opts _BuildOptions,
+	files [ModuleSourceInput],
+	importedFiles [ModuleSourceInput],
+	singleFile Bool
+) Int {
+	if opts.emitC {
+		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
+		if opts.outPath.count > 0 {
+			return if writeTextFile(opts.outPath, cCode): 0 else: 1
+		}
+		if opts.emitAst { print("\n/* === Generated C === */") }
+		OS.writeStdout(cCode)
+		return 0
+	}
+
+	var compileBinary = !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	if compileBinary {
+		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
+		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
+		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release, opts.debug): 0 else: 1
+	}
+	return 0
+}
+
+func _profileName(opts _BuildOptions) String {
+	if opts.release && opts.debug { return "release-with-debug-symbol" }
+	if opts.release { return "release" }
+	return "debug"
+}
+
+class _PkgResolveCtx {
+	var vendorCache [String: String]
+	var packageRoots [String: String]
+	var cCfg PackageCConfig
+	var visited [String: Bool]
+
+	create(vendorCache [String: String], cCfg PackageCConfig) {
+		self.vendorCache = vendorCache
+		self.packageRoots = [:]
+		self.cCfg = cCfg
+		self.visited = [:]
+	}
+}
+
+func _resolvePackageDeps(
+	manifest PackageManifest,
+	searchRepos [String],
+	rctx _PkgResolveCtx
+) Bool {
+	for depId in manifest.dependencies {
+		if rctx.visited.has(depId) { continue }
+		rctx.visited[depId] = true
+
+		var depDir = ""
+		if rctx.vendorCache.has(depId) {
+			var cachedDir = rctx.vendorCache[depId]
+			if OS.getFileModifiedTime(joinPackagePath(cachedDir, "package.wk")) >= 0 {
+				depDir = cachedDir
+			}
+		}
+		if depDir.count == 0 {
+			rctx.vendorCache = scanRepositoriesForVendors(searchRepos, rctx.vendorCache)
+			if rctx.vendorCache.has(depId) {
+				depDir = rctx.vendorCache[depId]
+			}
+		}
+		if depDir.count == 0 {
+			OS.writeStderr("error: cannot find dependency package '\{depId}'\n")
+			return false
+		}
+
+		var depWk = joinPackagePath(depDir, "package.wk")
+		var depManifest = parsePackageWkFile(depWk, depDir) or {
+			OS.writeStderr("error: \{error.message}\n")
+			return false
+		}
+		if depManifest.sources.count > 0 {
+			rctx.packageRoots[depId] = joinPackagePath(depDir, depManifest.sources[0])
+		}
+		for lib in depManifest.c.libraries { rctx.cCfg.libraries.append(lib) }
+		for inc in depManifest.c.includeDirectories { rctx.cCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
+		for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
+		for fl in depManifest.c.flags { rctx.cCfg.flags.append(fl) }
+
+		if !_resolvePackageDeps(depManifest, searchRepos, rctx) {
+			return false
+		}
+	}
+	return true
+}
+
+func _compileCFileToTarget(
+	cFilePath String,
+	outPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	compileObjOnly Bool
+) Bool {
+	var compiler = findCCompiler(release)
+	if compiler.count == 0 {
+		OS.writeStderr("error: no C compiler found\n")
+		return false
+	}
+	var args [String] = []
+	if compileObjOnly {
+		args.append("-c")
+	}
+	args.append(cFilePath)
+	if !compileObjOnly {
+		for cs in cCfg.sources {
+			args.append(cs)
+		}
+	}
+	args.append("-o")
+	args.append(outPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags { args.append(fl) }
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if !compileObjOnly {
+		args.append("-lm")
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
+	return OS.execute(compiler, args) == 0
+}
+
+func _compileSingleNiraWithPackages(
+	entryPath String,
+	cOutPath String,
+	binOutPath String,
+	repoDirs [String],
+	packageRoots [String: String],
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	isLibrary Bool
+) Bool {
+	var content = readFile(entryPath)
+	if content.count == 0 {
+		OS.writeStderr("error: cannot read '\{entryPath}'\n")
+		return false
+	}
+	var node = parse(content, false)
+	var res = analyzeWithDiagnostics(node, entryPath, AstStage.refCount, null, repoDirs, packageRoots)
+	if res.errors.count > 0 {
+		_printSemanticErrors(res.errors, entryPath)
+		return false
+	}
+	var cCode = generateCCodeSingle(res.root, res.importedFiles)
+	if !writeTextFile(cOutPath, cCode) {
+		return false
+	}
+	return _compileCFileToTarget(cOutPath, binOutPath, cCfg, release, debug, isLibrary)
+}
+
+func _runPackageCommand(opts _BuildOptions) Int {
+	if opts.command == "clean" {
+		if isDirectory("build") {
+			OS.removeDirectory("build")
+		}
+		return 0
+	}
+
+	var manifest = parsePackageWkFile("package.wk", ".") or {
+		OS.writeStderr("error: \{error.message}\n")
+		return 1
+	}
+
+	var profile = _profileName(opts)
+	var profileDir = "build/\{profile}"
+	var cacheDir = "\{profileDir}/cache"
+	var objDir = "\{profileDir}/obj/\{manifest.id}"
+	var binDir = "\{profileDir}/bin"
+	var libDir = "\{profileDir}/lib"
+
+	OS.createDirectory(cacheDir)
+	OS.createDirectory(objDir)
+	OS.createDirectory(binDir)
+	OS.createDirectory(libDir)
+
+	var searchRepos [String] = []
+	for r in opts.repositoryDirs { searchRepos.append(r) }
+	for r in manifest.repositories { searchRepos.append(r) }
+
+	var vendorCachePath = "\{cacheDir}/vendors.wk"
+	var vendorCache = loadVendorCache(vendorCachePath)
+	vendorCache = scanRepositoriesForVendors(searchRepos, vendorCache)
+
+	var mergedC = PackageCConfig()
+	for lib in opts.linkLibs { mergedC.libraries.append(lib) }
+	for lib in manifest.c.libraries { mergedC.libraries.append(lib) }
+	for inc in manifest.c.includeDirectories { mergedC.includeDirectories.append(inc) }
+	for cs in manifest.c.sources { mergedC.sources.append(cs) }
+	for fl in manifest.c.flags { mergedC.flags.append(fl) }
+
+	var rctx = _PkgResolveCtx(vendorCache, mergedC)
+	if !_resolvePackageDeps(manifest, searchRepos, rctx) {
+		return 1
+	}
+	var packageRoots = rctx.packageRoots
+	saveVendorCache(vendorCachePath, rctx.vendorCache)
+
+	if opts.command == "test" {
+		var testFiles [String] = []
+		for tp in manifest.tests {
+			if isDirectory(tp) {
+				for tf in listNiraFilesInDir(tp) { testFiles.append(tf) }
+			} else if OS.getFileModifiedTime(tp) >= 0 {
+				testFiles.append(tp)
+			}
+		}
+		var idx = 0
+		var passed = 0
+		for tf in testFiles {
+			var isNeg = tf.startsWith("test/error_") || tf.startsWith("./test/error_")
+			var cPath = "\{objDir}/test_\{idx}.c"
+			var binPath = "\{objDir}/test_\{idx}"
+			var content = readFile(tf)
+			if content.count == 0 { idx += 1; continue }
+			var node = parse(content, false)
+			var res = analyzeWithDiagnostics(node, tf, AstStage.refCount, null, searchRepos, packageRoots)
+			if isNeg {
+				if res.errors.count == 0 {
+					OS.writeStderr("FAIL (expected error): \{tf}\n")
+					return 1
+				}
+				passed += 1
+				idx += 1
+				continue
+			}
+			if res.errors.count > 0 {
+				_printSemanticErrors(res.errors, tf)
+				return 1
+			}
+			var cCode = generateCCodeSingle(res.root, res.importedFiles)
+			if !writeTextFile(cPath, cCode) { return 1 }
+			if !_compileCFileToTarget(cPath, binPath, mergedC, opts.release, opts.debug, false) {
+				OS.writeStderr("FAIL C compile: \{tf}\n")
+				return 1
+			}
+			var noArgs [String] = []
+			var rc = OS.execute(binPath, noArgs)
+			if rc != 0 {
+				OS.writeStderr("FAIL (exit \{rc}): \{tf}\n")
+				return 1
+			}
+			passed += 1
+			idx += 1
+		}
+		print("Ran \{passed} test(s): all passed")
+		return 0
+	}
+
+	var outName = manifest.output
+	if opts.outPath.count > 0 {
+		outName = opts.outPath
+	}
+
+	if manifest.pkgType == "library" {
+		if manifest.sources.count == 0 {
+			OS.writeStderr("error: library package '\{manifest.id}' has no sources\n")
+			return 1
+		}
+		var srcDir = stripTrailingSlashes(manifest.sources[0])
+		var niraFiles = listNiraFilesInDir(srcDir)
+		var inputs [ModuleSourceInput] = []
+		for f in niraFiles {
+			var content = readFile(f)
+			if content.count == 0 { continue }
+			var node = parse(content, false)
+			if node != null { inputs.append(ModuleSourceInput(f, node, [])) }
+		}
+		var res = analyzeModuleWithDiagnostics(inputs, srcDir, AstStage.refCount, null, searchRepos, packageRoots)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return 1
+		}
+		var cCode = generateCCode(res.files, res.importedFiles)
+		var cOut = "\{objDir}/\{outName}.c"
+		var objOut = "\{libDir}/\{outName}.o"
+		if !writeTextFile(cOut, cCode) { return 1 }
+		if !_compileCFileToTarget(cOut, objOut, mergedC, opts.release, opts.debug, true) { return 1 }
+		print("Built library: \{objOut}")
+		return 0
+	}
+
+	var entryFile = if manifest.sources.count > 0: manifest.sources[0] else: "source/EntryPoint.nira"
+	var cOut = if opts.unity: "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
+	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
+	if !_compileSingleNiraWithPackages(entryFile, cOut, binOut, searchRepos, packageRoots, mergedC, opts.release, opts.debug, false) {
+		return 1
+	}
+
+	if opts.command == "run" {
+		return OS.execute(binOut, opts.runArgs)
+	}
+	print("Built executable: \{binOut}")
+	return 0
+}
+
+func _runBuild(opts _BuildOptions) Int {
+	if opts.command.count > 0 {
+		return _runPackageCommand(opts)
+	}
+	var path = opts.path
+	if path.count == 0 {
+		OS.writeStderr("error: no input file or directory specified\n")
+		return 1
+	}
+
+	var needCodegen = opts.emitC || !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	var stopStage = if needCodegen: AstStage.refCount else: opts.astStage
+	var stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
+	if opts.emitAst {
+		var cb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void) = (stageName, files, importedFiles) -> {
+			_dumpAstFiles(opts, stageName, files)
+		}
+		stageCb = cb
+	}
+
+	if isDirectory(path) {
+		var dirPath = stripTrailingSlashes(path)
+		var niraFiles = listNiraFilesInDir(dirPath)
+		if niraFiles.count == 0 {
+			print("no .nira files found in \{dirPath}")
+			return 1
+		}
+
+		var inputs [ModuleSourceInput] = []
+		for f in niraFiles {
+			var content = readFile(f)
+			if content.count == 0 { continue }
+			var node = parse(content, false)
+			if node != null {
+				inputs.append(ModuleSourceInput(f, node, []))
+			}
+		}
+		if inputs.count == 0 { return 1 }
+
+		var res = analyzeModuleWithDiagnostics(inputs, dirPath, stopStage, stageCb, opts.repositoryDirs)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return 1
+		}
+		return _emitOutput(opts, res.files, res.importedFiles, false)
+	}
+
+	var content = readFile(path)
+	if content.count == 0 { return 1 }
+
+	var node = parse(content, false)
+	var res = analyzeWithDiagnostics(node, path, stopStage, stageCb, opts.repositoryDirs)
+
+	if res.errors.count > 0 {
+		_printSemanticErrors(res.errors, path)
+		return 1
+	}
+
+	var singleFiles [ModuleSourceInput] = [ModuleSourceInput(path, res.root, [])]
+	return _emitOutput(opts, singleFiles, res.importedFiles, true)
+}
+
+func _printUsage() {
+	print("Usage: nira [build|run|test|clean] [options] <file_or_dir>")
+	print("Commands:")
+	print("  build                     Build project from package.wk")
+	print("  run [-- <args...>]        Build and run executable from package.wk")
+	print("  test                      Build and run tests from package.wk")
+	print("  clean                     Remove build directory")
+	print("Options:")
+	print("  -o <path>                 Output binary (default: a.out) or C file with --c")
+	print("  -g, --debug               Include debug symbols (-g)")
+	print("  -r, --release             Build with optimizing C compiler (gcc/clang) and -O2")
+	print("  --release-with-debug-symbol  Build with -O2 and debug symbols (-g)")
+	print("  --unity                   Emit single unity C file in build folder")
+	print("  -l <lib>, --c-library <lib>  Link system C library (e.g. raylib)")
+	print("  --repository <dir>        Add module search directory (can be repeated)")
+	print("  --c, --emit-c             Emit C source code instead of compiling binary")
+	print("  --ast, --emit-ast[=STAGE] Dump AST at stage: parse, resolve, typecheck, closure, refcount, all")
+}
+
+func _mainEntry() Int {
+	var opts = _BuildOptions()
+	var argv = OS.getArgv()
+	var i = 1
+	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "test" || argv[i] == "clean") {
+		opts.command = argv[i]
+		i += 1
+	}
+	while i < argv.count {
+		var arg = argv[i]
+		if arg == "--" {
+			i += 1
+			while i < argv.count {
+				opts.runArgs.append(argv[i])
+				i += 1
+			}
+			break
+		} else if arg == "-h" || arg == "--help" {
+			_printUsage()
+			return 0
+		} else if arg == "--c" || arg == "--emit-c" {
+			opts.emitC = true
+		} else if arg == "-g" || arg == "--debug" {
+			opts.debug = true
+		} else if arg == "-r" || arg == "--release" {
+			opts.release = true
+		} else if arg == "--release-with-debug-symbol" {
+			opts.release = true
+			opts.debug = true
+		} else if arg == "--unity" {
+			opts.unity = true
+		} else if arg == "--ast" || arg == "--emit-ast" {
+			opts.emitAst = true
+			opts.astStage = AstStage.refCount
+			if i + 1 < argv.count {
+				var parsed = _parseAstStage(argv[i + 1])
+				if parsed.ok {
+					opts.astStage = parsed.stage
+					i += 1
+				}
+			}
+		} else if arg.startsWith("--emit-ast=") || arg.startsWith("--ast=") {
+			opts.emitAst = true
+			var eqPos = if arg.startsWith("--emit-ast="): 11 else: 6
+			var stageName = arg.slice(eqPos, arg.count)
+			var parsed = _parseAstStage(stageName)
+			if !parsed.ok {
+				OS.writeStderr("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)\n")
+				return 1
+			}
+			opts.astStage = parsed.stage
+		} else if (arg == "-l" || arg == "--c-library") && i + 1 < argv.count {
+			i += 1
+			opts.linkLibs.append(argv[i])
+		} else if arg.startsWith("-l") && arg.count > 2 {
+			opts.linkLibs.append(arg.slice(2, arg.count))
+		} else if arg.startsWith("--c-library=") {
+			opts.linkLibs.append(arg.slice(12, arg.count))
+		} else if arg == "--repository" && i + 1 < argv.count {
+			i += 1
+			var repoDir = stripTrailingSlashes(argv[i])
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if arg.startsWith("--repository=") {
+			var repoDir = stripTrailingSlashes(arg.slice(13, arg.count))
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if arg == "-o" && i + 1 < argv.count {
+			i += 1
+			opts.outPath = argv[i]
+		} else {
+			opts.path = arg
+		}
+		i += 1
+	}
+
+	return _runBuild(opts)
+}
+
+var exitCode = _mainEntry()
+if exitCode != 0 {
+	OS.exit(exitCode)
+}

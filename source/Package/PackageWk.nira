@@ -1,0 +1,385 @@
+import Platform
+
+class PackageCConfig {
+	var libraries [String]
+	var includeDirectories [String]
+	var sources [String]
+	var flags [String]
+
+	create() {
+		self.libraries = []
+		self.includeDirectories = []
+		self.sources = []
+		self.flags = []
+	}
+}
+
+class PackageManifest {
+	var id String
+	var pkgType String
+	var output String
+	var sources [String]
+	var tests [String]
+	var dependencies [String]
+	var repositories [String]
+	var c PackageCConfig
+	var packageDir String
+
+	create() {
+		self.id = ""
+		self.pkgType = "exec"
+		self.output = ""
+		self.sources = []
+		self.tests = []
+		self.dependencies = []
+		self.repositories = []
+		self.c = PackageCConfig()
+		self.packageDir = ""
+	}
+}
+
+class _WkNode {
+	var kind String
+	var strVal String
+	var listVal [_WkNode]
+	var mapVal [String: _WkNode]
+
+	create(kind String) {
+		self.kind = kind
+		self.strVal = ""
+		self.listVal = []
+		self.mapVal = [:]
+	}
+}
+
+class _WkMiniParser {
+	var _src String
+	var _pos Int
+
+	create(src String) {
+		_src = src
+		_pos = 0
+	}
+
+	func _skipWs() {
+		while _pos < _src.count {
+			var b = _src[_pos]
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+				_pos += 1
+			} else if b == '#' {
+				while _pos < _src.count && _src[_pos] != '\n' {
+					_pos += 1
+				}
+			} else {
+				break
+			}
+		}
+	}
+
+	func _isIdentStart(b Byte) Bool {
+		return (b >= 'a' && b <= 'z') || b == '_'
+	}
+
+	func _isIdentChar(b Byte) Bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+	}
+
+	func _parseIdent() String! {
+		_skipWs()
+		if _pos >= _src.count || !_isIdentStart(_src[_pos]) {
+			return Error("package.wk error at offset \{_pos}: expected identifier")
+		}
+		var start = _pos
+		_pos += 1
+		while _pos < _src.count && _isIdentChar(_src[_pos]) {
+			_pos += 1
+		}
+		return _src.slice(start, _pos)
+	}
+
+	func _parseString() String! {
+		_skipWs()
+		if _pos >= _src.count || _src[_pos] != '"' {
+			return Error("package.wk error at offset \{_pos}: expected '\"'")
+		}
+		_pos += 1
+		var out = ""
+		while _pos < _src.count {
+			var b = _src[_pos]
+			_pos += 1
+			if b == '"' {
+				return out
+			}
+			if b == '\\' {
+				if _pos >= _src.count {
+					return Error("package.wk error: unterminated escape")
+				}
+				var esc = _src[_pos]
+				_pos += 1
+				if esc == '"' { out.appendByte('"') }
+				else if esc == '\\' { out.appendByte('\\') }
+				else if esc == 'n' { out.appendByte('\n') }
+				else if esc == 'r' { out.appendByte('\r') }
+				else if esc == 't' { out.appendByte('\t') }
+				else { out.appendByte(esc) }
+			} else {
+				out.appendByte(b)
+			}
+		}
+		return Error("package.wk error: unterminated string")
+	}
+
+	func _parseKey(isParen Bool) String! {
+		if isParen { return _parseIdent()! }
+		return _parseString()!
+	}
+
+	func parseValue() _WkNode! {
+		_skipWs()
+		if _pos >= _src.count {
+			return Error("package.wk error: unexpected EOF")
+		}
+		var b = _src[_pos]
+		if b == '[' {
+			_pos += 1
+			var node = _WkNode("list")
+			while true {
+				_skipWs()
+				if _pos >= _src.count { return Error("package.wk error: unterminated list") }
+				if _src[_pos] == ']' { _pos += 1; return node }
+				var item = parseValue()!
+				node.listVal.append(item)
+				_skipWs()
+				if _pos >= _src.count { return Error("package.wk error: unterminated list") }
+				if _src[_pos] == ']' { _pos += 1; return node }
+				if _src[_pos] != ',' { return Error("package.wk error at offset \{_pos}: expected ',' or ']'") }
+				_pos += 1
+			}
+		}
+		if b == '(' || b == '{' {
+			var isParen = b == '('
+			var closeCh Byte = if isParen: ')' else: '}'
+			_pos += 1
+			var node = _WkNode("map")
+			while true {
+				_skipWs()
+				if _pos >= _src.count { return Error("package.wk error: unterminated map/tuple") }
+				if _src[_pos] == closeCh { _pos += 1; return node }
+				var k = _parseKey(isParen)!
+				_skipWs()
+				if _pos >= _src.count || _src[_pos] != ':' {
+					return Error("package.wk error at offset \{_pos}: expected ':' after '\{k}'")
+				}
+				_pos += 1
+				var v = parseValue()!
+				node.mapVal[k] = v
+				_skipWs()
+				if _pos >= _src.count { return Error("package.wk error: unterminated map/tuple") }
+				if _src[_pos] == closeCh { _pos += 1; return node }
+				if _src[_pos] != ',' { return Error("package.wk error at offset \{_pos}: expected ','") }
+				_pos += 1
+			}
+		}
+		if b == '"' {
+			var node = _WkNode("string")
+			node.strVal = _parseString()!
+			return node
+		}
+		var start = _pos
+		while _pos < _src.count {
+			var c = _src[_pos]
+			if c == ',' || c == ')' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '#' {
+				break
+			}
+			_pos += 1
+		}
+		var node = _WkNode("scalar")
+		node.strVal = _src.slice(start, _pos)
+		return node
+	}
+}
+
+func toKebabCase(name String) String {
+	var out = ""
+	var i = 0
+	while i < name.count {
+		var b = name[i]
+		if b >= 'A' && b <= 'Z' {
+			if i > 0 {
+				var prev = name[i - 1]
+				if prev != '-' && prev != '_' && !(prev >= 'A' && prev <= 'Z') {
+					out.appendByte('-')
+				}
+			}
+			out.appendByte(((b as Int) + 32) as Byte)
+		} else if b == '_' {
+			out.appendByte('-')
+		} else {
+			out.appendByte(b)
+		}
+		i += 1
+	}
+	return out
+}
+
+func _readStringList(node _WkNode) [String] {
+	var out [String] = []
+	if node.kind != "list" { return out }
+	for item in node.listVal {
+		if item.kind == "string" || item.kind == "scalar" {
+			out.append(item.strVal)
+		}
+	}
+	return out
+}
+
+func _applyCConfigNode(cCfg PackageCConfig, node _WkNode) {
+	if node.kind != "map" { return }
+	if node.mapVal.has("libraries") {
+		for item in _readStringList(node.mapVal["libraries"]) { cCfg.libraries.append(item) }
+	}
+	if node.mapVal.has("includeDirectories") {
+		for item in _readStringList(node.mapVal["includeDirectories"]) { cCfg.includeDirectories.append(item) }
+	}
+	if node.mapVal.has("sources") {
+		for item in _readStringList(node.mapVal["sources"]) { cCfg.sources.append(item) }
+	}
+	if node.mapVal.has("flags") {
+		for item in _readStringList(node.mapVal["flags"]) { cCfg.flags.append(item) }
+	}
+}
+
+func joinPackagePath(baseDir String, rel String) String {
+	if rel.count == 0 { return baseDir }
+	if rel.startsWith("/") { return rel }
+	if baseDir.count == 0 || baseDir == "." { return rel }
+	if baseDir.endsWith("/") { return "\{baseDir}\{rel}" }
+	return "\{baseDir}/\{rel}"
+}
+
+func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
+	var bytes = readFile(wkPath)
+	if bytes.count == 0 {
+		return Error("cannot read package file: \{wkPath}")
+	}
+	var text = OS.bytesToString(bytes)
+	var parser = _WkMiniParser(text)
+	var root = parser.parseValue()!
+	if root.kind != "map" {
+		return Error("\{wkPath}: root must be a tuple '( ... )'")
+	}
+
+	var m = PackageManifest()
+	m.packageDir = pkgDir
+	if root.mapVal.has("id") {
+		m.id = root.mapVal["id"].strVal
+	}
+	if m.id.count == 0 {
+		return Error("\{wkPath}: missing required 'id' field")
+	}
+	if root.mapVal.has("type") {
+		m.pkgType = root.mapVal["type"].strVal
+	}
+	if root.mapVal.has("output") {
+		m.output = root.mapVal["output"].strVal
+	} else {
+		m.output = toKebabCase(m.id)
+	}
+	if root.mapVal.has("sources") {
+		m.sources = _readStringList(root.mapVal["sources"])
+	} else {
+		if m.pkgType == "library" {
+			m.sources = ["source"]
+		} else {
+			m.sources = ["source/EntryPoint.nira"]
+		}
+	}
+	if root.mapVal.has("tests") {
+		m.tests = _readStringList(root.mapVal["tests"])
+	} else {
+		m.tests = ["test"]
+	}
+	if root.mapVal.has("dependencies") {
+		m.dependencies = _readStringList(root.mapVal["dependencies"])
+	}
+	if root.mapVal.has("repositories") {
+		m.repositories = _readStringList(root.mapVal["repositories"])
+	} else {
+		m.repositories = ["vendor"]
+	}
+	if root.mapVal.has("c") {
+		_applyCConfigNode(m.c, root.mapVal["c"])
+	}
+	if root.mapVal.has("platforms") {
+		var plats = root.mapVal["platforms"]
+		if plats.kind == "map" && plats.mapVal.has("linux") {
+			var ov = plats.mapVal["linux"]
+			if ov.kind == "map" {
+				if ov.mapVal.has("sources") {
+					m.sources = _readStringList(ov.mapVal["sources"])
+				}
+				if ov.mapVal.has("dependencies") {
+					for d in _readStringList(ov.mapVal["dependencies"]) { m.dependencies.append(d) }
+				}
+				if ov.mapVal.has("c") {
+					_applyCConfigNode(m.c, ov.mapVal["c"])
+				}
+			}
+		}
+	}
+	return m
+}
+
+func loadVendorCache(cachePath String) [String: String] {
+	var out [String: String] = [:]
+	var bytes = readFile(cachePath)
+	if bytes.count == 0 { return out }
+	var text = OS.bytesToString(bytes)
+	var parser = _WkMiniParser(text)
+	var root = parser.parseValue() or {
+		return out
+	}
+	if root.kind == "map" {
+		for k in root.mapVal.keys() {
+			var v = root.mapVal[k]
+			if v.kind == "string" {
+				out[k] = v.strVal
+			}
+		}
+	}
+	return out
+}
+
+func saveVendorCache(cachePath String, cache [String: String]) {
+	var buf = "{\n"
+	var keys = cache.keys()
+	var i = 0
+	while i < keys.count {
+		var k = keys[i]
+		buf.append("\t\"\{k}\": \"\{cache[k]}\"")
+		if i + 1 < keys.count {
+			buf.append(",")
+		}
+		buf.append("\n")
+		i += 1
+	}
+	buf.append("}\n")
+	writeTextFile(cachePath, buf)
+}
+
+func scanRepositoriesForVendors(repoDirs [String], vendorCache [String: String]) [String: String] {
+	var out = vendorCache
+	for repo in repoDirs {
+		if !isDirectory(repo) { continue }
+		var entries = OS.listDirectory(repo)
+		for name in entries {
+			var subDir = joinPackagePath(repo, name)
+			if !isDirectory(subDir) { continue }
+			var wkFile = joinPackagePath(subDir, "package.wk")
+			if OS.getFileModifiedTime(wkFile) < 0 { continue }
+			var m = parsePackageWkFile(wkFile, subDir) or { continue }
+			out[m.id] = subDir
+		}
+	}
+	return out
+}

@@ -1,0 +1,13 @@
+(
+	id: "Nira",
+	output: "nira",
+	type: "exec",
+
+	tests: [
+		"test",
+	],
+
+	repositories: [
+		"runtime",
+	],
+)
