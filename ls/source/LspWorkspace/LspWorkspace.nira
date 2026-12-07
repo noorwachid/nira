@@ -1,7 +1,7 @@
-import Platform
-import Parser
-import Analyzer
-import Package
+import Nira.Platform
+import Nira.Parser
+import Nira.Analyzer
+import Nira.Package
 
 class LspPkgContext {
 	var pkgDir String
@@ -85,7 +85,6 @@ func _resolveDepsRecursive(
 		if depManifest.sources.count > 0 {
 			var depSrc = joinPackagePath(depDir, depManifest.sources[0])
 			out.packageRoots[depId] = depSrc
-			out.repoDirs.append(depSrc)
 		}
 		var subRepos [String] = []
 		for r in searchRepos { subRepos.append(r) }
@@ -184,10 +183,10 @@ func lspAnalyzeDocument(
 	pkgCtx LspPkgContext,
 	allowSanitize Bool
 ) LspAnalyzedDoc {
-	var node = Parser.parse(lspStringToBytes(text), false)
+	var node = Nira.Parser.parse(lspStringToBytes(text), false)
 	if node == null && allowSanitize {
 		var sanitized = lspSanitizeIncompleteText(text)
-		node = Parser.parse(lspStringToBytes(sanitized), false)
+		node = Nira.Parser.parse(lspStringToBytes(sanitized), false)
 	}
 	if node == null || !(node is Source) {
 		return LspAnalyzedDoc([], [])
@@ -204,7 +203,7 @@ func lspAnalyzeDocument(
 			if sibPath == filePath { continue }
 			var sibBytes = OS.readFile(sibPath)
 			if sibBytes.count == 0 { continue }
-			var sibNode = Parser.parse(sibBytes, false)
+			var sibNode = Nira.Parser.parse(sibBytes, false)
 			if sibNode != null {
 				inputs.append(ModuleSourceInput(sibPath, sibNode, []))
 			}

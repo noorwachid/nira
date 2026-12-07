@@ -1,8 +1,8 @@
-import Platform
-import Parser
-import Analyzer
-import Generator.C
-import Package
+import Nira.Platform
+import Nira.Parser
+import Nira.Analyzer
+import Nira.Generator.C
+import Nira.Package
 
 class _BuildOptions {
 	var command String
@@ -16,6 +16,7 @@ class _BuildOptions {
 	var unity Bool
 	var linkLibs [String]
 	var repositoryDirs [String]
+	var workingDirectory String
 	var runArgs [String]
 
 	create() {
@@ -30,6 +31,7 @@ class _BuildOptions {
 		self.unity = false
 		self.linkLibs = []
 		self.repositoryDirs = []
+		self.workingDirectory = ""
 		self.runArgs = []
 	}
 }
@@ -303,7 +305,6 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		return 1
 	}
 	var packageRoots = rctx.packageRoots
-	for dr in rctx.depRepoDirs { searchRepos.append(dr) }
 	saveVendorCache(vendorCachePath, rctx.vendorCache)
 
 	if opts.command == "test" {
@@ -576,6 +577,13 @@ func _mainEntry() Int {
 			if repoDir.count > 0 {
 				opts.repositoryDirs.append(repoDir)
 			}
+		} else if arg == "--working-directory" && i + 1 < argv.count {
+			i += 1
+			opts.workingDirectory = argv[i]
+		} else if arg.startsWith("--working-directory=") {
+			opts.workingDirectory = arg.slice(20, arg.count)
+		} else if opts.command.count == 0 && (arg == "build" || arg == "run" || arg == "test" || arg == "clean") {
+			opts.command = arg
 		} else if arg == "-o" && i + 1 < argv.count {
 			i += 1
 			opts.outPath = argv[i]
@@ -583,6 +591,13 @@ func _mainEntry() Int {
 			opts.path = arg
 		}
 		i += 1
+	}
+
+	if opts.workingDirectory.count > 0 {
+		if !OS.setWorkingDirectory(opts.workingDirectory) {
+			OS.writeStderr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+			return 1
+		}
 	}
 
 	return _runBuild(opts)

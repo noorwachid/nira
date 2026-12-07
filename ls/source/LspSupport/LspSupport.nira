@@ -1,6 +1,6 @@
-import Platform
-import Parser
-import Analyzer
+import Nira.Platform
+import Nira.Parser
+import Nira.Analyzer
 import LspWorkspace
 
 func lspRange(r Range) [String: Any] {
@@ -830,7 +830,7 @@ func lspFindHoverInfo(sources [Source], text String, line Int, ch Int) (found Bo
 
 func lspCollectDocumentSymbols(text String) [Any] {
 	var syms [Any] = []
-	var node = Parser.parse(lspStringToBytes(text), false)
+	var node = Nira.Parser.parse(lspStringToBytes(text), false)
 	if node == null || !(node is Source) { return syms }
 	var src = node as Source
 	for st in src.body {

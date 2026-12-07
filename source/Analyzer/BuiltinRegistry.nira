@@ -245,6 +245,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "isDirectory", [ctx.typeString], ctx.typeBool)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "createDirectory", [ctx.typeString], ctx.typeBool)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "removeDirectory", [ctx.typeString], ctx.typeBool)
+	_addModuleBuiltinFunc(ctx, osScope, osPath, "setWorkingDirectory", [ctx.typeString], ctx.typeBool)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "execute", [ctx.typeString, strArrT], ctx.typeInt)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "getFileModifiedTime", [ctx.typeString], ctx.typeInt)
 	_addModuleBuiltinFunc(ctx, osScope, osPath, "listDirectory", [ctx.typeString], strArrT)

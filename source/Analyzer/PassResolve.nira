@@ -848,7 +848,8 @@ class PassResolve {
 			var impSym = importedScopes[i].lookupLocal(name)
 			if impSym != null {
 				ctx.checkSymbolVisibility(scope, impSym, r)
-				matchedPaths.append(importedPaths[i])
+				var canonPath = if impSym.modulePath.count > 0: impSym.modulePath else: importedPaths[i]
+				matchedPaths.append(canonPath)
 			}
 			i += 1
 		}
@@ -896,7 +897,8 @@ class PassResolve {
 				var impSym = importedScopes[i].lookupLocal(name)
 				if impSym != null {
 					ctx.checkSymbolVisibility(scope, impSym, range)
-					matchedPaths.append(importedPaths[i])
+					var canonPath = if impSym.modulePath.count > 0: impSym.modulePath else: importedPaths[i]
+					matchedPaths.append(canonPath)
 				}
 				i += 1
 			}

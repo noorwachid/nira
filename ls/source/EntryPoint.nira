@@ -1,6 +1,6 @@
-import Platform
-import Parser
-import Analyzer
+import Nira.Platform
+import Nira.Parser
+import Nira.Analyzer
 import Serialization.Json
 import LspWorkspace
 import LspSupport

@@ -37,14 +37,24 @@ func _findModuleDirInPackageRoots(packageRoots [String: String], impPath [String
 	return ""
 }
 
+func _findLoadedModuleByDir(ctx AnalyzerContext, modDir String) ModuleEntry? {
+	for entry in ctx.loadedModules {
+		if entry.filePaths.count > 0 && getParentDirectory(entry.filePaths[0]) == modDir {
+			return entry
+		}
+	}
+	return null
+}
+
 func loadImportedModulesFromAst(
 	ctx AnalyzerContext,
 	root Node?,
 	baseDir String,
 	repoDirs [String] = [],
-	packageRoots [String: String] = [:]
+	packageRoots [String: String] = [:],
+	currentPkgRoot String = ""
 ) {
-	if (baseDir.count == 0 && repoDirs.count == 0 && packageRoots.count == 0) || root == null || !(root is Source) { return }
+	if (baseDir.count == 0 && repoDirs.count == 0 && packageRoots.count == 0 && currentPkgRoot.count == 0) || root == null || !(root is Source) { return }
 
 	var searchRoots [String] = []
 	if baseDir.count > 0 {
@@ -63,11 +73,23 @@ func loadImportedModulesFromAst(
 		var modKey = ctx.joinModulePath(imp.path)
 		if ctx.moduleScopes.has(modKey) { continue }
 
+		var subPkgRoot = currentPkgRoot
 		var modDir = _findModuleDirInPackageRoots(packageRoots, imp.path)
+		if modDir.count > 0 {
+			subPkgRoot = packageRoots[imp.path[0]]
+		} else if currentPkgRoot.count > 0 {
+			modDir = _findModuleDirInRoots([currentPkgRoot], imp.path)
+		}
 		if modDir.count == 0 {
 			modDir = _findModuleDirInRoots(searchRoots, imp.path)
 		}
 		if modDir.count == 0 { continue }
+
+		var existing = _findLoadedModuleByDir(ctx, modDir)
+		if existing != null {
+			ctx.moduleScopes[modKey] = existing.scope
+			continue
+		}
 
 		var niraFiles = listNiraFilesInDir(modDir)
 		var modScope = ctx.getOrCreateModuleScope(imp.path)
@@ -83,11 +105,10 @@ func loadImportedModulesFromAst(
 			}
 		}
 
-		for a in entry.astRoots {
-			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs, packageRoots)
-		}
-
 		ctx.loadedModules.append(entry)
+		for a in entry.astRoots {
+			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs, packageRoots, subPkgRoot)
+		}
 	}
 }
 
