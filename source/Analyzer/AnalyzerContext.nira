@@ -96,6 +96,7 @@ class SymbolInfo {
 	var declScopeRef WeakRef<Scope>
 	var modulePath [String]
 	var ownerTypeName String
+	var declFilePath String
 	var isOpen Bool
 	var isOverride Bool
 	var isForeign Bool
@@ -108,6 +109,7 @@ class SymbolInfo {
 		self.declScopeRef = WeakRef<Scope>()
 		self.modulePath = []
 		self.ownerTypeName = ""
+		self.declFilePath = ""
 		self.isOpen = false
 		self.isOverride = false
 		self.isForeign = false
@@ -572,6 +574,41 @@ class AnalyzerContext {
 			cur = cur.parent
 		}
 		return null
+	}
+
+	func getEnclosingOwnerType(scope Scope?) SymbolInfo? {
+		var cur = scope
+		while cur != null {
+			var ot = cur.getOwnerType()
+			if ot != null { return ot }
+			cur = cur.parent
+		}
+		return null
+	}
+
+	func isSymbolVisible(scope Scope?, sym SymbolInfo, currentFile String) Bool {
+		if sym.isForeign || !sym.name.startsWith("_") { return true }
+		if sym.ownerTypeName.count > 0 {
+			var enclosing = getEnclosingOwnerType(scope)
+			if enclosing == null || enclosing.name != sym.ownerTypeName {
+				return false
+			}
+			if sym.declFilePath.count > 0 && enclosing.declFilePath.count > 0 &&
+				sym.declFilePath != enclosing.declFilePath {
+				return false
+			}
+			return true
+		}
+		if sym.declFilePath.count > 0 && currentFile.count > 0 {
+			return sym.declFilePath == currentFile
+		}
+		return true
+	}
+
+	func checkSymbolVisibility(scope Scope?, sym SymbolInfo, r Range) Bool {
+		if isSymbolVisible(scope, sym, currentFilePath) { return true }
+		reportError(r, "cannot access private '\{sym.name}'")
+		return false
 	}
 
 	func lookupTypeSymbol(scope Scope?, name String) SymbolInfo? {

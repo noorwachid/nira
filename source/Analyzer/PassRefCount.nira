@@ -1,6 +1,6 @@
 import Parser
 
-class RcVar {
+class _RcVar {
 	var name String
 	var type Type?
 	var isGenerated Bool
@@ -12,21 +12,21 @@ class RcVar {
 	}
 }
 
-class RcScope {
+class _RcScope {
 	var isLoop Bool
 	var isFuncBoundary Bool
-	var vars [RcVar]
+	var vars [_RcVar]
 
-	create(isLoop Bool = false, isFuncBoundary Bool = false, vars [RcVar] = []) {
+	create(isLoop Bool = false, isFuncBoundary Bool = false, vars [_RcVar] = []) {
 		self.isLoop = isLoop
 		self.isFuncBoundary = isFuncBoundary
 		self.vars = vars
 	}
 }
 
-class RcHoistState {
+class _RcHoistState {
 	var stmts [Node]
-	var tempVars [RcVar]
+	var tempVars [_RcVar]
 
 	create() {
 		self.stmts = []
@@ -37,7 +37,7 @@ class RcHoistState {
 class PassRefCount {
 	var ctx AnalyzerContext
 	var tempCounter Int
-	var scopeStack [RcScope]
+	var scopeStack [_RcScope]
 
 	create(ctx AnalyzerContext) {
 		self.tempCounter = 0
@@ -144,7 +144,7 @@ class PassRefCount {
 		return false
 	}
 
-	func emitScopeReleases(scopeIdx Int, state RcHoistState, r Range) {
+	func emitScopeReleases(scopeIdx Int, state _RcHoistState, r Range) {
 		var sc = scopeStack[scopeIdx]
 		var i = sc.vars.count - 1
 		while i >= 0 {
@@ -156,7 +156,7 @@ class PassRefCount {
 		}
 	}
 
-	func emitFuncExitReleases(state RcHoistState, r Range) {
+	func emitFuncExitReleases(state _RcHoistState, r Range) {
 		var i = scopeStack.count - 1
 		while i >= 0 {
 			emitScopeReleases(i, state, r)
@@ -165,7 +165,7 @@ class PassRefCount {
 		}
 	}
 
-	func emitLoopExitReleases(loopDepth Int, state RcHoistState, r Range) {
+	func emitLoopExitReleases(loopDepth Int, state _RcHoistState, r Range) {
 		var seenLoops = 0
 		var i = scopeStack.count - 1
 		while i >= 0 {
@@ -179,7 +179,7 @@ class PassRefCount {
 		}
 	}
 
-	func hoistOwnedSubexpr(expr Node?, state RcHoistState) Node? {
+	func hoistOwnedSubexpr(expr Node?, state _RcHoistState) Node? {
 		if expr == null { return null }
 		if expr is NullLiteral || expr is RefAdd { return expr }
 
@@ -188,9 +188,9 @@ class PassRefCount {
 			if inner != null {
 				var tmpName = nextTempName()
 				state.stmts.append(makeTempDecl(inner.range, tmpName, inner.type, inner))
-				state.tempVars.append(RcVar(tmpName, inner.type, true))
+				state.tempVars.append(_RcVar(tmpName, inner.type, true))
 				if scopeStack.count > 0 {
-					scopeStack[scopeStack.count - 1].vars.append(RcVar(tmpName, inner.type, true))
+					scopeStack[scopeStack.count - 1].vars.append(_RcVar(tmpName, inner.type, true))
 				}
 				return makeTempId(inner.range, tmpName, inner.type)
 			}
@@ -198,7 +198,7 @@ class PassRefCount {
 		return hoistChildren(expr, state)
 	}
 
-	func hoistChildren(expr Node?, state RcHoistState) Node? {
+	func hoistChildren(expr Node?, state _RcHoistState) Node? {
 		if expr == null { return null }
 		if expr is StringInterp {
 			var i = 0
@@ -313,7 +313,7 @@ class PassRefCount {
 			if ne != null { eo.expr = ne }
 			var h = eo.handler
 			if h is Block {
-				scopeStack.append(RcScope(false, false, [RcVar("error", ctx.typeError)]))
+				scopeStack.append(_RcScope(false, false, [_RcVar("error", ctx.typeError)]))
 				h.body = processStmtList(h.body, true, h.range)
 				scopeStack.remove(scopeStack.count - 1)
 			} else {
@@ -326,7 +326,7 @@ class PassRefCount {
 		}
 	}
 
-	func popTempVars(state RcHoistState, r Range) {
+	func popTempVars(state _RcHoistState, r Range) {
 		if state.tempVars.count == 0 { return }
 		if scopeStack.count > 0 {
 			var sc = scopeStack[scopeStack.count - 1]
@@ -344,7 +344,7 @@ class PassRefCount {
 		}
 	}
 
-	func makeOwnedValue(expr Node?, state RcHoistState) Node? {
+	func makeOwnedValue(expr Node?, state _RcHoistState) Node? {
 		if expr == null { return null }
 		if !isManaged(expr.type) {
 			return hoistChildren(expr, state)
@@ -437,7 +437,7 @@ class PassRefCount {
 	}
 
 	func processStmtList(stmts [Node], emitEndRelease Bool, scopeRange Range) [Node] {
-		var state = RcHoistState()
+		var state = _RcHoistState()
 		var terminated = false
 
 		var i = 0
@@ -463,7 +463,7 @@ class PassRefCount {
 				state.stmts.append(s)
 				popTempVars(state, s.range)
 				if isManaged(s.type) && scopeStack.count > 0 {
-					scopeStack[scopeStack.count - 1].vars.append(RcVar(s.symbol, s.type, s.isGenerated))
+					scopeStack[scopeStack.count - 1].vars.append(_RcVar(s.symbol, s.type, s.isGenerated))
 				}
 			} else if s is Assign {
 				var ht = hoistChildren(s.target, state)
@@ -608,18 +608,18 @@ class PassRefCount {
 					var ownedIter = makeOwnedValue(s.iterable, state)
 					var colTmpName = nextTempName()
 					state.stmts.append(makeTempDecl(s.iterable.range, colTmpName, s.iterable.type, ownedIter))
-					state.tempVars.append(RcVar(colTmpName, s.iterable.type, true))
+					state.tempVars.append(_RcVar(colTmpName, s.iterable.type, true))
 					if scopeStack.count > 0 {
-						scopeStack[scopeStack.count - 1].vars.append(RcVar(colTmpName, s.iterable.type, true))
+						scopeStack[scopeStack.count - 1].vars.append(_RcVar(colTmpName, s.iterable.type, true))
 					}
 					s.iterable = makeTempId(s.iterable.range, colTmpName, s.iterable.type)
 				} else {
 					var hi = hoistOwnedSubexpr(s.iterable, state)
 					if hi != null { s.iterable = hi }
 				}
-				var loopVars [RcVar] = []
+				var loopVars [_RcVar] = []
 				if elemType != null && isManaged(elemType) {
-					loopVars.append(RcVar(s.varName, elemType))
+					loopVars.append(_RcVar(s.varName, elemType))
 				}
 				var nb = processBlock(s.body, true, false, loopVars)
 				if nb != null { s.body = nb }
@@ -664,31 +664,31 @@ class PassRefCount {
 			return processBlock(branch, false, false)
 		}
 		var single [Node] = [branch]
-		scopeStack.append(RcScope(false, false, []))
+		scopeStack.append(_RcScope(false, false, []))
 		var res = processStmtList(single, true, branch.range)
 		scopeStack.remove(scopeStack.count - 1)
 		if res.count == 1 { return res[0] }
 		return Block(branch.range, res)
 	}
 
-	func processBlock(blockNode Node?, isLoop Bool, isFuncBoundary Bool, initialVars [RcVar] = []) Node? {
+	func processBlock(blockNode Node?, isLoop Bool, isFuncBoundary Bool, initialVars [_RcVar] = []) Node? {
 		if blockNode == null { return null }
 		if !(blockNode is Block) {
 			return processBranchStmt(blockNode)
 		}
 		var blk = blockNode as Block
-		scopeStack.append(RcScope(isLoop, isFuncBoundary, initialVars))
+		scopeStack.append(_RcScope(isLoop, isFuncBoundary, initialVars))
 		blk.body = processStmtList(blk.body, true, blk.range)
 		scopeStack.remove(scopeStack.count - 1)
 		return blockNode
 	}
 
-	func collectManagedParams(params [FuncParam]) [RcVar] {
-		var vars [RcVar] = []
+	func collectManagedParams(params [FuncParam]) [_RcVar] {
+		var vars [_RcVar] = []
 		for p in params {
 			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
 			if isManaged(pt) {
-				vars.append(RcVar(p.name, pt, p.isGenerated))
+				vars.append(_RcVar(p.name, pt, p.isGenerated))
 			}
 		}
 		return vars
@@ -760,10 +760,10 @@ class PassRefCount {
 			}
 			var sb = node.setterBody
 			if node.hasSetter && sb != null {
-				var setterVars [RcVar] = []
+				var setterVars [_RcVar] = []
 				var pt Type? = if node.type != null: node.type else: (if node.typeLiteral != null: node.typeLiteral.type else: null)
 				if isManaged(pt) {
-					setterVars.append(RcVar("value", pt))
+					setterVars.append(_RcVar("value", pt))
 				}
 				node.setterBody = processBlock(sb, false, true, setterVars)
 			}
@@ -788,7 +788,7 @@ class PassRefCount {
 	func runOnSource(root Node?) {
 		if root == null || !(root is Source) { return }
 		var src = root as Source
-		scopeStack.append(RcScope(false, true, []))
+		scopeStack.append(_RcScope(false, true, []))
 		src.body = processStmtList(src.body, true, src.range)
 		scopeStack.remove(scopeStack.count - 1)
 	}

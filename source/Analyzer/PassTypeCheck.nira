@@ -1,6 +1,6 @@
 import Parser
 
-class NarrowFact {
+class _NarrowFact {
 	var path String
 	var type Type
 
@@ -17,7 +17,7 @@ class PassTypeCheck {
 	var currentReturnType Type?
 	var currentCanThrow Bool
 	var inFunction Bool
-	var narrowStack [NarrowFact]
+	var narrowStack [_NarrowFact]
 	var collectedReturnTypes [Type]
 
 	var materializedTypes [String: SymbolInfo]
@@ -1396,6 +1396,7 @@ class PassTypeCheck {
 				orig.type = ctx.typeUnknown
 				return orig
 			}
+			ctx.checkSymbolVisibility(scope, mSym, ma.range)
 			if mSym.kind == SymbolKind.var && mSym.type == null && mSym.declNode != null && mSym.declNode is Decl {
 				var ds = mSym.getDeclScope()
 				checkStmt(if ds != null: ds else: modScope, mSym.declNode)
@@ -1416,6 +1417,7 @@ class PassTypeCheck {
 					orig.type = ctx.typeUnknown
 					return orig
 				}
+				ctx.checkSymbolVisibility(scope, mem, ma.range)
 				orig.type = if mem.type != null: mem.type else: typeSym.type
 				return orig
 			}
@@ -1485,6 +1487,7 @@ class PassTypeCheck {
 		var foundMem = lookupMemberInTypeWithSubstitution(scope, tt, ma.member, ma.range)
 		if foundMem.found && foundMem.memSym != null {
 			var mem = foundMem.memSym
+			ctx.checkSymbolVisibility(scope, mem, ma.range)
 			var memType = foundMem.memberType
 			if wrapThrowingGetter && mem.declNode != null && mem.declNode is PropertyDecl {
 				var prop = mem.declNode as PropertyDecl
@@ -2189,9 +2192,9 @@ class PassTypeCheck {
 		return false
 	}
 
-	func extractNarrowFacts(cond Node?) (thenFacts [NarrowFact], elseFacts [NarrowFact]) {
-		var thenFacts [NarrowFact] = []
-		var elseFacts [NarrowFact] = []
+	func extractNarrowFacts(cond Node?) (thenFacts [_NarrowFact], elseFacts [_NarrowFact]) {
+		var thenFacts [_NarrowFact] = []
+		var elseFacts [_NarrowFact] = []
 		if cond == null { return (thenFacts: thenFacts, elseFacts: elseFacts) }
 		if cond is ParenExpr {
 			return extractNarrowFacts(cond.expr)
@@ -2206,7 +2209,7 @@ class PassTypeCheck {
 		if cond is TypeCheck {
 			var path = buildAccessPath(cond.expr)
 			if path.count > 0 && cond.typeLiteral.type != null {
-				thenFacts.append(NarrowFact(path, cond.typeLiteral.type))
+				thenFacts.append(_NarrowFact(path, cond.typeLiteral.type))
 			}
 			return (thenFacts: thenFacts, elseFacts: elseFacts)
 		}
@@ -2241,9 +2244,9 @@ class PassTypeCheck {
 						var unwrapped = ctx.unwrapOptional(exprSide.type)
 						if unwrapped != null {
 							if cond.op == Op.notEqual {
-								thenFacts.append(NarrowFact(path, unwrapped))
+								thenFacts.append(_NarrowFact(path, unwrapped))
 							} else {
-								elseFacts.append(NarrowFact(path, unwrapped))
+								elseFacts.append(_NarrowFact(path, unwrapped))
 							}
 						}
 					}
@@ -2533,7 +2536,7 @@ class PassTypeCheck {
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
 		var savedInFn = inFunction
-		var savedNarrow [NarrowFact] = narrowStack
+		var savedNarrow [_NarrowFact] = narrowStack
 		var savedCollected [Type] = collectedReturnTypes
 
 		narrowStack = []
@@ -2633,7 +2636,7 @@ class PassTypeCheck {
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
 		var savedInFn = inFunction
-		var savedNarrow [NarrowFact] = narrowStack
+		var savedNarrow [_NarrowFact] = narrowStack
 		var savedCollected [Type] = collectedReturnTypes
 
 		if ownerMatSym != null {

@@ -1,7 +1,7 @@
 import Platform
 import Parser
 
-func findModuleDirInRoots(searchRoots [String], impPath [String]) String {
+func _findModuleDirInRoots(searchRoots [String], impPath [String]) String {
 	for rootDir in searchRoots {
 		if rootDir.count == 0 { continue }
 		var modDir = rootDir
@@ -18,7 +18,7 @@ func findModuleDirInRoots(searchRoots [String], impPath [String]) String {
 	return ""
 }
 
-func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String, repoDirs [String] = []) {
+func _loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String, repoDirs [String] = []) {
 	if (baseDir.count == 0 && repoDirs.count == 0) || root == null || !(root is Source) { return }
 
 	var searchRoots [String] = []
@@ -38,7 +38,7 @@ func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String,
 		var modKey = ctx.joinModulePath(imp.path)
 		if ctx.moduleScopes.has(modKey) { continue }
 
-		var modDir = findModuleDirInRoots(searchRoots, imp.path)
+		var modDir = _findModuleDirInRoots(searchRoots, imp.path)
 		if modDir.count == 0 { continue }
 
 		var niraFiles = listNiraFilesInDir(modDir)
@@ -56,14 +56,14 @@ func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String,
 		}
 
 		for a in entry.astRoots {
-			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs)
+			_loadImportedModulesFromAst(ctx, a, baseDir, repoDirs)
 		}
 
 		ctx.loadedModules.append(entry)
 	}
 }
 
-func collectImportedFiles(ctx AnalyzerContext) [ModuleSourceInput] {
+func _collectImportedFiles(ctx AnalyzerContext) [ModuleSourceInput] {
 	var imported [ModuleSourceInput] = []
 	for m in ctx.loadedModules {
 		var f = 0
@@ -100,14 +100,14 @@ func analyzeModuleWithDiagnostics(
 
 	# Discover and parse all imported modules recursively
 	for r in rootAsts {
-		loadImportedModulesFromAst(ctx, r, baseDir, repoDirs)
+		_loadImportedModulesFromAst(ctx, r, baseDir, repoDirs)
 	}
 	if stopStage == AstStage.parse || stopStage == AstStage.all {
 		if stageCb != null {
-			stageCb("parse", files, collectImportedFiles(ctx))
+			stageCb("parse", files, _collectImportedFiles(ctx))
 		}
 		if stopStage == AstStage.parse {
-			result.importedFiles = collectImportedFiles(ctx)
+			result.importedFiles = _collectImportedFiles(ctx)
 			return result
 		}
 	}
@@ -126,10 +126,10 @@ func analyzeModuleWithDiagnostics(
 	resolvePass.resolveModuleFiles(ctx.rootScope, rootAsts, rootPaths)
 	if stopStage == AstStage.resolve || stopStage == AstStage.all {
 		if stageCb != null {
-			stageCb("resolve", files, collectImportedFiles(ctx))
+			stageCb("resolve", files, _collectImportedFiles(ctx))
 		}
 		if stopStage == AstStage.resolve {
-			result.importedFiles = collectImportedFiles(ctx)
+			result.importedFiles = _collectImportedFiles(ctx)
 			result.errors = ctx.errors
 			return result
 		}
@@ -156,10 +156,10 @@ func analyzeModuleWithDiagnostics(
 	}
 	if stopStage == AstStage.typeCheck || stopStage == AstStage.all {
 		if stageCb != null {
-			stageCb("typecheck", files, collectImportedFiles(ctx))
+			stageCb("typecheck", files, _collectImportedFiles(ctx))
 		}
 		if stopStage == AstStage.typeCheck {
-			result.importedFiles = collectImportedFiles(ctx)
+			result.importedFiles = _collectImportedFiles(ctx)
 			result.errors = ctx.errors
 			return result
 		}
@@ -174,10 +174,10 @@ func analyzeModuleWithDiagnostics(
 		closurePass.runFiles(rootAsts)
 		if stopStage == AstStage.closure || stopStage == AstStage.all {
 			if stageCb != null {
-				stageCb("closure", files, collectImportedFiles(ctx))
+				stageCb("closure", files, _collectImportedFiles(ctx))
 			}
 			if stopStage == AstStage.closure {
-				result.importedFiles = collectImportedFiles(ctx)
+				result.importedFiles = _collectImportedFiles(ctx)
 				result.errors = ctx.errors
 				return result
 			}
@@ -196,12 +196,12 @@ func analyzeModuleWithDiagnostics(
 		escapePass.runFiles(rootAsts)
 		if stopStage == AstStage.refCount || stopStage == AstStage.all {
 			if stageCb != null {
-				stageCb("refcount", files, collectImportedFiles(ctx))
+				stageCb("refcount", files, _collectImportedFiles(ctx))
 			}
 		}
 	}
 
-	result.importedFiles = collectImportedFiles(ctx)
+	result.importedFiles = _collectImportedFiles(ctx)
 	result.errors = ctx.errors
 	ctx.cleanup()
 	return result

@@ -1,0 +1,24 @@
+var _x Int = 10 # only visible on this file
+
+func _private() { # only visible on this file
+}
+
+struct A {
+	var public Int
+	var _private Int # only visible in this struct
+	create () {
+		public = 0
+		_private = 0
+	}
+
+	func _method() { # only visible in this struct
+	}
+}
+
+struct _B { # only visible on this file
+	var value Int
+	create () {
+		value = 0
+	}
+}
+

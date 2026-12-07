@@ -49,7 +49,7 @@ func getParentDirectory(path String) String {
 	return clean.slice(0, lastSlash)
 }
 
-func joinPath(dir String, child String) String {
+func _joinPath(dir String, child String) String {
 	if dir.count == 0 {
 		return child
 	}
@@ -67,7 +67,7 @@ func listNiraFilesInDir(dirPath String) [String] {
 		if !name.endsWith(".nira") {
 			continue
 		}
-		var full = joinPath(cleanDir, name)
+		var full = _joinPath(cleanDir, name)
 		if !isDirectory(full) {
 			files.append(full)
 		}
@@ -89,7 +89,7 @@ func listNiraFilesInDir(dirPath String) [String] {
 	return files
 }
 
-func findExecutableInPath(name String) String {
+func _findExecutableInPath(name String) String {
 	var pathEnv = OS.getEnv("PATH")
 	if pathEnv.count > 0 {
 		var start = 0
@@ -102,7 +102,7 @@ func findExecutableInPath(name String) String {
 			if dir.count == 0 {
 				dir = "."
 			}
-			var full = joinPath(dir, name)
+			var full = _joinPath(dir, name)
 			if OS.isExecutable(full) {
 				return full
 			}
@@ -111,7 +111,7 @@ func findExecutableInPath(name String) String {
 	}
 	var fallbacks = ["/usr/local/bin", "/usr/bin", "/bin"]
 	for fb in fallbacks {
-		var full = joinPath(fb, name)
+		var full = _joinPath(fb, name)
 		if OS.isExecutable(full) {
 			return full
 		}
@@ -122,7 +122,7 @@ func findExecutableInPath(name String) String {
 func findCCompiler(release Bool = false) String {
 	var candidates = if release: ["gcc", "clang"] else: ["tcc", "gcc", "clang"]
 	for c in candidates {
-		var found = findExecutableInPath(c)
+		var found = _findExecutableInPath(c)
 		if found.count > 0 {
 			return found
 		}

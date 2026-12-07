@@ -1,4 +1,4 @@
-struct SyntaxError {
+struct _SyntaxError {
 	var range Range
 	var message String
 
@@ -8,7 +8,7 @@ struct SyntaxError {
 	}
 }
 
-class StringSegment {
+class _StringSegment {
 	var isText Bool
 	var text String
 	var expr Node?
@@ -25,7 +25,7 @@ class StringSegment {
 class Parser {
 	var root Node?
 	var tokens [Token]
-	var errors [SyntaxError]
+	var errors [_SyntaxError]
 	var index Int
 
 	create() {
@@ -117,6 +117,21 @@ class Parser {
 		if expr == null { return null }
 
 		if bound() {
+			if isKind(TokenKind.comma) {
+				var targets [Node] = [expr]
+				while bound() && isKind(TokenKind.comma) {
+					advance()
+					skipNL()
+					var nextTarget = parseExpr()
+					if nextTarget == null { return null }
+					targets.append(nextTarget)
+				}
+				if !expectKind(TokenKind.assign, "expect '=' in tuple unpacking assignment") { return null }
+				if !advanceSkipNLBound("unexpected end of line") { return null }
+				var value = parseExpr()
+				if value == null { return null }
+				return TupleUnpackAssign(mergeRange(expr.range, value.range), targets, value)
+			}
 			if isKind(TokenKind.assign) {
 				if !advanceSkipNLBound("unexpected end of line") { return null }
 				var value = parseExpr()
@@ -175,6 +190,23 @@ class Parser {
 		var symbol = get().content
 		var endR = get().range
 		advance()
+
+		if !allowProperty && bound() && isKind(TokenKind.comma) {
+			var symbols [String] = [symbol]
+			while bound() && isKind(TokenKind.comma) {
+				advance()
+				skipNL()
+				if !expectKind(TokenKind.symbol, "expect symbol") { return null }
+				symbols.append(get().content)
+				endR = get().range
+				advance()
+			}
+			if !expectKind(TokenKind.assign, "expect '=' in tuple unpacking declaration") { return null }
+			if !advanceSkipNLBound("unexpected end of line") { return null }
+			var value = parseExpr()
+			if value == null { return null }
+			return TupleUnpackDecl(mergeRange(startR, value.range), symbols, value)
+		}
 
 		var typeLiteral TypeLiteral? = null
 		var value Node? = null
@@ -1375,7 +1407,7 @@ class Parser {
 		var isMultiline = startToken.content.count >= 3
 		if !advanceBound() { return null }
 
-		var segments [StringSegment] = []
+		var segments [_StringSegment] = []
 		var curText = ""
 		var curRange = startToken.range
 		var curStarted = false
@@ -1413,7 +1445,7 @@ class Parser {
 			}
 			if isKind(TokenKind.stringInterpOpen) {
 				if curStarted {
-					segments.append(StringSegment(true, curText, null, curRange))
+					segments.append(_StringSegment(true, curText, null, curRange))
 					curText = ""
 					curStarted = false
 				}
@@ -1425,7 +1457,7 @@ class Parser {
 				if !expectKind(TokenKind.stringInterpClose, "expect '}' in string interpolation") { return null }
 				endRange = get().range
 				advance()
-				segments.append(StringSegment(false, "", expr, expr.range))
+				segments.append(_StringSegment(false, "", expr, expr.range))
 				continue
 			}
 			if isKind(TokenKind.invalid) {
@@ -1437,7 +1469,7 @@ class Parser {
 		}
 
 		if curStarted {
-			segments.append(StringSegment(true, curText, null, curRange))
+			segments.append(_StringSegment(true, curText, null, curRange))
 		}
 
 		if isMultiline {
@@ -1468,7 +1500,7 @@ class Parser {
 		return StringInterp(fullRange, parts)
 	}
 
-	func dedentMultilineSegments(segments [StringSegment]) {
+	func dedentMultilineSegments(segments [_StringSegment]) {
 		if segments.count == 0 { return }
 
 		if segments[0].isText && segments[0].text.count > 0 && segments[0].text[0] == '\n' {
@@ -1930,7 +1962,7 @@ class Parser {
 	}
 
 	func reportError(range Range, message String) {
-		errors.append(SyntaxError(range, message))
+		errors.append(_SyntaxError(range, message))
 	}
 }
 
@@ -1942,7 +1974,7 @@ func parse(content [Byte], debugTokens Bool = false) Node? {
 		for e in p.errors {
 			var s = e.range.start
 			var en = e.range.end
-			print("[SyntaxError] \{s.line + 1},\{s.column + 1}-\{en.line + 1},\{en.column + 1}: \{e.message}")
+			print("[_SyntaxError] \{s.line + 1},\{s.column + 1}-\{en.line + 1},\{en.column + 1}: \{e.message}")
 		}
 	}
 

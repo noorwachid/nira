@@ -398,6 +398,17 @@ class Decl : Node {
 	}
 }
 
+class TupleUnpackDecl : Node {
+	var symbols [String]
+	var value Node
+
+	create(range Range, symbols [String], value Node) {
+		base(range)
+		self.symbols = symbols
+		self.value = value
+	}
+}
+
 class Assign : Node {
 	var target Node
 	var value Node
@@ -405,6 +416,17 @@ class Assign : Node {
 	create(range Range, target Node, value Node) {
 		base(range)
 		self.target = target
+		self.value = value
+	}
+}
+
+class TupleUnpackAssign : Node {
+	var targets [Node]
+	var value Node
+
+	create(range Range, targets [Node], value Node) {
+		base(range)
+		self.targets = targets
 		self.value = value
 	}
 }

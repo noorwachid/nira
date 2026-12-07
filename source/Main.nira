@@ -3,7 +3,7 @@ import Parser
 import Analyzer
 import Generator.C
 
-class BuildOptions {
+class _BuildOptions {
 	var path String
 	var outPath String
 	var emitAst Bool
@@ -27,7 +27,7 @@ class BuildOptions {
 	}
 }
 
-func printSemanticErrors(errors [SemanticError], singleFilePath String = "") {
+func _printSemanticErrors(errors [SemanticError], singleFilePath String = "") {
 	for e in errors {
 		var start = e.range.start
 		var end = e.range.end
@@ -39,7 +39,7 @@ func printSemanticErrors(errors [SemanticError], singleFilePath String = "") {
 	}
 }
 
-func parseAstStage(name String) (ok Bool, stage AstStage) {
+func _parseAstStage(name String) (ok Bool, stage AstStage) {
 	if name == "parse" || name == "parser" || name == "parsed" {
 		return (ok: true, stage: AstStage.parse)
 	}
@@ -61,7 +61,7 @@ func parseAstStage(name String) (ok Bool, stage AstStage) {
 	return (ok: false, stage: AstStage.refCount)
 }
 
-func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
+func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
 	var compiler = findCCompiler(release)
 	if compiler.count == 0 {
 		if release {
@@ -78,7 +78,7 @@ func compileCWithExecv(cCode String, outBinPath String, linkLibs [String], relea
 	return OS.compileCWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
 }
 
-func dumpAstFiles(opts BuildOptions, stageName String, files [ModuleSourceInput]) {
+func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
 	if opts.astStage == AstStage.all {
 		print("=== AST Stage: \{stageName} ===")
 	}
@@ -90,8 +90,8 @@ func dumpAstFiles(opts BuildOptions, stageName String, files [ModuleSourceInput]
 	}
 }
 
-func emitOutput(
-	opts BuildOptions,
+func _emitOutput(
+	opts _BuildOptions,
 	files [ModuleSourceInput],
 	importedFiles [ModuleSourceInput],
 	singleFile Bool
@@ -110,12 +110,12 @@ func emitOutput(
 	if compileBinary {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
-		return if compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release, opts.debug): 0 else: 1
+		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release, opts.debug): 0 else: 1
 	}
 	return 0
 }
 
-func runBuild(opts BuildOptions) Int {
+func _runBuild(opts _BuildOptions) Int {
 	var path = opts.path
 	if path.count == 0 {
 		OS.eprintln("error: no input file or directory specified")
@@ -127,7 +127,7 @@ func runBuild(opts BuildOptions) Int {
 	var stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
 	if opts.emitAst {
 		var cb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void) = (stageName, files, importedFiles) -> {
-			dumpAstFiles(opts, stageName, files)
+			_dumpAstFiles(opts, stageName, files)
 		}
 		stageCb = cb
 	}
@@ -153,10 +153,10 @@ func runBuild(opts BuildOptions) Int {
 
 		var res = analyzeModuleWithDiagnostics(inputs, dirPath, stopStage, stageCb, opts.repositoryDirs)
 		if res.errors.count > 0 {
-			printSemanticErrors(res.errors)
+			_printSemanticErrors(res.errors)
 			return 1
 		}
-		return emitOutput(opts, res.files, res.importedFiles, false)
+		return _emitOutput(opts, res.files, res.importedFiles, false)
 	}
 
 	var content = readFile(path)
@@ -166,15 +166,15 @@ func runBuild(opts BuildOptions) Int {
 	var res = analyzeWithDiagnostics(node, path, stopStage, stageCb, opts.repositoryDirs)
 
 	if res.errors.count > 0 {
-		printSemanticErrors(res.errors, path)
+		_printSemanticErrors(res.errors, path)
 		return 1
 	}
 
 	var singleFiles [ModuleSourceInput] = [ModuleSourceInput(path, res.root, [])]
-	return emitOutput(opts, singleFiles, res.importedFiles, true)
+	return _emitOutput(opts, singleFiles, res.importedFiles, true)
 }
 
-func printUsage() {
+func _printUsage() {
 	print("Usage: nira [options] <file_or_dir>")
 	print("Options:")
 	print("  -o <path>                 Output binary (default: a.out) or C file with --c")
@@ -186,14 +186,14 @@ func printUsage() {
 	print("  --ast, --emit-ast[=STAGE] Dump AST at stage: parse, resolve, typecheck, closure, refcount, all")
 }
 
-func mainEntry() Int {
-	var opts = BuildOptions()
+func _mainEntry() Int {
+	var opts = _BuildOptions()
 	var argv = OS.args()
 	var i = 1
 	while i < argv.count {
 		var arg = argv[i]
 		if arg == "-h" || arg == "--help" {
-			printUsage()
+			_printUsage()
 			return 0
 		} else if arg == "--c" || arg == "--emit-c" {
 			opts.emitC = true
@@ -205,7 +205,7 @@ func mainEntry() Int {
 			opts.emitAst = true
 			opts.astStage = AstStage.refCount
 			if i + 1 < argv.count {
-				var parsed = parseAstStage(argv[i + 1])
+				var parsed = _parseAstStage(argv[i + 1])
 				if parsed.ok {
 					opts.astStage = parsed.stage
 					i += 1
@@ -215,7 +215,7 @@ func mainEntry() Int {
 			opts.emitAst = true
 			var eqPos = if arg.startsWith("--emit-ast="): 11 else: 6
 			var stageName = arg.slice(eqPos, arg.count)
-			var parsed = parseAstStage(stageName)
+			var parsed = _parseAstStage(stageName)
 			if !parsed.ok {
 				OS.eprintln("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)")
 				return 1
@@ -248,10 +248,10 @@ func mainEntry() Int {
 		i += 1
 	}
 
-	return runBuild(opts)
+	return _runBuild(opts)
 }
 
-var exitCode = mainEntry()
+var exitCode = _mainEntry()
 if exitCode != 0 {
 	OS.exit(exitCode)
 }

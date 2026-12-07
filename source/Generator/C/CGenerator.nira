@@ -1,14 +1,14 @@
 import Parser
 import Analyzer
 
-func isCBuiltinScalar(s String) Bool {
+func _isCBuiltinScalar(s String) Bool {
 	return s == "Int" || s == "Int8" || s == "Int16" || s == "Int32" || s == "Int64" ||
 		s == "UInt8" || s == "UInt16" || s == "UInt32" || s == "UInt64" ||
 		s == "Byte" || s == "Bool" || s == "Float" || s == "Float32" || s == "Float64" ||
 		s == "Void" || s == "Null"
 }
 
-class StringBuf {
+class _StringBuf {
 	var s String
 
 	create() {
@@ -24,7 +24,7 @@ class StringBuf {
 	}
 }
 
-class BoolSet {
+class _BoolSet {
 	var map [String: Bool]
 
 	create() {
@@ -40,7 +40,7 @@ class BoolSet {
 	}
 }
 
-class LoopLabels {
+class _LoopLabels {
 	var brkLabel String
 	var contLabel String
 	var usedBrk Bool
@@ -54,7 +54,7 @@ class LoopLabels {
 	}
 }
 
-class TypeRegistryEntry {
+class _TypeRegistryEntry {
 	var decl Node
 	var modulePath [String]
 	var mangledName String
@@ -68,20 +68,20 @@ class TypeRegistryEntry {
 	}
 }
 
-class CGen {
+class _CGen {
 	var allSources [ModuleSourceInput]
 
-	var outTypes StringBuf
-	var outDecls StringBuf
-	var outFuncs StringBuf
-	var outGlobals StringBuf
-	var outMain StringBuf
+	var outTypes _StringBuf
+	var outDecls _StringBuf
+	var outFuncs _StringBuf
+	var outGlobals _StringBuf
+	var outMain _StringBuf
 
-	var classTable [String: TypeRegistryEntry]
-	var interfaceTable [String: TypeRegistryEntry]
-	var structTable [String: TypeRegistryEntry]
-	var enumTable [String: TypeRegistryEntry]
-	var unionTable [String: TypeRegistryEntry]
+	var classTable [String: _TypeRegistryEntry]
+	var interfaceTable [String: _TypeRegistryEntry]
+	var structTable [String: _TypeRegistryEntry]
+	var enumTable [String: _TypeRegistryEntry]
+	var unionTable [String: _TypeRegistryEntry]
 	var foreignSyms [String: Bool]
 	var foreignTypeSyms [String: Bool]
 	var emittedClosureSigs [String: Bool]
@@ -101,10 +101,10 @@ class CGen {
 	var interfaceOrder [String]
 	var emittedAnyTypes [String: Bool]
 
-	var typeProtos StringBuf
-	var typeHelpers StringBuf
-	var extraProtos StringBuf
-	var extraHelpers StringBuf
+	var typeProtos _StringBuf
+	var typeHelpers _StringBuf
+	var extraProtos _StringBuf
+	var extraHelpers _StringBuf
 
 	var tempCounter Int
 	var labelCounter Int
@@ -118,7 +118,7 @@ class CGen {
 	var curCanThrow Bool
 	var inTopLevelMain Bool
 	var usedOSModule Bool
-	var loopStack [LoopLabels]
+	var loopStack [_LoopLabels]
 	var enumMemberToFull [String: String]
 	var topLevelFuncNames [String: Bool]
 	var funcDeclMap [String: FuncDecl]
@@ -130,11 +130,11 @@ class CGen {
 
 	create() {
 		self.allSources = []
-		self.outTypes = StringBuf()
-		self.outDecls = StringBuf()
-		self.outFuncs = StringBuf()
-		self.outGlobals = StringBuf()
-		self.outMain = StringBuf()
+		self.outTypes = _StringBuf()
+		self.outDecls = _StringBuf()
+		self.outFuncs = _StringBuf()
+		self.outGlobals = _StringBuf()
+		self.outMain = _StringBuf()
 		self.classTable = [:]
 		self.interfaceTable = [:]
 		self.structTable = [:]
@@ -158,10 +158,10 @@ class CGen {
 		self.classOrder = []
 		self.interfaceOrder = []
 		self.emittedAnyTypes = [:]
-		self.typeProtos = StringBuf()
-		self.typeHelpers = StringBuf()
-		self.extraProtos = StringBuf()
-		self.extraHelpers = StringBuf()
+		self.typeProtos = _StringBuf()
+		self.typeHelpers = _StringBuf()
+		self.extraProtos = _StringBuf()
+		self.extraHelpers = _StringBuf()
 		self.tempCounter = 0
 		self.labelCounter = 0
 		self.curModulePath = []
@@ -421,7 +421,7 @@ class CGen {
 		return false
 	}
 
-	func isManagedStructImpl(m String, visited BoolSet) Bool {
+	func isManagedStructImpl(m String, visited _BoolSet) Bool {
 		if visited.has(m) { return false }
 		visited.add(m)
 		if !structTable.has(m) { return false }
@@ -440,7 +440,7 @@ class CGen {
 	}
 
 	func isManagedStruct(m String) Bool {
-		return isManagedStructImpl(m, BoolSet())
+		return isManagedStructImpl(m, _BoolSet())
 	}
 
 	func isAnyType(t Type?) Bool {
@@ -505,7 +505,7 @@ class CGen {
 		return m
 	}
 
-	func isManagedTypeImpl(t Type?, visited BoolSet) Bool {
+	func isManagedTypeImpl(t Type?, visited _BoolSet) Bool {
 		if t == null { return false }
 		if t is ParenType { return isManagedTypeImpl(t.inner, visited) }
 		if t is ClosureType || t is ArrayType || t is HashTableType || t is ErrorType { return true }
@@ -544,7 +544,7 @@ class CGen {
 	}
 
 	func isManagedType(t Type?) Bool {
-		return isManagedTypeImpl(t, BoolSet())
+		return isManagedTypeImpl(t, _BoolSet())
 	}
 
 	func checkCTypeModule(t Type?) (ok Bool, member String) {
@@ -565,7 +565,7 @@ class CGen {
 			if s == "Void" { return "void" }
 			if s == "String" { return "Nr_String" }
 			if s == "Error" { return "Nr_Error*" }
-			if isCBuiltinScalar(s) { return "Nr_\{s}" }
+			if _isCBuiltinScalar(s) { return "Nr_\{s}" }
 			if foreignTypeSyms.has(s) { return s }
 			var m = mangleSymbol([], s)
 			if classTable.has(m) { return "\{m}*" }
@@ -776,7 +776,7 @@ class CGen {
 			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
-				var e = TypeRegistryEntry(stmt, mp, mName)
+				var e = _TypeRegistryEntry(stmt, mp, mName)
 				for mem in stmt.members {
 					if mem is CreateDecl {
 						createDeclMap[mName] = mem as CreateDecl
@@ -813,7 +813,7 @@ class CGen {
 			var mName = mangleSymbol(mp, stmt.name)
 			if !interfaceTable.has(mName) {
 				interfaceOrder.append(mName)
-				interfaceTable[mName] = TypeRegistryEntry(stmt, mp, mName)
+				interfaceTable[mName] = _TypeRegistryEntry(stmt, mp, mName)
 			}
 		} else if stmt is StructDecl {
 			if stmt.typeParams.count > 0 { return }
@@ -832,7 +832,7 @@ class CGen {
 			var mName = if isForeign: stmt.name else: mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
 			if !structTable.has(mName) {
-				var e = TypeRegistryEntry(stmt, mp, mName)
+				var e = _TypeRegistryEntry(stmt, mp, mName)
 				structTable[mName] = e
 				for mem in stmt.members {
 					if mem is CreateDecl {
@@ -856,13 +856,13 @@ class CGen {
 			var mName = if isForeign: stmt.name else: mangleSymbol(mp, stmt.name)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
 			if !unionTable.has(mName) {
-				unionTable[mName] = TypeRegistryEntry(stmt, mp, mName)
+				unionTable[mName] = _TypeRegistryEntry(stmt, mp, mName)
 			}
 		} else if stmt is EnumDecl {
 			var mName = if isForeign: stmt.name else: mangleSymbol(modPath, stmt.name)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
 			if !enumTable.has(mName) {
-				enumTable[mName] = TypeRegistryEntry(stmt, modPath, mName)
+				enumTable[mName] = _TypeRegistryEntry(stmt, modPath, mName)
 				for mem in stmt.members {
 					var key = "\{mName}::\{mem.name}"
 					var cMem = if isForeign: mem.name else: "\{mName}_\{mem.name}"
@@ -886,13 +886,13 @@ class CGen {
 	}
 
 	func buildClassOrder() {
-		var visited = BoolSet()
+		var visited = _BoolSet()
 		for k in classTable.keys() {
 			visitClassTopo(k, visited)
 		}
 	}
 
-	func visitClassTopo(mName String, visited BoolSet) {
+	func visitClassTopo(mName String, visited _BoolSet) {
 		if visited.has(mName) { return }
 		visited.add(mName)
 		if !classTable.has(mName) { return }
@@ -1055,7 +1055,7 @@ class CGen {
 		return ""
 	}
 
-	func emitHashKeyCode(buf StringBuf, keyT Type?, varExpr String, depth Int = 0) {
+	func emitHashKeyCode(buf _StringBuf, keyT Type?, varExpr String, depth Int = 0) {
 		if keyT != null && keyT is ParenType {
 			emitHashKeyCode(buf, (keyT as ParenType).inner, varExpr, depth)
 			return
@@ -1179,7 +1179,7 @@ class CGen {
 		return "(memcmp(&(\{aExpr}), &(\{bExpr}), sizeof(\{kc})) == 0)"
 	}
 
-	func emitValueTypeTopo(m String, visited BoolSet) {
+	func emitValueTypeTopo(m String, visited _BoolSet) {
 		if m.count == 0 || visited.has(m) { return }
 		if !structTable.has(m) && !unionTable.has(m) && !tupleSigTypes.has(m) && !optionalSigTypes.has(m) && !errorSigTypes.has(m) {
 			return
@@ -1506,7 +1506,7 @@ class CGen {
 		}
 
 		# 6. Topological value structs
-		var topoVisited = BoolSet()
+		var topoVisited = _BoolSet()
 		for m in structTable.keys() { emitValueTypeTopo(m, topoVisited) }
 		for m in unionTable.keys() { emitValueTypeTopo(m, topoVisited) }
 		for m in tupleSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
@@ -1889,7 +1889,7 @@ class CGen {
 	}
 
 	func emitFuncSignature(
-		proto StringBuf,
+		proto _StringBuf,
 		cName String,
 		ownerPtrType String,
 		isClosureCall Bool,
@@ -1937,7 +1937,7 @@ class CGen {
 		}
 	}
 
-	func emitClassImpl(m String, e TypeRegistryEntry, cl ClassDecl) {
+	func emitClassImpl(m String, e _TypeRegistryEntry, cl ClassDecl) {
 		var inner = innerDeclName(m)
 		curModulePath = e.modulePath
 		curClass = cl
@@ -1973,7 +1973,7 @@ class CGen {
 						fnName.append(encodeTypeInner(a))
 					}
 				}
-				var sig = StringBuf()
+				var sig = _StringBuf()
 				emitFuncSignature(sig, fnName, m, isClos && mem.name == "call", mem)
 				outDecls.append("\{sig.s};\n")
 
@@ -1995,7 +1995,7 @@ class CGen {
 
 				if isClos && mem.name == "call" && countClassFields(cl) == 0 {
 					var trampName = "NryCfn_\{m}"
-					var tSig = StringBuf()
+					var tSig = _StringBuf()
 					emitFuncSignature(tSig, trampName, "", false, mem)
 					outDecls.append("\{tSig.s};\n")
 					outFuncs.append("\{tSig.s} {\n    ")
@@ -2177,7 +2177,7 @@ class CGen {
 		return n
 	}
 
-	func emitParamRetains(params [FuncParam], buf StringBuf) {
+	func emitParamRetains(params [FuncParam], buf _StringBuf) {
 		varDeclTypes = globalVarTypes
 		for p in params {
 			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
@@ -2191,7 +2191,7 @@ class CGen {
 		}
 	}
 
-	func emitStructImpl(m String, e TypeRegistryEntry, st StructDecl) {
+	func emitStructImpl(m String, e _TypeRegistryEntry, st StructDecl) {
 		var inner = innerDeclName(m)
 		curModulePath = e.modulePath
 		curClass = null
@@ -2223,7 +2223,7 @@ class CGen {
 						fnName.append(encodeTypeInner(a))
 					}
 				}
-				var sig = StringBuf()
+				var sig = _StringBuf()
 				emitFuncSignature(sig, fnName, m, false, mem)
 				outDecls.append("\{sig.s};\n")
 				outFuncs.append("\{sig.s} {\n    (void)Nr_self;\n")
@@ -2328,7 +2328,7 @@ class CGen {
 		if node is Import || node is ClassDecl || node is InterfaceDecl || node is StructDecl || node is UnionDecl || node is EnumDecl || node is TypeAliasDecl { return } else if node is ForeignDecl {
 			for m in node.body {
 				if m is FuncDecl {
-					var sig = StringBuf()
+					var sig = _StringBuf()
 					sig.append("\{buildFuncReturnCType(m)} \{m.name}(")
 					var p = 0
 					while p < m.params.count {
@@ -2350,7 +2350,7 @@ class CGen {
 			if node.typeParams.count > 0 { return }
 			var mp = if node.modulePath.count == 0: curModulePath else: node.modulePath
 			var fnName = mangleDeclType(mp, node.name, node.materializedTypeArgs)
-			var sig = StringBuf()
+			var sig = _StringBuf()
 			emitFuncSignature(sig, fnName, "", false, node)
 			outDecls.append("\{sig.s};\n")
 
@@ -2395,7 +2395,7 @@ class CGen {
 
 	# ---- Statements & Expressions ----
 
-	func appendIndent(buf StringBuf, indent Int) {
+	func appendIndent(buf _StringBuf, indent Int) {
 		var i = 0
 		while i < indent {
 			buf.append("    ")
@@ -2403,7 +2403,7 @@ class CGen {
 		}
 	}
 
-	func emitBlockContents(blockNode Node?, buf StringBuf, indent Int) {
+	func emitBlockContents(blockNode Node?, buf _StringBuf, indent Int) {
 		if blockNode == null { return }
 		var savedVarTypes = varDeclTypes
 		if blockNode is Block {
@@ -2416,7 +2416,7 @@ class CGen {
 		varDeclTypes = savedVarTypes
 	}
 
-	func hoistErrorExprs(expr Node?, buf StringBuf, indent Int) Node? {
+	func hoistErrorExprs(expr Node?, buf _StringBuf, indent Int) Node? {
 		if expr == null { return null }
 		if expr is ErrorPropagate {
 			var ep = expr as ErrorPropagate
@@ -2521,12 +2521,12 @@ class CGen {
 		}
 	}
 
-	func emitExprWithPreStmts(expr Node?, buf StringBuf, indent Int) String {
+	func emitExprWithPreStmts(expr Node?, buf _StringBuf, indent Int) String {
 		var e = hoistErrorExprs(expr, buf, indent)
 		return emitExpr(e)
 	}
 
-	func emitStmt(stmt Node?, buf StringBuf, indent Int) {
+	func emitStmt(stmt Node?, buf _StringBuf, indent Int) {
 		if stmt == null { return }
 		if stmt is Block {
 			appendIndent(buf, indent)
@@ -2799,7 +2799,7 @@ class CGen {
 			}
 		} else if stmt is While {
 			var lid = nextLabelId()
-			var lbl = LoopLabels("NryBrk_\{lid}", "NryCont_\{lid}")
+			var lbl = _LoopLabels("NryBrk_\{lid}", "NryCont_\{lid}")
 			loopStack.append(lbl)
 
 			appendIndent(buf, indent)
@@ -2820,7 +2820,7 @@ class CGen {
 		} else if stmt is For {
 			var itVal = emitExprWithPreStmts(stmt.iterable, buf, indent)
 			var lid = nextLabelId()
-			var lbl = LoopLabels("NryBrk_\{lid}", "NryCont_\{lid}")
+			var lbl = _LoopLabels("NryBrk_\{lid}", "NryCont_\{lid}")
 			loopStack.append(lbl)
 
 			var savedForVarTypes = varDeclTypes
@@ -4114,7 +4114,7 @@ class CGen {
 }
 
 func generateCCode(files [ModuleSourceInput], importedFiles [ModuleSourceInput]) String {
-	var gen = CGen()
+	var gen = _CGen()
 	for im in importedFiles {
 		gen.allSources.append(im)
 	}

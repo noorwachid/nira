@@ -208,9 +208,19 @@ class NodeWriter {
 			fieldNode("typeLiteral", node.typeLiteral)
 			fieldNode("value", node.value)
 			endNode()
+		} else if node is TupleUnpackDecl {
+			beginNode(node)
+			fieldStrs("symbols", node.symbols)
+			fieldNode("value", node.value)
+			endNode()
 		} else if node is Assign {
 			beginNode(node)
 			fieldNode("target", node.target)
+			fieldNode("value", node.value)
+			endNode()
+		} else if node is TupleUnpackAssign {
+			beginNode(node)
+			fieldNodes("targets", node.targets)
 			fieldNode("value", node.value)
 			endNode()
 		} else if node is AssignSelf {
@@ -608,7 +618,9 @@ class NodeWriter {
 		if node is ErrorPropagate { return "ErrorPropagate" }
 		if node is ErrorOr { return "ErrorOr" }
 		if node is Decl { return "Decl" }
+		if node is TupleUnpackDecl { return "TupleUnpackDecl" }
 		if node is Assign { return "Assign" }
+		if node is TupleUnpackAssign { return "TupleUnpackAssign" }
 		if node is AssignSelf { return "AssignSelf" }
 		if node is Return { return "Return" }
 		if node is Break { return "Break" }
