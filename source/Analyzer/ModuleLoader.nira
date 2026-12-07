@@ -1,0 +1,77 @@
+import Platform
+import Parser
+
+func _findModuleDirInRoots(searchRoots [String], impPath [String]) String {
+	for rootDir in searchRoots {
+		if rootDir.count == 0 { continue }
+		var modDir = rootDir
+		for p in impPath {
+			if !modDir.endsWith("/") && !modDir.endsWith("\\") {
+				modDir.append("/")
+			}
+			modDir.append(p)
+		}
+		if isDirectory(modDir) {
+			return modDir
+		}
+	}
+	return ""
+}
+
+func loadImportedModulesFromAst(ctx AnalyzerContext, root Node?, baseDir String, repoDirs [String] = []) {
+	if (baseDir.count == 0 && repoDirs.count == 0) || root == null || !(root is Source) { return }
+
+	var searchRoots [String] = []
+	if baseDir.count > 0 {
+		searchRoots.append(baseDir)
+	}
+	for r in repoDirs {
+		if r.count > 0 {
+			searchRoots.append(r)
+		}
+	}
+
+	var src = root as Source
+	for stmt in src.body {
+		if !(stmt is Import) { continue }
+		var imp = stmt as Import
+		var modKey = ctx.joinModulePath(imp.path)
+		if ctx.moduleScopes.has(modKey) { continue }
+
+		var modDir = _findModuleDirInRoots(searchRoots, imp.path)
+		if modDir.count == 0 { continue }
+
+		var niraFiles = listNiraFilesInDir(modDir)
+		var modScope = ctx.getOrCreateModuleScope(imp.path)
+		var entry = ModuleEntry(modKey, imp.path, modScope)
+
+		for f in niraFiles {
+			var content = readFile(f)
+			if content.count == 0 { continue }
+			var modAst = parse(content, false)
+			if modAst != null {
+				entry.astRoots.append(modAst)
+				entry.filePaths.append(f)
+			}
+		}
+
+		for a in entry.astRoots {
+			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs)
+		}
+
+		ctx.loadedModules.append(entry)
+	}
+}
+
+func collectImportedFiles(ctx AnalyzerContext) [ModuleSourceInput] {
+	var imported [ModuleSourceInput] = []
+	for m in ctx.loadedModules {
+		var f = 0
+		while f < m.astRoots.count {
+			var fp = if f < m.filePaths.count: m.filePaths[f] else: ""
+			imported.append(ModuleSourceInput(fp, m.astRoots[f], m.path))
+			f += 1
+		}
+	}
+	return imported
+}

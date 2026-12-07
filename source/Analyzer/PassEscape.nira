@@ -1,5 +1,45 @@
 import Parser
 
+class _CandidateCollector : AstWalker {
+	var owner PassEscape
+
+	create(owner PassEscape) {
+		base()
+		self.owner = owner
+	}
+
+	override func walkExpr(expr Node?) {
+	}
+
+	override func onStmt(stmt Node) {
+		if stmt is Decl {
+			var name = stmt.symbol
+			var cnt = if owner.declCounts.has(name): owner.declCounts[name] else: 0
+			owner.declCounts[name] = cnt + 1
+			if cnt > 0 {
+				owner.stackCandidates.remove(name)
+				owner.uniqueCandidates.remove(name)
+				owner.constStrCandidates.remove(name)
+				return
+			}
+			var dv = stmt.value
+			if dv != null {
+				if owner.isNonThrowingClassCtor(stmt) {
+					owner.stackCandidates[name] = stmt
+				} else if dv is ListLiteral || dv is HashTableLiteral {
+					owner.uniqueCandidates[name] = stmt
+				} else if dv is StringLiteral {
+					owner.constStrCandidates[name] = stmt
+				}
+			}
+		} else if stmt is For {
+			var fn = stmt.varName
+			var cnt = if owner.declCounts.has(fn): owner.declCounts[fn] else: 0
+			owner.declCounts[fn] = cnt + 1
+		}
+	}
+}
+
 class PassEscape {
 	var ctx AnalyzerContext
 	var stackCandidates [String: Decl]
@@ -74,45 +114,7 @@ class PassEscape {
 
 	func collectCandidatesStmt(stmt Node?) {
 		if stmt == null { return }
-		if stmt is Block {
-			for s in stmt.body {
-				collectCandidatesStmt(s)
-			}
-		} else if stmt is Decl {
-			var name = stmt.symbol
-			var cnt = if declCounts.has(name): declCounts[name] else: 0
-			declCounts[name] = cnt + 1
-			if cnt > 0 {
-				stackCandidates.remove(name)
-				uniqueCandidates.remove(name)
-				constStrCandidates.remove(name)
-				return
-			}
-			var dv = stmt.value
-			if dv != null {
-				if isNonThrowingClassCtor(stmt) {
-					stackCandidates[name] = stmt
-				} else if dv is ListLiteral || dv is HashTableLiteral {
-					uniqueCandidates[name] = stmt
-				} else if dv is StringLiteral {
-					constStrCandidates[name] = stmt
-				}
-			}
-		} else if stmt is If {
-			collectCandidatesStmt(stmt.thenBranch)
-			collectCandidatesStmt(stmt.elseBranch)
-		} else if stmt is While {
-			collectCandidatesStmt(stmt.body)
-		} else if stmt is For {
-			var fn = stmt.varName
-			var cnt = if declCounts.has(fn): declCounts[fn] else: 0
-			declCounts[fn] = cnt + 1
-			collectCandidatesStmt(stmt.body)
-		} else if stmt is Switch {
-			for sc in stmt.cases {
-				collectCandidatesStmt(sc.body)
-			}
-		}
+		_CandidateCollector(self).walkStmt(stmt)
 	}
 
 	func addMutNode(sym String, n Node) {

@@ -1,0 +1,136 @@
+open class AstWalker {
+	create() {
+	}
+
+	open func onStmt(stmt Node) {
+	}
+
+	open func onExpr(expr Node) {
+	}
+
+	open func walkStmt(stmt Node?) {
+		if stmt == null { return }
+		onStmt(stmt)
+		walkStmtChildren(stmt)
+	}
+
+	open func walkExpr(expr Node?) {
+		if expr == null { return }
+		onExpr(expr)
+		walkExprChildren(expr)
+	}
+
+	func walkStmtChildren(stmt Node) {
+		if stmt is Block {
+			for s in stmt.body {
+				walkStmt(s)
+			}
+		} else if stmt is Decl {
+			walkExpr(stmt.value)
+		} else if stmt is TupleUnpackDecl {
+			walkExpr(stmt.value)
+		} else if stmt is Assign {
+			walkExpr(stmt.target)
+			walkExpr(stmt.value)
+		} else if stmt is TupleUnpackAssign {
+			for t in stmt.targets {
+				walkExpr(t)
+			}
+			walkExpr(stmt.value)
+		} else if stmt is AssignSelf {
+			walkExpr(stmt.target)
+			walkExpr(stmt.value)
+		} else if stmt is Return {
+			walkExpr(stmt.value)
+		} else if stmt is If {
+			walkExpr(stmt.condition)
+			walkStmt(stmt.thenBranch)
+			walkStmt(stmt.elseBranch)
+		} else if stmt is While {
+			walkExpr(stmt.condition)
+			walkStmt(stmt.body)
+		} else if stmt is For {
+			walkExpr(stmt.iterable)
+			walkStmt(stmt.body)
+		} else if stmt is Switch {
+			walkExpr(stmt.target)
+			for c in stmt.cases {
+				for pat in c.patterns {
+					walkExpr(pat)
+				}
+				walkStmt(c.body)
+			}
+		} else if stmt is RefAdd {
+			walkExpr(stmt.expr)
+		} else if stmt is RefRemove {
+			walkExpr(stmt.expr)
+		} else {
+			walkExprChildren(stmt)
+		}
+	}
+
+	func walkExprChildren(expr Node) {
+		if expr is BinOp {
+			walkExpr(expr.left)
+			walkExpr(expr.right)
+		} else if expr is UnOp {
+			walkExpr(expr.expr)
+		} else if expr is ParenExpr {
+			walkExpr(expr.expr)
+		} else if expr is TypeCheck {
+			walkExpr(expr.expr)
+		} else if expr is TypeCast {
+			walkExpr(expr.expr)
+		} else if expr is MemberAccess {
+			walkExpr(expr.target)
+		} else if expr is GenericArgs {
+			walkExpr(expr.target)
+		} else if expr is Call {
+			walkExpr(expr.callee)
+			for a in expr.args {
+				walkExpr(a)
+			}
+		} else if expr is Subscript {
+			walkExpr(expr.target)
+			walkExpr(expr.index)
+		} else if expr is ErrorPropagate {
+			walkExpr(expr.expr)
+		} else if expr is ErrorOr {
+			walkExpr(expr.expr)
+			walkStmt(expr.handler)
+		} else if expr is StringInterp {
+			for p in expr.parts {
+				walkExpr(p)
+			}
+		} else if expr is ListLiteral {
+			for item in expr.items {
+				walkExpr(item)
+			}
+		} else if expr is HashTableLiteral {
+			for ent in expr.entries {
+				walkExpr(ent.key)
+				walkExpr(ent.value)
+			}
+		} else if expr is TupleLiteral {
+			for ent in expr.entries {
+				walkExpr(ent.value)
+			}
+		} else if expr is If {
+			walkExpr(expr.condition)
+			walkStmt(expr.thenBranch)
+			walkStmt(expr.elseBranch)
+		} else if expr is Switch {
+			walkExpr(expr.target)
+			for c in expr.cases {
+				for pat in c.patterns {
+					walkExpr(pat)
+				}
+				walkStmt(c.body)
+			}
+		} else if expr is RefAdd {
+			walkExpr(expr.expr)
+		} else if expr is RefRemove {
+			walkExpr(expr.expr)
+		}
+	}
+}

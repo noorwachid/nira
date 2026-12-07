@@ -1,0 +1,114 @@
+import Parser
+
+class NarrowFact {
+	var path String
+	var type Type
+
+	create(path String, type Type) {
+		self.path = path
+		self.type = type
+	}
+}
+
+func narrowAccessPath(node Node?) String {
+	if node == null { return "" }
+	if node is ID {
+		return node.symbol
+	}
+	if node is MemberAccess {
+		var basePath = narrowAccessPath(node.target)
+		if basePath.count == 0 { return "" }
+		return "\{basePath}.\{node.member}"
+	}
+	return ""
+}
+
+func narrowLookup(narrowStack [NarrowFact], path String) Type? {
+	var i = narrowStack.count - 1
+	while i >= 0 {
+		if narrowStack[i].path == path {
+			return narrowStack[i].type
+		}
+		i -= 1
+	}
+	return null
+}
+
+func narrowBranchAlwaysExits(branch Node?) Bool {
+	if branch == null { return false }
+	if branch is Return || branch is Break || branch is Continue {
+		return true
+	}
+	if branch is Block {
+		return branch.body.count > 0 && narrowBranchAlwaysExits(branch.body[branch.body.count - 1])
+	}
+	if branch is If {
+		return branch.elseBranch != null && narrowBranchAlwaysExits(branch.thenBranch) && narrowBranchAlwaysExits(branch.elseBranch)
+	}
+	return false
+}
+
+func narrowExtractFacts(ctx AnalyzerContext, cond Node?) (thenFacts [NarrowFact], elseFacts [NarrowFact]) {
+	var thenFacts [NarrowFact] = []
+	var elseFacts [NarrowFact] = []
+	if cond == null { return (thenFacts: thenFacts, elseFacts: elseFacts) }
+	if cond is ParenExpr {
+		return narrowExtractFacts(ctx, cond.expr)
+	}
+	if cond is UnOp {
+		if cond.op == Op.logicNot {
+			var sub = narrowExtractFacts(ctx, cond.expr)
+			return (thenFacts: sub.elseFacts, elseFacts: sub.thenFacts)
+		}
+		return (thenFacts: thenFacts, elseFacts: elseFacts)
+	}
+	if cond is TypeCheck {
+		var path = narrowAccessPath(cond.expr)
+		if path.count > 0 && cond.typeLiteral.type != null {
+			thenFacts.append(NarrowFact(path, cond.typeLiteral.type))
+		}
+		return (thenFacts: thenFacts, elseFacts: elseFacts)
+	}
+	if cond is BinOp {
+		if cond.op == Op.logicAnd {
+			var l = narrowExtractFacts(ctx, cond.left)
+			var r = narrowExtractFacts(ctx, cond.right)
+			for f in l.thenFacts { thenFacts.append(f) }
+			for f in r.thenFacts { thenFacts.append(f) }
+			return (thenFacts: thenFacts, elseFacts: elseFacts)
+		}
+		if cond.op == Op.logicOr {
+			var l = narrowExtractFacts(ctx, cond.left)
+			var r = narrowExtractFacts(ctx, cond.right)
+			for f in l.elseFacts { elseFacts.append(f) }
+			for f in r.elseFacts { elseFacts.append(f) }
+			return (thenFacts: thenFacts, elseFacts: elseFacts)
+		}
+		if cond.op == Op.notEqual || cond.op == Op.equal {
+			var exprSide Node? = null
+			var isNullCheck = false
+			if cond.right is NullLiteral {
+				exprSide = cond.left
+				isNullCheck = true
+			} else if cond.left is NullLiteral {
+				exprSide = cond.right
+				isNullCheck = true
+			}
+			if isNullCheck && exprSide != null && ctx.isOptionalType(exprSide.type) {
+				var path = narrowAccessPath(exprSide)
+				if path.count > 0 {
+					var unwrapped = ctx.unwrapOptional(exprSide.type)
+					if unwrapped != null {
+						if cond.op == Op.notEqual {
+							thenFacts.append(NarrowFact(path, unwrapped))
+						} else {
+							elseFacts.append(NarrowFact(path, unwrapped))
+						}
+					}
+				}
+			}
+		}
+	}
+	return (thenFacts: thenFacts, elseFacts: elseFacts)
+}
+

@@ -1,0 +1,212 @@
+import Parser
+
+enum AstStage {
+	parse,
+	resolve,
+	typeCheck,
+	closure,
+	refCount,
+	all,
+}
+
+struct SemanticError {
+	var range Range
+	var message String
+	var filePath String
+
+	create(range Range = Range(), message String = "", filePath String = "") {
+		self.range = range
+		self.message = message
+		self.filePath = filePath
+	}
+}
+
+class ModuleSourceInput {
+	var filePath String
+	var root Node?
+	var modulePath [String]
+
+	create(filePath String = "", root Node? = null, modulePath [String] = []) {
+		self.filePath = filePath
+		self.root = root
+		self.modulePath = modulePath
+	}
+}
+
+class AnalysisResult {
+	var root Node?
+	var importedFiles [ModuleSourceInput]
+	var errors [SemanticError]
+
+	create() {
+		self.root = null
+		self.importedFiles = []
+		self.errors = []
+	}
+}
+
+class ModuleAnalysisResult {
+	var files [ModuleSourceInput]
+	var importedFiles [ModuleSourceInput]
+	var errors [SemanticError]
+
+	create() {
+		self.files = []
+		self.importedFiles = []
+		self.errors = []
+	}
+}
+
+enum SymbolKind {
+	unknown,
+	var,
+	param,
+	func,
+	class,
+	interface,
+	struct,
+	union,
+	enum,
+	enumMember,
+	typeAlias,
+	property,
+	module,
+	genericParam,
+	builtinType,
+	builtinFunc,
+}
+
+enum ScopeKind {
+	global,
+	module,
+	typeBody,
+	function,
+	loop,
+	block,
+	foreign,
+}
+
+class SymbolInfo {
+	var name String
+	var kind SymbolKind
+	var range Range
+	var declNode Node?
+	var type Type?
+	var memberScope Scope?
+	var declScopeRef WeakRef<Scope>
+	var modulePath [String]
+	var ownerTypeName String
+	var declFilePath String
+	var isOpen Bool
+	var isOverride Bool
+	var isForeign Bool
+	var isInitializing Bool
+
+	create(name String, kind SymbolKind, range Range) {
+		self.declNode = null
+		self.type = null
+		self.memberScope = null
+		self.declScopeRef = WeakRef<Scope>()
+		self.modulePath = []
+		self.ownerTypeName = ""
+		self.declFilePath = ""
+		self.isOpen = false
+		self.isOverride = false
+		self.isForeign = false
+		self.isInitializing = false
+		self.name = name
+		self.kind = kind
+		self.range = range
+	}
+
+	func getDeclScope() Scope? {
+		return declScopeRef.value
+	}
+
+	func setDeclScope(s Scope?) {
+		if s == null {
+			declScopeRef = WeakRef<Scope>()
+		} else {
+			declScopeRef = WeakRef<Scope>(s)
+		}
+	}
+}
+
+class Scope {
+	var kind ScopeKind
+	var parent Scope?
+	var ownerTypeRef WeakRef<SymbolInfo>
+	var ownerFuncRef WeakRef<SymbolInfo>
+	var symbols [String: SymbolInfo]
+
+	create(kind ScopeKind, parent Scope? = null) {
+		self.ownerTypeRef = WeakRef<SymbolInfo>()
+		self.ownerFuncRef = WeakRef<SymbolInfo>()
+		self.symbols = [:]
+		self.kind = kind
+		self.parent = parent
+	}
+
+	func getOwnerType() SymbolInfo? {
+		return ownerTypeRef.value
+	}
+
+	func setOwnerType(sym SymbolInfo?) {
+		if sym == null {
+			ownerTypeRef = WeakRef<SymbolInfo>()
+		} else {
+			ownerTypeRef = WeakRef<SymbolInfo>(sym)
+		}
+	}
+
+	func getOwnerFunc() SymbolInfo? {
+		return ownerFuncRef.value
+	}
+
+	func setOwnerFunc(sym SymbolInfo?) {
+		if sym == null {
+			ownerFuncRef = WeakRef<SymbolInfo>()
+		} else {
+			ownerFuncRef = WeakRef<SymbolInfo>(sym)
+		}
+	}
+
+	func lookupLocal(name String) SymbolInfo? {
+		if symbols.has(name) {
+			return symbols[name]
+		}
+		return null
+	}
+
+	func define(sym SymbolInfo) Bool {
+		if symbols.has(sym.name) {
+			return false
+		}
+		symbols[sym.name] = sym
+		return true
+	}
+}
+
+class ModuleEntry {
+	var fullName String
+	var path [String]
+	var scope Scope
+	var astRoots [Node]
+	var filePaths [String]
+
+	create(fullName String, path [String], scope Scope) {
+		self.astRoots = []
+		self.filePaths = []
+		self.fullName = fullName
+		self.path = path
+		self.scope = scope
+	}
+}
+
+func isGenericTypeAliasSym(sym SymbolInfo?) Bool {
+	if sym == null || sym.kind != SymbolKind.typeAlias { return false }
+	if sym.declNode == null || !(sym.declNode is TypeAliasDecl) { return false }
+	var ta = sym.declNode as TypeAliasDecl
+	return ta.typeParams.count > 0
+}
+

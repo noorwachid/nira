@@ -1,6 +1,8 @@
+# Promise can store result T or Error
+
 class FileReader: PromiseManager {
 	func build() Promise<String> {
-		IO.open(path, result -> {
+		IOPoll.open(path, result -> {
 			if result.error != null {
 				return reject(result.error)
 			}

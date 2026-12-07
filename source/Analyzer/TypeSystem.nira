@@ -1,0 +1,839 @@
+import Parser
+
+class TypeSystem {
+	var ctx AnalyzerContext
+
+	create(ctx AnalyzerContext) {
+		self.ctx = ctx
+	}
+
+	func substituteType(t Type?, bindings [String: Type]) Type? {
+		if t == null || bindings.count == 0 { return t }
+		if t is UnitType {
+			if bindings.has(t.symbol) {
+				return bindings[t.symbol]
+			}
+			return t
+		}
+		if t is MemberType {
+			var nb = substituteType(t.baseType, bindings)
+			if nb == null { return t }
+			return MemberType(nb, t.member)
+		}
+		if t is GenericType {
+			var nb = substituteType(t.baseType, bindings)
+			if nb == null { return t }
+			var args [Type] = []
+			for a in t.args {
+				var sa = substituteType(a, bindings)
+				if sa != null { args.append(sa) } else { args.append(a) }
+			}
+			return GenericType(nb, args)
+		}
+		if t is OptionalType {
+			var ni = substituteType(t.inner, bindings)
+			if ni == null { return t }
+			return OptionalType(ni)
+		}
+		if t is ErrorType {
+			var ni Type? = if t.inner != null: substituteType(t.inner, bindings) else: null
+			return ErrorType(ni)
+		}
+		if t is ArrayType {
+			var ne = substituteType(t.element, bindings)
+			if ne == null { return t }
+			return ArrayType(ne)
+		}
+		if t is HashTableType {
+			var nk = substituteType(t.key, bindings)
+			var nv = substituteType(t.value, bindings)
+			return HashTableType(if nk != null: nk else: t.key, if nv != null: nv else: t.value)
+		}
+		if t is ParenType {
+			var ni = substituteType(t.inner, bindings)
+			return ParenType(if ni != null: ni else: t.inner)
+		}
+		if t is TupleType {
+			var els [TupleTypeElement] = []
+			for el in t.elements {
+				var nt = substituteType(el.elemType, bindings)
+				els.append(TupleTypeElement(el.name, if nt != null: nt else: el.elemType, el.defaultValue))
+			}
+			return TupleType(els)
+		}
+		if t is ClosureType {
+			var ps [Type] = []
+			for p in t.params {
+				var sp = substituteType(p, bindings)
+				ps.append(if sp != null: sp else: p)
+			}
+			var nr = substituteType(t.returnType, bindings)
+			return ClosureType(ps, if nr != null: nr else: t.returnType)
+		}
+		return t
+	}
+
+	func containsGenericParam(scope Scope?, t Type?) Bool {
+		if t == null { return false }
+		if t is UnitType {
+			var sym = ctx.lookupSymbol(scope, t.symbol)
+			return sym != null && sym.kind == SymbolKind.genericParam
+		}
+		if t is MemberType { return containsGenericParam(scope, t.baseType) }
+		if t is GenericType {
+			if containsGenericParam(scope, t.baseType) { return true }
+			for a in t.args {
+				if containsGenericParam(scope, a) { return true }
+			}
+			return false
+		}
+		if t is OptionalType { return containsGenericParam(scope, t.inner) }
+		if t is ErrorType { return containsGenericParam(scope, t.inner) }
+		if t is ArrayType { return containsGenericParam(scope, t.element) }
+		if t is HashTableType {
+			return containsGenericParam(scope, t.key) || containsGenericParam(scope, t.value)
+		}
+		if t is ParenType { return containsGenericParam(scope, t.inner) }
+		if t is TupleType {
+			for el in t.elements {
+				if containsGenericParam(scope, el.elemType) { return true }
+			}
+			return false
+		}
+		if t is ClosureType {
+			for p in t.params {
+				if containsGenericParam(scope, p) { return true }
+			}
+			return containsGenericParam(scope, t.returnType)
+		}
+		return false
+	}
+
+	func extractModuleScopeForBase(baseType Type) Scope? {
+		var segs [String] = []
+		var cur Type? = baseType
+		while cur != null {
+			if cur is MemberType {
+				var m = cur as MemberType
+				segs.insert(0, m.member)
+				cur = m.baseType
+			} else if cur is UnitType {
+				segs.insert(0, cur.symbol)
+				break
+			} else {
+				return null
+			}
+		}
+		if segs.count == 0 { return null }
+		var key = ctx.joinModulePath(segs)
+		if ctx.moduleScopes.has(key) {
+			return ctx.moduleScopes[key]
+		}
+		return null
+	}
+
+	func resolveTypeSymbol(t Type?, scope Scope? = null) SymbolInfo? {
+		if t == null { return null }
+		var effScope Scope? = if scope != null: scope else: ctx.rootScope
+		if t is ParenType {
+			return resolveTypeSymbol(t.inner, scope)
+		}
+		if t is UnitType {
+			var name = t.symbol
+			var sym = ctx.lookupTypeSymbol(effScope, name)
+			if sym == null && ctx.globalTypes.has(name) {
+				sym = ctx.globalTypes[name]
+			}
+			if sym != null && sym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(sym) && sym.type != null && sym.type != t {
+				var ds = sym.getDeclScope()
+				return resolveTypeSymbol(sym.type, if ds != null: ds else: scope)
+			}
+			if sym != null && sym.kind == SymbolKind.genericParam && sym.type != null {
+				if !(sym.type is UnitType && sym.type.symbol == name) {
+					return resolveTypeSymbol(sym.type, scope)
+				}
+			}
+			return sym
+		}
+		if t is MemberType {
+			var modScope = extractModuleScopeForBase(t.baseType)
+			if modScope != null {
+				var memSym = modScope.lookupLocal(t.member)
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
+					var ds = memSym.getDeclScope()
+					return resolveTypeSymbol(memSym.type, if ds != null: ds else: modScope)
+				}
+				return memSym
+			}
+			var baseSym = resolveTypeSymbol(t.baseType, scope)
+			if baseSym != null && baseSym.memberScope != null {
+				var memSym = baseSym.memberScope.lookupLocal(t.member)
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null && memSym.type != t {
+					var ds = memSym.getDeclScope()
+					return resolveTypeSymbol(memSym.type, if ds != null: ds else: baseSym.memberScope)
+				}
+				return memSym
+			}
+			return null
+		}
+		if t is GenericType {
+			var baseSym = resolveTypeSymbol(t.baseType, scope)
+			if isGenericTypeAliasSym(baseSym) && baseSym != null && baseSym.declNode != null {
+				var ta = baseSym.declNode as TypeAliasDecl
+				if ta.typeLiteral.type != null {
+					var ds = baseSym.getDeclScope()
+					return resolveTypeSymbol(ta.typeLiteral.type, if ds != null: ds else: scope)
+				}
+			}
+			return baseSym
+		}
+		return null
+	}
+
+	func canonicalizeType(t Type?, scope Scope? = null) Type? {
+		if t == null { return null }
+		if t is ParenType {
+			return canonicalizeType(t.inner, scope)
+		}
+		if t is UnitType {
+			var name = t.symbol
+			if scope != null {
+				var sym = ctx.lookupTypeSymbol(scope, name)
+				if sym != null {
+					if sym.kind == SymbolKind.genericParam {
+						if sym.type != null && !(sym.type is UnitType && sym.type.symbol == name) {
+							return canonicalizeType(sym.type, scope)
+						}
+						return t
+					}
+					if sym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(sym) && sym.type != null {
+						var ds = sym.getDeclScope()
+						return canonicalizeType(sym.type, if ds != null: ds else: scope)
+					}
+					if (sym.kind == SymbolKind.class || sym.kind == SymbolKind.struct ||
+						sym.kind == SymbolKind.union || sym.kind == SymbolKind.enum) &&
+						sym.modulePath.count > 0 && sym.type != null {
+						return sym.type
+					}
+					return t
+				}
+			}
+			if ctx.typeAliases.has(name) {
+				var al = ctx.typeAliases[name]
+				if al.type != null {
+					var ds = al.getDeclScope()
+					return canonicalizeType(al.type, if ds != null: ds else: scope)
+				}
+			}
+			return t
+		}
+		if t is MemberType {
+			var modScope = extractModuleScopeForBase(t.baseType)
+			if modScope != null {
+				var memSym = modScope.lookupLocal(t.member)
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
+					var ds = memSym.getDeclScope()
+					return canonicalizeType(memSym.type, if ds != null: ds else: modScope)
+				}
+				return t
+			}
+			var baseT = canonicalizeType(t.baseType, scope)
+			var nb = if baseT != null: baseT else: t.baseType
+			var memberT = MemberType(nb, t.member)
+			var baseSym = resolveTypeSymbol(nb, scope)
+			if baseSym != null && baseSym.memberScope != null {
+				var memSym = baseSym.memberScope.lookupLocal(t.member)
+				if memSym != null && memSym.kind == SymbolKind.typeAlias && !isGenericTypeAliasSym(memSym) && memSym.type != null {
+					var ds = memSym.getDeclScope()
+					return canonicalizeType(memSym.type, if ds != null: ds else: baseSym.memberScope)
+				}
+			}
+			return memberT
+		}
+		if t is GenericType {
+			var args [Type] = []
+			for a in t.args {
+				var ca = canonicalizeType(a, scope)
+				args.append(if ca != null: ca else: a)
+			}
+			var rawBaseSym = resolveTypeSymbol(t.baseType, scope)
+			if isGenericTypeAliasSym(rawBaseSym) && rawBaseSym != null && rawBaseSym.declNode != null {
+				var ta = rawBaseSym.declNode as TypeAliasDecl
+				if ta.typeParams.count == args.count && ta.typeLiteral.type != null {
+					var bindings [String: Type] = [:]
+					var i = 0
+					while i < ta.typeParams.count {
+						bindings[ta.typeParams[i]] = args[i]
+						i += 1
+					}
+					var expanded = substituteType(ta.typeLiteral.type, bindings)
+					var ds = rawBaseSym.getDeclScope()
+					return canonicalizeType(expanded, if ds != null: ds else: scope)
+				}
+			}
+			var baseT = canonicalizeType(t.baseType, scope)
+			return GenericType(if baseT != null: baseT else: t.baseType, args)
+		}
+		if t is OptionalType {
+			var inner = canonicalizeType(t.inner, scope)
+			return OptionalType(if inner != null: inner else: t.inner)
+		}
+		if t is ErrorType {
+			var inner Type? = if t.inner != null: canonicalizeType(t.inner, scope) else: null
+			return ErrorType(inner)
+		}
+		if t is ArrayType {
+			var el = canonicalizeType(t.element, scope)
+			return GenericType(UnitType("Array"), [if el != null: el else: t.element])
+		}
+		if t is HashTableType {
+			var ck = canonicalizeType(t.key, scope)
+			var cv = canonicalizeType(t.value, scope)
+			return GenericType(UnitType("HashTable"), [if ck != null: ck else: t.key, if cv != null: cv else: t.value])
+		}
+		if t is TupleType {
+			var els [TupleTypeElement] = []
+			for el in t.elements {
+				var nt = canonicalizeType(el.elemType, scope)
+				els.append(TupleTypeElement(el.name, if nt != null: nt else: el.elemType, el.defaultValue))
+			}
+			return TupleType(els)
+		}
+		if t is ClosureType {
+			var ps [Type] = []
+			for p in t.params {
+				var cp = canonicalizeType(p, scope)
+				ps.append(if cp != null: cp else: p)
+			}
+			var nr = canonicalizeType(t.returnType, scope)
+			return ClosureType(ps, if nr != null: nr else: t.returnType)
+		}
+		return t
+	}
+
+	func typeEquals(a Type?, b Type?) Bool {
+		if a == null && b == null { return true }
+		if a == null || b == null { return false }
+		var ca = canonicalizeType(a)
+		var cb = canonicalizeType(b)
+		if ca == null && cb == null { return true }
+		if ca == null || cb == null { return false }
+		if ca is UnitType && cb is UnitType {
+			return ca.symbol == cb.symbol
+		}
+		if ca is MemberType && cb is MemberType {
+			return ca.member == cb.member && typeEquals(ca.baseType, cb.baseType)
+		}
+		if ca is GenericType && cb is GenericType {
+			if !typeEquals(ca.baseType, cb.baseType) || ca.args.count != cb.args.count { return false }
+			var i = 0
+			while i < ca.args.count {
+				if !typeEquals(ca.args[i], cb.args[i]) { return false }
+				i += 1
+			}
+			return true
+		}
+		if ca is OptionalType && cb is OptionalType {
+			return typeEquals(ca.inner, cb.inner)
+		}
+		if ca is ErrorType && cb is ErrorType {
+			return typeEquals(ca.inner, cb.inner)
+		}
+		if ca is ArrayType && cb is ArrayType {
+			return typeEquals(ca.element, cb.element)
+		}
+		if ca is HashTableType && cb is HashTableType {
+			return typeEquals(ca.key, cb.key) && typeEquals(ca.value, cb.value)
+		}
+		if ca is TupleType && cb is TupleType {
+			if ca.elements.count != cb.elements.count { return false }
+			var i = 0
+			while i < ca.elements.count {
+				if ca.elements[i].name != cb.elements[i].name { return false }
+				if !typeEquals(ca.elements[i].elemType, cb.elements[i].elemType) { return false }
+				i += 1
+			}
+			return true
+		}
+		if ca is ClosureType && cb is ClosureType {
+			if ca.params.count != cb.params.count { return false }
+			var i = 0
+			while i < ca.params.count {
+				if !typeEquals(ca.params[i], cb.params[i]) { return false }
+				i += 1
+			}
+			return typeEquals(ca.returnType, cb.returnType)
+		}
+		if ca is ConstIntType && cb is ConstIntType {
+			return ca.value == cb.value
+		}
+		if ca is UnknownType || cb is UnknownType { return true }
+		return false
+	}
+
+	func isIntegerType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		if c == null { return false }
+		if c is UnitType {
+			var s = c.symbol
+			return s == "Int" || s == "Int8" || s == "Int16" || s == "Int32" || s == "Int64" ||
+				s == "UInt8" || s == "UInt16" || s == "UInt32" || s == "UInt64" || s == "Byte"
+		}
+		if c is MemberType {
+			if c.baseType is UnitType && c.baseType.symbol == "C" {
+				var m = c.member
+				return m == "Char" || m == "Short" || m == "Int" || m == "Long" || m == "LongLong" ||
+					m == "UChar" || m == "UShort" || m == "UInt" || m == "ULong" || m == "ULongLong" ||
+					m == "Size" || m == "PointerDiff"
+			}
+		}
+		return false
+	}
+
+	func isFloatType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		if c == null { return false }
+		if c is UnitType {
+			var s = c.symbol
+			return s == "Float" || s == "Float32" || s == "Float64"
+		}
+		if c is MemberType {
+			if c.baseType is UnitType && c.baseType.symbol == "C" {
+				var m = c.member
+				return m == "Float" || m == "Double" || m == "LongDouble"
+			}
+		}
+		return false
+	}
+
+	func isNumericType(t Type?) Bool {
+		return isIntegerType(t) || isFloatType(t)
+	}
+
+	func isVoidType(t Type?) Bool {
+		if t == null { return true }
+		var c = canonicalizeType(t)
+		if c != null && c is UnitType {
+			return (c as UnitType).symbol == "Void"
+		}
+		return false
+	}
+
+	func isOptionalType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		return c != null && c is OptionalType
+	}
+
+	func isErrorType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		return c != null && c is ErrorType
+	}
+
+	func unwrapOptional(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c != null && c is OptionalType {
+			return (c as OptionalType).inner
+		}
+		return c
+	}
+
+	func unwrapError(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c != null && c is ErrorType {
+			return (c as ErrorType).inner
+		}
+		return c
+	}
+
+	func isReferenceType(t Type?, scope Scope? = null) Bool {
+		if t == null { return false }
+		var c = canonicalizeType(t, scope)
+		if c == null { return false }
+		if c is ClosureType { return true }
+		if c is OptionalType { return isReferenceType(c.inner, scope) }
+		if c is UnitType {
+			var name = c.symbol
+			if name == "Error" { return true }
+			if name == "String" { return false }
+			var sym = resolveTypeSymbol(c, scope)
+			return sym != null && sym.kind == SymbolKind.class
+		}
+		if c is MemberType || c is GenericType {
+			var sym = resolveTypeSymbol(c, scope)
+			return sym != null && sym.kind == SymbolKind.class
+		}
+		return false
+	}
+
+	func isStrongRefType(t Type?, scope Scope? = null) Bool {
+		return isReferenceType(t, scope)
+	}
+
+	func isArrayType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		if c == null { return false }
+		if c is ArrayType { return true }
+		if c is GenericType {
+			return c.baseType is UnitType && c.baseType.symbol == "Array" && c.args.count == 1
+		}
+		return false
+	}
+
+	func getArrayElement(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c == null { return null }
+		if c is ArrayType { return c.element }
+		if c is GenericType {
+			if c.baseType is UnitType && c.baseType.symbol == "Array" && c.args.count == 1 {
+				return c.args[0]
+			}
+		}
+		return null
+	}
+
+	func isHashTableType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		if c == null { return false }
+		if c is HashTableType { return true }
+		if c is GenericType {
+			return c.baseType is UnitType && c.baseType.symbol == "HashTable" && c.args.count == 2
+		}
+		return false
+	}
+
+	func getHashTableKey(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c == null { return null }
+		if c is HashTableType { return c.key }
+		if c is GenericType {
+			if c.baseType is UnitType && c.baseType.symbol == "HashTable" && c.args.count == 2 {
+				return c.args[0]
+			}
+		}
+		return null
+	}
+
+	func getHashTableValue(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c == null { return null }
+		if c is HashTableType { return c.value }
+		if c is GenericType {
+			if c.baseType is UnitType && c.baseType.symbol == "HashTable" && c.args.count == 2 {
+				return c.args[1]
+			}
+		}
+		return null
+	}
+
+	func isAnyType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		return c != null && c is UnitType && c.symbol == "Any"
+	}
+
+	func isInterfaceType(t Type?, scope Scope? = null) Bool {
+		var sym = resolveTypeSymbol(t, scope)
+		return sym != null && sym.kind == SymbolKind.interface
+	}
+
+	func classImplementsInterface(clSym SymbolInfo?, ifaceSym SymbolInfo?) Bool {
+		if clSym == null || ifaceSym == null { return false }
+		var cur SymbolInfo? = clSym
+		var guard = 0
+		while cur != null && guard < 64 {
+			guard += 1
+			if cur.declNode != null && cur.declNode is ClassDecl {
+				var cl = cur.declNode as ClassDecl
+				var ds = cur.getDeclScope()
+				var lookupSc Scope? = if ds != null: ds else: ctx.rootScope
+				for it in cl.interfaces {
+					if it.type != null {
+						var iSym = resolveTypeSymbol(it.type, lookupSc)
+						if iSym != null && iSym.name == ifaceSym.name && iSym.kind == SymbolKind.interface &&
+							ctx.joinModulePath(iSym.modulePath) == ctx.joinModulePath(ifaceSym.modulePath) {
+							return true
+						}
+					}
+				}
+				if cl.baseType != null && cl.baseType.type != null {
+					cur = resolveTypeSymbol(cl.baseType.type, lookupSc)
+					continue
+				}
+			}
+			break
+		}
+		return false
+	}
+
+	func isManagedType(t Type?, scope Scope? = null) Bool {
+		var visited [String: Bool] = [:]
+		return isManagedTypeImpl(t, scope, visited)
+	}
+
+	func isManagedTypeImpl(t Type?, scope Scope?, visited [String: Bool]) Bool {
+		if t == null { return false }
+		var c = canonicalizeType(t, scope)
+		if c == null { return false }
+		if c is ClosureType || c is ArrayType || c is HashTableType || c is ErrorType {
+			return true
+		}
+		if c is OptionalType {
+			return isManagedTypeImpl(c.inner, scope, visited)
+		}
+		if c is TupleType {
+			for el in c.elements {
+				if isManagedTypeImpl(el.elemType, scope, visited) { return true }
+			}
+			return false
+		}
+		if c is UnitType || c is MemberType || c is GenericType {
+			if c is UnitType {
+				var name = c.symbol
+				if name == "String" || name == "Error" || name == "Any" { return true }
+			}
+			if c is GenericType {
+				if c.baseType is UnitType {
+					var bn = c.baseType.symbol
+					if bn == "Array" || bn == "HashTable" || bn == "WeakRef" || bn == "Box" { return true }
+					if bn == "Range" { return false }
+				}
+			}
+			var sym = resolveTypeSymbol(c, scope)
+			if sym == null { return false }
+			if sym.kind == SymbolKind.class || sym.kind == SymbolKind.interface { return true }
+			if sym.kind == SymbolKind.struct && sym.declNode != null && sym.declNode is StructDecl {
+				var st = sym.declNode as StructDecl
+				if st.name == "Array" || st.name == "HashTable" || st.name == "WeakRef" { return true }
+				var key = typeToKey(c)
+				if visited.has(key) { return false }
+				visited[key] = true
+
+				var bindings [String: Type] = [:]
+				if c is GenericType {
+					if st.typeParams.count == c.args.count {
+						var i = 0
+						while i < st.typeParams.count {
+							bindings[st.typeParams[i]] = c.args[i]
+							i += 1
+						}
+					}
+				}
+				var memScope Scope? = if sym.memberScope != null: sym.memberScope else: scope
+				for m in st.members {
+					if m is DestroyDecl { return true }
+					if m is Decl {
+						var ft Type? = if m.type != null: m.type else: (if m.typeLiteral != null: m.typeLiteral.type else: null)
+						if bindings.count > 0 { ft = substituteType(ft, bindings) }
+						if isManagedTypeImpl(ft, memScope, visited) { return true }
+					}
+				}
+			}
+			return false
+		}
+		return false
+	}
+
+	func isSubclassOf(child SymbolInfo?, baseSym SymbolInfo?) Bool {
+		if child == null || baseSym == null { return false }
+		var cur SymbolInfo? = child
+		var guard = 0
+		while cur != null && guard < 64 {
+			guard += 1
+			if cur.name == baseSym.name && cur.kind == baseSym.kind &&
+				ctx.joinModulePath(cur.modulePath) == ctx.joinModulePath(baseSym.modulePath) {
+				return true
+			}
+			if cur.declNode != null && cur.declNode is ClassDecl {
+				var cl = cur.declNode as ClassDecl
+				if cl.baseType != null && cl.baseType.type != null {
+					var ds = cur.getDeclScope()
+					var lookupSc Scope? = if ds != null: ds else: ctx.rootScope
+					cur = resolveTypeSymbol(cl.baseType.type, lookupSc)
+					continue
+				}
+			}
+			break
+		}
+		return false
+	}
+
+	func isAssignableTypeChain(targetType Type, valueType Type) Bool {
+		var curType Type? = valueType
+		var guard = 0
+		while curType != null && guard < 64 {
+			guard += 1
+			if typeEquals(targetType, curType) { return true }
+			var curSym = resolveTypeSymbol(curType)
+			if curSym == null || curSym.kind != SymbolKind.class || curSym.declNode == null || !(curSym.declNode is ClassDecl) {
+				break
+			}
+			var cl = curSym.declNode as ClassDecl
+			if cl.baseType == null || cl.baseType.type == null { break }
+			var nextType Type? = cl.baseType.type
+			if curType is GenericType && cl.typeParams.count > 0 {
+				var gt = curType as GenericType
+				if gt.args.count == cl.typeParams.count {
+					var bindings [String: Type] = [:]
+					var i = 0
+					while i < cl.typeParams.count {
+						bindings[cl.typeParams[i]] = gt.args[i]
+						i += 1
+					}
+					nextType = substituteType(nextType, bindings)
+				}
+			}
+			var ds = curSym.getDeclScope()
+			curType = canonicalizeType(nextType, if ds != null: ds else: ctx.rootScope)
+		}
+		return false
+	}
+
+	func isCBoolType(t Type?) Bool {
+		if t == null || !(t is MemberType) { return false }
+		var mt = t as MemberType
+		return mt.baseType is UnitType && mt.baseType.symbol == "C" && mt.member == "Bool"
+	}
+
+	func isAssignable(target Type?, value Type?, valueNode Node? = null) Bool {
+		if target == null || value == null { return false }
+		var ct = canonicalizeType(target)
+		var cv = canonicalizeType(value)
+		if ct == null || cv == null { return false }
+
+		if ct is UnknownType || cv is UnknownType { return true }
+		if typeEquals(ct, cv) { return true }
+		if isAnyType(ct) {
+			return !isVoidType(cv) && !isErrorType(cv)
+		}
+
+		if ct is OptionalType {
+			if typeEquals(cv, ctx.typeNull) { return true }
+			var ctInner = ct.inner
+			if cv is OptionalType {
+				var cvInner = cv.inner
+				if isReferenceType(ctInner) && isReferenceType(cvInner) && isAssignable(ctInner, cvInner, null) {
+					return true
+				}
+			}
+			return isAssignable(ctInner, cv, valueNode)
+		}
+
+		if ct is ErrorType {
+			var valSym = resolveTypeSymbol(cv)
+			var errSym = resolveTypeSymbol(ctx.typeError)
+			if typeEquals(cv, ctx.typeError) || isSubclassOf(valSym, errSym) { return true }
+			var inner = ct.inner
+			if inner != null {
+				return isAssignable(inner, cv, valueNode)
+			}
+			return isVoidType(cv)
+		}
+
+		var targetSym = resolveTypeSymbol(ct)
+		var valueSym = resolveTypeSymbol(cv)
+		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.class && valueSym.kind == SymbolKind.class {
+			if isAssignableTypeChain(ct, cv) { return true }
+		}
+		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.interface && valueSym.kind == SymbolKind.class {
+			if classImplementsInterface(valueSym, targetSym) { return true }
+		}
+
+		if (typeEquals(ct, ctx.typeBool) && isCBoolType(cv)) || (isCBoolType(ct) && typeEquals(cv, ctx.typeBool)) {
+			return true
+		}
+
+		if ct is MemberType {
+			if ct.baseType is UnitType && ct.baseType.symbol == "C" {
+				if ct.member == "String" && typeEquals(cv, ctx.typeString) { return true }
+			}
+		}
+
+		if ct is GenericType {
+			if ct.baseType is MemberType && cv is ClosureType {
+				var mt = ct.baseType as MemberType
+				if mt.baseType is UnitType && mt.baseType.symbol == "C" && mt.member == "FuncPointer" {
+					var cl = cv as ClosureType
+					if ct.args.count >= 1 && cl.params.count == ct.args.count - 1 {
+						var ok = true
+						var i = 0
+						while i < cl.params.count {
+							if !isAssignable(ct.args[i], cl.params[i], null) {
+								ok = false
+								break
+							}
+							i += 1
+						}
+						if ok && isAssignable(ct.args[ct.args.count - 1], cl.returnType, null) {
+							return true
+						}
+					}
+				}
+			}
+		}
+
+		if valueNode != null && valueNode is IntLiteral {
+			if isNumericType(ct) { return true }
+		}
+		if valueNode != null && valueNode is FloatLiteral {
+			if isFloatType(ct) { return true }
+		}
+		if valueNode != null && valueNode is ByteLiteral {
+			if isIntegerType(ct) { return true }
+		}
+
+		if ct is TupleType && cv is TupleType {
+			var tt = ct as TupleType
+			var tv = cv as TupleType
+			if tv.elements.count <= tt.elements.count {
+				var allNamed = true
+				for el in tv.elements {
+					if el.name.count == 0 {
+						allNamed = false
+						break
+					}
+				}
+				if allNamed {
+					var ok = true
+					for vel in tv.elements {
+						var matched = false
+						for tel in tt.elements {
+							if tel.name == vel.name {
+								if !isAssignable(tel.elemType, vel.elemType, null) {
+									ok = false
+								}
+								matched = true
+								break
+							}
+						}
+						if !matched || !ok {
+							ok = false
+							break
+						}
+					}
+					if ok {
+						for tel in tt.elements {
+							var provided = false
+							for vel in tv.elements {
+								if vel.name == tel.name {
+									provided = true
+									break
+								}
+							}
+							if !provided && tel.defaultValue == null {
+								ok = false
+								break
+							}
+						}
+						if ok { return true }
+					}
+				}
+			}
+		}
+
+		return false
+	}
+
+	func typeToKey(t Type?) String {
+		return typeToString(canonicalizeType(t))
+	}
+
+}
