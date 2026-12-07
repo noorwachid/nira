@@ -37,6 +37,13 @@ func analyzeModuleWithDiagnostics(
 		}
 	}
 
+	# Pass 0: Lower syntax sugar (tuple unpacking, etc.)
+	var syntaxPass = PassLowerSyntax(ctx)
+	for m in ctx.loadedModules {
+		syntaxPass.runFiles(m.astRoots, m.filePaths)
+	}
+	syntaxPass.runFiles(rootAsts, rootPaths)
+
 	# Pass 1: Predeclare symbols across all modules, then resolve & desugar per file
 	var resolvePass = PassResolve(ctx)
 	for m in ctx.loadedModules {

@@ -5,77 +5,12 @@ class PassResolve {
 	var importedScopes [Scope]
 	var importedPaths [[String]]
 	var loopDepth Int
-	var unpackCounter Int
 
 	create(ctx AnalyzerContext) {
 		self.importedScopes = []
 		self.importedPaths = []
 		self.loopDepth = 0
-		self.unpackCounter = 0
 		self.ctx = ctx
-	}
-
-	func tupleFieldName(idx Int) String {
-		var s = ""
-		s.appendByte((('a' as Int) + idx) as Byte)
-		return s
-	}
-
-	func expandTupleUnpackStmts(stmts [Node]) [Node] {
-		var hasUnpack = false
-		for s in stmts {
-			if s is TupleUnpackDecl || s is TupleUnpackAssign {
-				hasUnpack = true
-				break
-			}
-		}
-		if !hasUnpack { return stmts }
-
-		var out [Node] = []
-		for s in stmts {
-			if s is TupleUnpackDecl {
-				var ud = s as TupleUnpackDecl
-				if ud.symbols.count > 26 {
-					ctx.reportError(ud.range, "cannot unpack more than 26 tuple elements")
-					continue
-				}
-				var tmpName = "__unpack_\{unpackCounter}"
-				unpackCounter += 1
-				out.append(Decl(ud.range, tmpName, null, ud.value))
-				var idx = 0
-				while idx < ud.symbols.count {
-					var sym = ud.symbols[idx]
-					if sym != "_" {
-						var tmpId = ID(ud.range, tmpName)
-						var ma = MemberAccess(ud.range, tmpId, tupleFieldName(idx))
-						out.append(Decl(ud.range, sym, null, ma))
-					}
-					idx += 1
-				}
-			} else if s is TupleUnpackAssign {
-				var ua = s as TupleUnpackAssign
-				if ua.targets.count > 26 {
-					ctx.reportError(ua.range, "cannot unpack more than 26 tuple elements")
-					continue
-				}
-				var tmpName = "__unpack_\{unpackCounter}"
-				unpackCounter += 1
-				out.append(Decl(ua.range, tmpName, null, ua.value))
-				var idx = 0
-				while idx < ua.targets.count {
-					var tgt = ua.targets[idx]
-					if !(tgt is ID && tgt.symbol == "_") {
-						var tmpId = ID(ua.range, tmpName)
-						var ma = MemberAccess(ua.range, tmpId, tupleFieldName(idx))
-						out.append(Assign(ua.range, tgt, ma))
-					}
-					idx += 1
-				}
-			} else {
-				out.append(s)
-			}
-		}
-		return out
 	}
 
 	func predeclareModuleFiles(targetScope Scope, modPath [String], roots [Node], filePaths [String]) {
@@ -87,7 +22,6 @@ class PassResolve {
 			if root is Source {
 				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
 				var src = root
-				src.body = expandTupleUnpackStmts(src.body)
 				for stmt in src.body {
 					if stmt is Import { continue }
 					predeclareTopLevel(targetScope, stmt, modPath, true)
@@ -102,7 +36,6 @@ class PassResolve {
 			if root is Source {
 				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
 				var src = root
-				src.body = expandTupleUnpackStmts(src.body)
 				for stmt in src.body {
 					prepopulateTypeFromStmt(targetScope, stmt)
 				}
@@ -125,7 +58,6 @@ class PassResolve {
 				importedPaths = []
 
 				var src = root
-				src.body = expandTupleUnpackStmts(src.body)
 				for stmt in src.body {
 					if stmt is Import {
 						handleImport(stmt)
@@ -485,7 +417,6 @@ class PassResolve {
 	func visitBlockBodyWithExistingScope(blockScope Scope, blockNode Node) Node {
 		if !(blockNode is Block) { return blockNode }
 		var blk = blockNode as Block
-		blk.body = expandTupleUnpackStmts(blk.body)
 		var emptyMod [String] = []
 		for s in blk.body {
 			predeclareTopLevel(blockScope, s, emptyMod, false)
