@@ -5,7 +5,6 @@
 	sources: [
 		"source/Binding.nira",
 		"source/Stdio.nira",
-		"source/Descriptor.nira",
 	],
 
 	platforms: (

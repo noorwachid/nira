@@ -3,9 +3,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <dirent.h>
 #include <errno.h>
 #include <sys/stat.h>
+
+extern uint8_t* NrxByteBufferData(void* bb);
+extern int64_t NrxByteBufferCount(void* bb);
 
 int32_t nira_disk_exists(const char* path) {
 	if (!path || !path[0]) return 0;
@@ -73,11 +77,6 @@ uint8_t* nira_disk_read_file(const char* path, int64_t* outLen) {
 	fclose(f);
 	if (outLen) *outLen = (int64_t)rd;
 	return buf;
-}
-
-uint8_t nira_disk_byte_at(const uint8_t* ptr, int64_t idx) {
-	if (!ptr || idx < 0) return 0;
-	return ptr[idx];
 }
 
 void nira_disk_free(void* ptr) {
@@ -197,4 +196,48 @@ int32_t nira_disk_dir_next(void* handle, uint8_t* nameBuf, int32_t maxLen) {
 
 void nira_disk_dir_close(void* handle) {
 	if (handle) closedir((DIR*)handle);
+}
+
+int64_t nira_disk_file_open(const char* path, int32_t mode) {
+	if (!path || !path[0]) return -1;
+	int flags = O_NONBLOCK;
+	if (mode == 0) flags |= O_RDONLY;
+	else if (mode == 1) flags |= (O_WRONLY | O_CREAT | O_TRUNC);
+	else if (mode == 2) flags |= (O_RDWR | O_CREAT);
+	else if (mode == 3) flags |= (O_WRONLY | O_CREAT | O_APPEND);
+	else flags |= O_RDONLY;
+	return (int64_t)open(path, flags, 0644);
+}
+
+void nira_disk_file_close(int64_t handle) {
+	if (handle >= 0) close((int)handle);
+}
+
+int64_t nira_disk_file_read(int64_t handle, void* byteBuffer) {
+	if (handle < 0 || !byteBuffer) return -1;
+	uint8_t* items = NrxByteBufferData(byteBuffer);
+	int64_t cap = NrxByteBufferCount(byteBuffer);
+	if (!items || cap <= 0) return -1;
+	ssize_t r = read((int)handle, items, (size_t)cap);
+	if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
+	return (int64_t)r;
+}
+
+int64_t nira_disk_file_write(int64_t handle, void* byteBuffer, int64_t count) {
+	if (handle < 0 || !byteBuffer || count < 0) return -1;
+	uint8_t* items = NrxByteBufferData(byteBuffer);
+	int64_t cap = NrxByteBufferCount(byteBuffer);
+	if (!items) return -1;
+	if (count > cap) count = cap;
+	ssize_t w = write((int)handle, items, (size_t)count);
+	if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
+	return (int64_t)w;
+}
+
+int64_t nira_disk_file_write_raw(int64_t handle, const uint8_t* data, int64_t len) {
+	if (handle < 0) return -1;
+	if (len <= 0 || !data) return 0;
+	ssize_t w = write((int)handle, data, (size_t)len);
+	if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return -2;
+	return (int64_t)w;
 }

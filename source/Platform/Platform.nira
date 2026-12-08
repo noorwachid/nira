@@ -1,4 +1,3 @@
 interface Platform {
-	func findCCompiler(release Bool) String
 	func getDefaultRuntimeRepositories() [String]
 }

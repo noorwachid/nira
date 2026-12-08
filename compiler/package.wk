@@ -12,6 +12,22 @@
 		"Conv",
 	],
 
+	sources: [
+		"source/EntryPoint.nira",
+		"source/Target/C/Compiler.nira",
+		"source/Target/C/Generator.nira",
+		"source/Target/C/Runtime.nira",
+	],
+
+	platforms: (
+		linux: (
+			sources: [
+				"source/Target/C/LinuxCompiler.nira",
+				"source/Target/C/LinuxRuntime.nira",
+			],
+		),
+	),
+
 	tests: [
 		"test",
 	],

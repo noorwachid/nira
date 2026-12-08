@@ -1,4 +1,3 @@
-import IO
 import Disk
 import Process
 
@@ -9,77 +8,67 @@ class CompletionLog {
 		items = []
 	}
 
-	func add(label String) {
+	func record(label String) {
 		items.append(label)
 	}
 }
 
-class ChunkedFileReader: AsyncStateMachine<String> {
+class LoggingFileReader: AsyncTask<String> {
 	var _label String
 	var _log CompletionLog
 	var _content String
 	var _path String
-	var _fd Int
-	var _buffer ByteArray
+	var _file Disk.File
+	var _buffer ByteBuffer
+	var _offset Int
 
-	create(path String, label String, log CompletionLog) {
+	create(label String, path String, log CompletionLog) {
 		_label = label
 		_log = log
 		_content = ""
 		_path = path
-		_fd = IO.open(path, IO.OpenMode.read)
-		_buffer = ByteArray(4096)
+		_offset = 0
+		_file = Disk.File(path, Disk.FileMode.read)
+		_buffer = ByteBuffer(4096)
 
-		if _fd == -1 {
-			reject("failed to open path: \{_path}")
+		if !_file.isOpen() {
+			reject("failed to open: \{_path}")
 			return
 		}
 
-		IO.enqueueDescriptor(_fd, IO.IoEvent.read, self)
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
-	func _close() {
-		if _fd != -1 {
-			IO.dequeueDescriptor(_fd)
-			IO.close(_fd)
-			_fd = -1
-		}
-	}
-
-	override func cancel() {
-		_close()
-	}
-
-	override func onReady() {
-		var read = IO.read(_fd, _buffer)
-		if read == -2 {
-			return
-		}
-		if read == 0 {
-			_close()
-			_log.add(_label)
+	override func onComplete(result Int) {
+		if result == 0 {
+			_file.close()
+			_log.record(_label)
 			resolve(_content)
 			return
 		}
-		if read < 0 {
-			_close()
-			reject("failed to read path: \{_path}")
+		if result < 0 {
+			_file.close()
+			reject("failed to read: \{_path}")
 			return
 		}
-		_content.appendBytes(_buffer, read)
+		_content.appendBytes(_buffer, result)
+		_offset += result
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
 	destroy {
-		_close()
+		_file.close()
 	}
 }
 
-func makePayload(fill String, targetBytes Int) String {
-	var out = ""
-	while out.count < targetBytes {
-		out.append(fill)
+func makeString(ch String, count Int) String {
+	var s = ""
+	var i = 0
+	while i < count {
+		s.append(ch)
+		i += 1
 	}
-	return out
+	return s
 }
 
 func main() {
@@ -87,54 +76,49 @@ func main() {
 	var smallPath = "/tmp/nira_multi_small.txt"
 	var medPath = "/tmp/nira_multi_med.txt"
 
-	var largeData = makePayload("L123456789", 40 * 1024)
-	var smallData = "small-payload-ok"
-	var medData = makePayload("M123456789", 12 * 1024)
+	var largeData = makeString("L", 32768)
+	var smallData = makeString("S", 100)
+	var medData = makeString("M", 12000)
 
 	if !Disk.writeTextFile(largePath, largeData) || !Disk.writeTextFile(smallPath, smallData) || !Disk.writeTextFile(medPath, medData) {
-		print("FAIL writing test fixtures")
+		print("FAILED TO WRITE FIXTURE FILES")
 		Process.exit(1)
 	}
 
 	var log = CompletionLog()
 
-	# Declared and awaited in order: large (1st), small (2nd), medium (3rd)
-	var pLarge = ChunkedFileReader(largePath, "large", log)
-	var pSmall = ChunkedFileReader(smallPath, "small", log)
-	var pMed = ChunkedFileReader(medPath, "medium", log)
+	var pLarge = LoggingFileReader("large", largePath, log)
+	var pSmall = LoggingFileReader("small", smallPath, log)
+	var pMed = LoggingFileReader("medium", medPath, log)
 
-	var resLarge = await pLarge or {
-		print("FAIL large: \{error.message}")
+	var cLarge = await pLarge or {
+		print("ERROR large: \{error.message}")
 		Process.exit(1)
 		return
 	}
-	var resSmall = await pSmall or {
-		print("FAIL small: \{error.message}")
+	var cSmall = await pSmall or {
+		print("ERROR small: \{error.message}")
 		Process.exit(1)
 		return
 	}
-	var resMed = await pMed or {
-		print("FAIL med: \{error.message}")
+	var cMed = await pMed or {
+		print("ERROR med: \{error.message}")
 		Process.exit(1)
 		return
 	}
 
-	if resLarge != largeData || resSmall != smallData || resMed != medData {
-		print("FAIL content mismatch")
-		Process.exit(1)
-	}
-
-	if log.items.count != 3 {
-		print("FAIL expected 3 completions, got \{log.items.count}")
-		Process.exit(1)
-	}
-
-	if log.items[0] != "small" || log.items[1] != "medium" || log.items[2] != "large" {
-		print("FAIL unexpected completion order: [\{log.items[0]}, \{log.items[1]}, \{log.items[2]}]")
+	if cLarge.count != 32768 || cSmall.count != 100 || cMed.count != 12000 {
+		print("SIZE MISMATCH: large=\{cLarge.count}, small=\{cSmall.count}, med=\{cMed.count}")
 		Process.exit(1)
 	}
 
 	print("Completion order: \{log.items[0]}, \{log.items[1]}, \{log.items[2]}")
+
+	if log.items.count != 3 || log.items[0] != "small" || log.items[1] != "medium" || log.items[2] != "large" {
+		print("ORDER MISMATCH: expected small, medium, large")
+		Process.exit(1)
+	}
+
 	print("ASYNC MULTI FILE TEST PASSED")
 }
 

@@ -4,47 +4,6 @@ import Process
 class LinuxPlatform: Platform {
 	create() {}
 
-	func _findExecutableInPath(name String) String {
-		var pathEnv = Process.getEnv("PATH")
-		if pathEnv.count > 0 {
-			var start = 0
-			while start <= pathEnv.count {
-				var colon = start
-				while colon < pathEnv.count && pathEnv[colon] != ':' {
-					colon += 1
-				}
-				var dir = pathEnv.slice(start, colon)
-				if dir.count == 0 {
-					dir = "."
-				}
-				var full = Disk.joinPath(dir, name)
-				if Disk.isExecutable(full) {
-					return full
-				}
-				start = colon + 1
-			}
-		}
-		var fallbacks = ["/usr/local/bin", "/usr/bin", "/bin"]
-		for fb in fallbacks {
-			var full = Disk.joinPath(fb, name)
-			if Disk.isExecutable(full) {
-				return full
-			}
-		}
-		return ""
-	}
-
-	func findCCompiler(release Bool) String {
-		var candidates = if release: ["gcc", "clang"] else: ["tcc", "gcc", "clang"]
-		for c in candidates {
-			var found = _findExecutableInPath(c)
-			if found.count > 0 {
-				return found
-			}
-		}
-		return ""
-	}
-
 	func getDefaultRuntimeRepositories() [String] {
 		var repos [String] = []
 		var xdg = Process.getEnv("XDG_DATA_HOME")

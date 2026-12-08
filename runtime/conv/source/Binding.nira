@@ -2,14 +2,3 @@ foreign C {
 	func nira_conv_parse_int(s C.Pointer<Byte>) Int64
 	func nira_conv_parse_float(s C.Pointer<Byte>) Float64
 }
-
-func toCStringBytes(s String) [Byte] {
-	var out [Byte] = []
-	var i = 0
-	while i < s.count {
-		out.append(s[i])
-		i += 1
-	}
-	out.append(0 as Byte)
-	return out
-}

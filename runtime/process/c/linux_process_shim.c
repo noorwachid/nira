@@ -21,16 +21,6 @@ const uint8_t* nira_process_get_env(const char* name) {
 	return (const uint8_t*)getenv(name);
 }
 
-int64_t nira_process_cstr_len(const uint8_t* s) {
-	if (!s) return 0;
-	return (int64_t)strlen((const char*)s);
-}
-
-uint8_t nira_process_byte_at(const uint8_t* s, int64_t idx) {
-	if (!s || idx < 0) return 0;
-	return s[idx];
-}
-
 void nira_process_exit(int32_t code) {
 	exit((int)code);
 }

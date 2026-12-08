@@ -638,7 +638,7 @@ class PassTypeCheck {
 			currentReturnType = ErrorType(if isVoidProm: null else: promInner)
 			currentCanThrow = true
 			if isVoidProm {
-				ensureMaterializedType(fnScope, GenericType(UnitType("AsyncStateMachine"), [ctx.typeBool]), fn.range)
+				ensureMaterializedType(fnScope, GenericType(UnitType("AsyncTask"), [ctx.typeBool]), fn.range)
 			}
 		}
 		inFunction = true
@@ -1043,7 +1043,7 @@ class PassTypeCheck {
 			} else {
 				var isVoidInner = inner is UnitType && inner.symbol == "Void"
 				var matInner = if isVoidInner: ctx.typeBool else: inner
-				ensureMaterializedType(scope, GenericType(UnitType("AsyncStateMachine"), [matInner]), ae.range)
+				ensureMaterializedType(scope, GenericType(UnitType("AsyncTask"), [matInner]), ae.range)
 				expr.type = ErrorType(if isVoidInner: null else: inner)
 			}
 			return expr
@@ -1069,7 +1069,7 @@ class PassTypeCheck {
 		while curT != null && guard < 32 {
 			guard += 1
 			if curT is GenericType && curT.baseType is UnitType &&
-				curT.baseType.symbol == "AsyncStateMachine" && curT.args.count == 1 {
+				curT.baseType.symbol == "AsyncTask" && curT.args.count == 1 {
 				return curT.args[0]
 			}
 			var sym = ctx.resolveTypeSymbol(curT, curScope)
@@ -2388,7 +2388,7 @@ class PassTypeCheck {
 			}
 		}
 
-		if baseSym.name == "AsyncStateMachine" && baseSym.modulePath.count == 0 && args.count == 1 {
+		if baseSym.name == "AsyncTask" && baseSym.modulePath.count == 0 && args.count == 1 {
 			var a0 = args[0]
 			if a0 is UnitType && a0.symbol == "Void" {
 				args = [ctx.typeBool]

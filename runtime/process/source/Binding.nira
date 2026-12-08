@@ -2,8 +2,6 @@ foreign C {
 	func nira_process_argc() Int32
 	func nira_process_argv_at(idx Int32) C.Pointer<Byte>
 	func nira_process_get_env(name C.Pointer<Byte>) C.Pointer<Byte>
-	func nira_process_cstr_len(s C.Pointer<Byte>) Int64
-	func nira_process_byte_at(s C.Pointer<Byte>, idx Int64) Byte
 	func nira_process_exit(code Int32)
 	func nira_process_exec(prog C.Pointer<Byte>, packedArgs C.Pointer<Byte>, packedLen Int64, argCount Int32) Int32
 	func nira_process_exec_with_stdin(
@@ -14,29 +12,6 @@ foreign C {
 		stdinData C.Pointer<Byte>,
 		stdinLen Int64
 	) Int32
-}
-
-func toCStringBytes(s String) [Byte] {
-	var out [Byte] = []
-	var i = 0
-	while i < s.count {
-		out.append(s[i])
-		i += 1
-	}
-	out.append(0 as Byte)
-	return out
-}
-
-func readCStringPtr(ptr C.Pointer<Byte>) String {
-	if ptr == null { return "" }
-	var len = nira_process_cstr_len(ptr) as Int
-	var out = ""
-	var i = 0
-	while i < len {
-		out.appendByte(nira_process_byte_at(ptr, i as Int64))
-		i += 1
-	}
-	return out
 }
 
 func packArgStrings(args [String]) [Byte] {

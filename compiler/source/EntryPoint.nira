@@ -4,7 +4,7 @@ import Process
 import Nira.Platform
 import Nira.Parser
 import Nira.Analyzer
-import Nira.Generator.C
+import Target.C
 import Nira.Package
 
 func _stripTrailingSlashes(path String) String {
@@ -133,8 +133,8 @@ func _compileCSourceWithFlags(
 }
 
 func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
-	var platform = createPlatform()
-	var compiler = platform.findCCompiler(release)
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		if release {
 			IO.writeStderr("error: no optimizing C compiler found (tried gcc, clang)\n")
@@ -422,8 +422,8 @@ func _compileCFileToTarget(
 	debug Bool,
 	compileObjOnly Bool
 ) Bool {
-	var platform = createPlatform()
-	var compiler = platform.findCCompiler(release)
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		IO.writeStderr("error: no C compiler found\n")
 		return false
@@ -458,8 +458,8 @@ func _compileSharedLib(
 	release Bool,
 	debug Bool
 ) Bool {
-	var platform = createPlatform()
-	var compiler = platform.findCCompiler(release)
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		IO.writeStderr("error: no C compiler found\n")
 		return false

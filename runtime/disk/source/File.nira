@@ -1,29 +1,63 @@
-import IO
 import Conv
 
-func readFile(path String) [Byte] {
-	var p = toCStringBytes(path)
-	var outLen Int64 = 0 as Int64
-	var ptr = nira_disk_read_file(C.addressOf(p[0]), C.addressOf(outLen))
-	var out [Byte] = []
-	if ptr == null { return out }
-	var n = outLen as Int
-	var i = 0
-	while i < n {
-		out.append(nira_disk_byte_at(ptr, i as Int64))
-		i += 1
+enum FileMode {
+	read
+	write
+	readWrite
+	append
+}
+
+class File {
+	var handle Int
+
+	create(path String, mode FileMode = FileMode.read) {
+		var m Int32 = 0 as Int32
+		if mode == FileMode.write { m = 1 as Int32 }
+		else if mode == FileMode.readWrite { m = 2 as Int32 }
+		else if mode == FileMode.append { m = 3 as Int32 }
+		handle = nira_disk_file_open(C.stringToZPointer(path), m) as Int
 	}
+
+	func isOpen() Bool {
+		return handle != -1
+	}
+
+	func read(buffer ByteBuffer) Int {
+		return nira_disk_file_read(handle as Int64, buffer) as Int
+	}
+
+	func write(data String) Int {
+		if data.count == 0 { return 0 }
+		return nira_disk_file_write_raw(handle as Int64, C.stringToPointer(data), data.count as Int64) as Int
+	}
+
+	func writeBuffer(buffer ByteBuffer, count Int) Int {
+		return nira_disk_file_write(handle as Int64, buffer, count as Int64) as Int
+	}
+
+	func close() {
+		if handle != -1 {
+			nira_disk_file_close(handle as Int64)
+			handle = -1
+		}
+	}
+
+	destroy {
+		close()
+	}
+}
+
+func readFile(path String) [Byte] {
+	var outLen Int64 = 0 as Int64
+	var ptr = nira_disk_read_file(C.stringToZPointer(path), C.addressOf(outLen))
+	if ptr == null { return [] }
+	var out = C.pointerToBytes(ptr, outLen as Int)
 	nira_disk_free(ptr as C.AnyPointer)
 	return out
 }
 
 func writeFile(path String, data [Byte]) Bool {
-	var p = toCStringBytes(path)
-	if data.count == 0 {
-		var dummy Byte = 0 as Byte
-		return nira_disk_write_file(C.addressOf(p[0]), C.addressOf(dummy), 0 as Int64) != (0 as Int32)
-	}
-	return nira_disk_write_file(C.addressOf(p[0]), C.addressOf(data[0]), data.count as Int64) != (0 as Int32)
+	return nira_disk_write_file(C.stringToZPointer(path), C.bytesToPointer(data), data.count as Int64) != (0 as Int32)
 }
 
 func readTextFile(path String) String {
@@ -33,110 +67,81 @@ func readTextFile(path String) String {
 }
 
 func writeTextFile(path String, content String) Bool {
-	var data [Byte] = []
-	var i = 0
-	while i < content.count {
-		data.append(content[i])
-		i += 1
-	}
-	return writeFile(path, data)
+	return nira_disk_write_file(C.stringToZPointer(path), C.stringToPointer(content), content.count as Int64) != (0 as Int32)
 }
 
 func removeFile(path String) Bool {
-	var p = toCStringBytes(path)
-	return nira_disk_remove_file(C.addressOf(p[0])) != (0 as Int32)
+	return nira_disk_remove_file(C.stringToZPointer(path)) != (0 as Int32)
 }
 
-class AsyncTextFileReader: AsyncStateMachine<String> {
+class AsyncTextFileReader: AsyncTask<String> {
 	var _content String
 	var _path String
-	var _fd Int
-	var _buffer ByteArray
+	var _file File
+	var _buffer ByteBuffer
+	var _offset Int
 
 	create(path String) {
 		_content = ""
 		_path = path
-		_fd = IO.open(path, IO.OpenMode.read)
-		_buffer = ByteArray(16 * 1024)
+		_offset = 0
+		_file = File(path, FileMode.read)
+		_buffer = ByteBuffer(16 * 1024)
 
-		if _fd == -1 {
+		if !_file.isOpen() {
 			reject("failed to open path: \{_path}")
 			return
 		}
 
-		IO.enqueueDescriptor(_fd, IO.IoEvent.read, self)
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
-	func _close() {
-		if _fd != -1 {
-			IO.dequeueDescriptor(_fd)
-			IO.close(_fd)
-			_fd = -1
-		}
-	}
-
-	override func cancel() {
-		_close()
-	}
-
-	override func onReady() {
-		var n = IO.read(_fd, _buffer)
-		if n == -2 { return }
-		if n == 0 {
-			_close()
+	override func onComplete(result Int) {
+		if result == 0 {
+			_file.close()
 			resolve(_content)
 			return
 		}
-		if n < 0 {
-			_close()
+		if result < 0 {
+			_file.close()
 			reject("failed to read path: \{_path}")
 			return
 		}
-		_content.appendBytes(_buffer, n)
+		_content.appendBytes(_buffer, result)
+		_offset += result
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
 	destroy {
-		_close()
+		_file.close()
 	}
 }
 
-class AsyncFileReader: AsyncStateMachine<[Byte]> {
+class AsyncFileReader: AsyncTask<[Byte]> {
 	var _content String
 	var _path String
-	var _fd Int
-	var _buffer ByteArray
+	var _file File
+	var _buffer ByteBuffer
+	var _offset Int
 
 	create(path String) {
 		_content = ""
 		_path = path
-		_fd = IO.open(path, IO.OpenMode.read)
-		_buffer = ByteArray(16 * 1024)
+		_offset = 0
+		_file = File(path, FileMode.read)
+		_buffer = ByteBuffer(16 * 1024)
 
-		if _fd == -1 {
+		if !_file.isOpen() {
 			reject("failed to open path: \{_path}")
 			return
 		}
 
-		IO.enqueueDescriptor(_fd, IO.IoEvent.read, self)
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
-	func _close() {
-		if _fd != -1 {
-			IO.dequeueDescriptor(_fd)
-			IO.close(_fd)
-			_fd = -1
-		}
-	}
-
-	override func cancel() {
-		_close()
-	}
-
-	override func onReady() {
-		var n = IO.read(_fd, _buffer)
-		if n == -2 { return }
-		if n == 0 {
-			_close()
+	override func onComplete(result Int) {
+		if result == 0 {
+			_file.close()
 			var out [Byte] = []
 			var i = 0
 			while i < _content.count {
@@ -146,132 +151,110 @@ class AsyncFileReader: AsyncStateMachine<[Byte]> {
 			resolve(out)
 			return
 		}
-		if n < 0 {
-			_close()
+		if result < 0 {
+			_file.close()
 			reject("failed to read path: \{_path}")
 			return
 		}
-		_content.appendBytes(_buffer, n)
+		_content.appendBytes(_buffer, result)
+		_offset += result
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
 	destroy {
-		_close()
+		_file.close()
 	}
 }
 
-class AsyncTextFileWriter: AsyncStateMachine<Bool> {
-	var _data String
+class AsyncTextFileWriter: AsyncTask<Bool> {
+	var _buffer ByteBuffer
 	var _path String
-	var _fd Int
+	var _file File
 	var _offset Int
 
 	create(path String, content String) {
-		_data = content
+		_buffer = C.pointerToByteBuffer(C.stringToPointer(content), content.count)
 		_path = path
 		_offset = 0
-		_fd = IO.open(path, IO.OpenMode.write)
+		_file = File(path, FileMode.write)
 
-		if _fd == -1 {
+		if !_file.isOpen() {
 			reject("failed to open for write: \{_path}")
 			return
 		}
 
-		IO.enqueueDescriptor(_fd, IO.IoEvent.write, self)
-	}
-
-	func _close() {
-		if _fd != -1 {
-			IO.dequeueDescriptor(_fd)
-			IO.close(_fd)
-			_fd = -1
-		}
-	}
-
-	override func cancel() {
-		_close()
-	}
-
-	override func onReady() {
-		if _offset >= _data.count {
-			_close()
+		if _buffer.count == 0 {
+			_file.close()
 			resolve(true)
 			return
 		}
-		var chunk = _data.slice(_offset, _data.count)
-		var written = IO.writeString(_fd, chunk)
-		if written == -2 { return }
-		if written < 0 {
-			_close()
+
+		submitWrite(_file.handle, _buffer, _buffer.count, 0, 0)
+	}
+
+	override func onComplete(result Int) {
+		if result < 0 {
+			_file.close()
 			reject("failed to write path: \{_path}")
 			return
 		}
-		_offset += written
-		if _offset >= _data.count {
-			_close()
+		_offset += result
+		if _offset >= _buffer.count {
+			_file.close()
 			resolve(true)
+			return
 		}
+		submitWrite(_file.handle, _buffer, _buffer.count - _offset, _offset, _offset)
 	}
 
 	destroy {
-		_close()
+		_file.close()
 	}
 }
 
-class AsyncFileWriter: AsyncStateMachine<Bool> {
-	var _data String
+class AsyncFileWriter: AsyncTask<Bool> {
+	var _buffer ByteBuffer
 	var _path String
-	var _fd Int
+	var _file File
 	var _offset Int
 
 	create(path String, data [Byte]) {
-		_data = Conv.bytesToString(data)
+		_buffer = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
 		_path = path
 		_offset = 0
-		_fd = IO.open(path, IO.OpenMode.write)
+		_file = File(path, FileMode.write)
 
-		if _fd == -1 {
+		if !_file.isOpen() {
 			reject("failed to open for write: \{_path}")
 			return
 		}
 
-		IO.enqueueDescriptor(_fd, IO.IoEvent.write, self)
-	}
-
-	func _close() {
-		if _fd != -1 {
-			IO.dequeueDescriptor(_fd)
-			IO.close(_fd)
-			_fd = -1
-		}
-	}
-
-	override func cancel() {
-		_close()
-	}
-
-	override func onReady() {
-		if _offset >= _data.count {
-			_close()
+		if _buffer.count == 0 {
+			_file.close()
 			resolve(true)
 			return
 		}
-		var chunk = _data.slice(_offset, _data.count)
-		var written = IO.writeString(_fd, chunk)
-		if written == -2 { return }
-		if written < 0 {
-			_close()
+
+		submitWrite(_file.handle, _buffer, _buffer.count, 0, 0)
+	}
+
+	override func onComplete(result Int) {
+		if result < 0 {
+			_file.close()
 			reject("failed to write path: \{_path}")
 			return
 		}
-		_offset += written
-		if _offset >= _data.count {
-			_close()
+		_offset += result
+		if _offset >= _buffer.count {
+			_file.close()
 			resolve(true)
+			return
 		}
+		submitWrite(_file.handle, _buffer, _buffer.count - _offset, _offset, _offset)
 	}
 
 	destroy {
-		_close()
+		_file.close()
 	}
 }
 

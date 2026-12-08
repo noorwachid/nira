@@ -6,7 +6,6 @@ foreign C {
 	func nira_disk_file_size(path C.Pointer<Byte>) Int64
 	func nira_disk_modified_time(path C.Pointer<Byte>) Int64
 	func nira_disk_read_file(path C.Pointer<Byte>, outLen C.Pointer<Int64>) C.Pointer<Byte>
-	func nira_disk_byte_at(ptr C.Pointer<Byte>, idx Int64) Byte
 	func nira_disk_free(ptr C.AnyPointer)
 	func nira_disk_write_file(path C.Pointer<Byte>, data C.Pointer<Byte>, len Int64) Int32
 	func nira_disk_remove_file(path C.Pointer<Byte>) Int32
@@ -18,15 +17,9 @@ foreign C {
 	func nira_disk_dir_open(path C.Pointer<Byte>) C.AnyPointer
 	func nira_disk_dir_next(handle C.AnyPointer, nameBuf C.Pointer<Byte>, maxLen Int32) Int32
 	func nira_disk_dir_close(handle C.AnyPointer)
-}
-
-func toCStringBytes(s String) [Byte] {
-	var out [Byte] = []
-	var i = 0
-	while i < s.count {
-		out.append(s[i])
-		i += 1
-	}
-	out.append(0 as Byte)
-	return out
+	func nira_disk_file_open(path C.Pointer<Byte>, mode Int32) Int64
+	func nira_disk_file_close(handle Int64)
+	func nira_disk_file_read(handle Int64, buf ByteBuffer) Int64
+	func nira_disk_file_write(handle Int64, buf ByteBuffer, count Int64) Int64
+	func nira_disk_file_write_raw(handle Int64, data C.Pointer<Byte>, len Int64) Int64
 }

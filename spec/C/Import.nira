@@ -94,3 +94,21 @@ setErrorCallback((exitCode, errCode, errMessage) -> {
 
 print("value: \{value}") # 20
 
+# Built-in C pointer <-> String / [Byte] / ByteBuffer conversions:
+# - C.stringToZPointer(s String) C.Pointer<Byte>      : string to NUL-terminated C pointer
+# - C.stringToPointer(s String) C.Pointer<Byte>       : string to raw bytes C pointer (pair with s.count)
+# - C.bytesToPointer(bytes [Byte]) C.Pointer<Byte>    : [Byte] to raw C pointer
+# - C.byteBufferToPointer(buf ByteBuffer) C.Pointer<Byte> : ByteBuffer to raw C pointer
+# - C.zPointerToString(ptr C.Pointer<Byte>) String    : NUL-terminated C pointer to String
+# - C.pointerToString(ptr C.Pointer<Byte>, length Int) String      : copy length bytes into String
+# - C.pointerToBytes(ptr C.Pointer<Byte>, length Int) [Byte]       : copy length bytes into [Byte] (value/COW)
+# - C.pointerToByteBuffer(ptr C.Pointer<Byte>, length Int) ByteBuffer : copy length bytes into ByteBuffer (reference)
+
+var greeting = "hello C"
+var zPtr = C.stringToZPointer(greeting)
+var back = C.zPointerToString(zPtr)
+var bytes = C.pointerToBytes(C.stringToPointer(greeting), greeting.count)
+var buf = C.pointerToByteBuffer(C.bytesToPointer(bytes), bytes.count)
+var fromBuf = C.pointerToString(C.byteBufferToPointer(buf), buf.count)
+
+

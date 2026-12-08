@@ -1,5 +1,5 @@
-import Parser
-import Analyzer
+import Nira.Parser
+import Nira.Analyzer
 
 func _isCBuiltinScalar(s String) Bool {
 	return s == "Int" || s == "Int8" || s == "Int16" || s == "Int32" || s == "Int64" ||
@@ -121,6 +121,8 @@ class _CGen {
 	var curFuncRetType Type?
 	var curCanThrow Bool
 	var inTopLevelMain Bool
+	var emittedCToBytes Bool
+	var emittedCBytesPointer Bool
 	var loopStack [_LoopLabels]
 	var enumMemberToFull [String: String]
 	var topLevelFuncNames [String: Bool]
@@ -177,6 +179,8 @@ class _CGen {
 		self.curFuncRetType = null
 		self.curCanThrow = false
 		self.inTopLevelMain = false
+		self.emittedCToBytes = false
+		self.emittedCBytesPointer = false
 		self.loopStack = []
 		self.enumMemberToFull = [:]
 		self.topLevelFuncNames = [:]
@@ -257,7 +261,7 @@ class _CGen {
 				if bname == "HashTable" && t.args.count == 2 {
 					return "H\{encodeTypeInner(t.args[0])}\{encodeTypeInner(t.args[1])}"
 				}
-				if bname == "AsyncStateMachine" && t.args.count == 1 {
+				if bname == "AsyncTask" && t.args.count == 1 {
 					var a0 = t.args[0]
 					if a0 is UnitType && a0.symbol == "Void" {
 						return encodeTypeInner(GenericType(t.baseType, [UnitType("Bool")]))
@@ -332,7 +336,7 @@ class _CGen {
 		if modPath.count == 0 && name == "HashTable" && typeArgs.count == 2 {
 			return "NrH\{encodeTypeInner(typeArgs[0])}\{encodeTypeInner(typeArgs[1])}"
 		}
-		if modPath.count == 0 && name == "AsyncStateMachine" && typeArgs.count == 1 {
+		if modPath.count == 0 && name == "AsyncTask" && typeArgs.count == 1 {
 			var a0 = typeArgs[0]
 			if a0 is UnitType && a0.symbol == "Void" {
 				return mangleDeclType(modPath, name, [UnitType("Bool")])
@@ -417,7 +421,7 @@ class _CGen {
 		if t is ParenType { return isStrongRefType(t.inner) }
 		if t is UnitType {
 			var s = t.symbol
-			if s == "Error" || s == "ByteArray" { return true }
+			if s == "Error" || s == "ByteBuffer" { return true }
 			if s == "String" { return false }
 			var m = mangleSymbol([], s)
 			return classTable.has(m)
@@ -535,7 +539,7 @@ class _CGen {
 		}
 		if t is UnitType {
 			var s = t.symbol
-			if s == "String" || s == "Error" || s == "ByteArray" || s == "Any" { return true }
+			if s == "String" || s == "Error" || s == "ByteBuffer" || s == "Any" { return true }
 			var m = mangleSymbol([], s)
 			if classTable.has(m) || interfaceTable.has(m) { return true }
 			if structTable.has(m) { return isManagedStructImpl(m, visited) }
@@ -582,7 +586,7 @@ class _CGen {
 			if s == "Void" { return "void" }
 			if s == "String" { return "Nr_String" }
 			if s == "Error" { return "Nr_Error*" }
-			if s == "ByteArray" { return "Nr_ByteArray*" }
+			if s == "ByteBuffer" { return "Nr_ByteBuffer*" }
 			if _isCBuiltinScalar(s) { return "Nr_\{s}" }
 			if foreignTypeSyms.has(s) { return s }
 			var m = mangleSymbol([], s)
@@ -784,7 +788,7 @@ class _CGen {
 			}
 		}
 		knownModules["C"] = true
-		knownModules["__Async"] = true
+		knownModules["AsyncScheduler"] = true
 		for s in allSources {
 			var root = s.root
 			var isExt = _isExternalSource(s.filePath)
@@ -3802,11 +3806,55 @@ class _CGen {
 				return "Nrc\{innerDeclName(baseM)}((\{baseM}*)Nr_self\{emitCallArgsList(c.args, true)})"
 			}
 		}
-		# 3. C.addressOf(x)
+		# 3. C.* builtins
 		if c.callee is MemberAccess {
 			var ma = c.callee
-			if ma.target is ID && ma.target.symbol == "C" && ma.member == "addressOf" && c.args.count == 1 {
-				return "(&(\{emitLValue(c.args[0])}))"
+			if ma.target is ID && ma.target.symbol == "C" {
+				if ma.member == "addressOf" && c.args.count == 1 {
+					return "(&(\{emitLValue(c.args[0])}))"
+				}
+				if (ma.member == "stringToZPointer" || ma.member == "stringToPointer") && c.args.count == 1 {
+					return "((uint8_t*)NrxStringCstr(\{emitExpr(c.args[0])}, (char[16]){0}))"
+				}
+				if ma.member == "bytesToPointer" && c.args.count == 1 {
+					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					if !emittedCBytesPointer {
+						emittedCBytesPointer = true
+						extraProtos.append("static inline uint8_t* NrxCBytesPointer(NrA4Byte bytes);\n")
+						extraHelpers.append("static inline uint8_t* NrxCBytesPointer(NrA4Byte bytes) {\n")
+						extraHelpers.append("    return (bytes.heap && bytes.heap->count > 0) ? bytes.heap->items : NULL;\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxCBytesPointer(\{emitExpr(c.args[0])})"
+				}
+				if ma.member == "byteBufferToPointer" && c.args.count == 1 {
+					return "NrxCBufferPointer(\{emitExpr(c.args[0])})"
+				}
+				if ma.member == "zPointerToString" && c.args.count == 1 {
+					return "NrxCFromCString((const uint8_t*)(\{emitExpr(c.args[0])}))"
+				}
+				if ma.member == "pointerToString" && c.args.count == 2 {
+					return "NrxCToString((const uint8_t*)(\{emitExpr(c.args[0])}), \{emitExpr(c.args[1])})"
+				}
+				if ma.member == "pointerToBytes" && c.args.count == 2 {
+					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					if !emittedCToBytes {
+						emittedCToBytes = true
+						extraProtos.append("static NrA4Byte NrxCToBytes(const uint8_t* ptr, Nr_Int len);\n")
+						extraHelpers.append("static NrA4Byte NrxCToBytes(const uint8_t* ptr, Nr_Int len) {\n")
+						extraHelpers.append("    NrA4Byte res = { NULL };\n")
+						extraHelpers.append("    if (!ptr || len <= 0) return res;\n")
+						extraHelpers.append("    res.heap = NrxHeapA4Byte_alloc((uint64_t)len);\n")
+						extraHelpers.append("    memcpy(res.heap->items, ptr, (size_t)len);\n")
+						extraHelpers.append("    res.heap->count = (uint64_t)len;\n")
+						extraHelpers.append("    return res;\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxCToBytes((const uint8_t*)(\{emitExpr(c.args[0])}), \{emitExpr(c.args[1])})"
+				}
+				if ma.member == "pointerToByteBuffer" && c.args.count == 2 {
+					return "NrxCToByteBuffer((const uint8_t*)(\{emitExpr(c.args[0])}), \{emitExpr(c.args[1])})"
+				}
 			}
 		}
 
@@ -3826,8 +3874,8 @@ class _CGen {
 			if sym == "Error" {
 				return "Nrn_Error(\{emitCallArgsList(c.args, false)})"
 			}
-			if sym == "ByteArray" {
-				return "Nrn_ByteArray(\{emitCallArgsList(c.args, false)})"
+			if sym == "ByteBuffer" {
+				return "Nrn_ByteBuffer(\{emitCallArgsList(c.args, false)})"
 			}
 			if sym == "WeakRef" {
 				if c.args.count == 0 { return "((NrxWeakRef){NULL})" }
@@ -4024,8 +4072,8 @@ class _CGen {
 						return "NrxStringAppendBytes(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 					}
 					var hName = "NryStrappbs_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
@@ -4065,8 +4113,8 @@ class _CGen {
 						return "NrxStringAppendBytes(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 					}
 					var hName = "NryStrappbs_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteArray* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {

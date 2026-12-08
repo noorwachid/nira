@@ -38,7 +38,5 @@ func getPathFileName(path String) String {
 }
 
 func renamePath(oldPath String, newPath String) Bool {
-	var op = toCStringBytes(oldPath)
-	var np = toCStringBytes(newPath)
-	return nira_disk_rename(C.addressOf(op[0]), C.addressOf(np[0])) != (0 as Int32)
+	return nira_disk_rename(C.stringToZPointer(oldPath), C.stringToZPointer(newPath)) != (0 as Int32)
 }

@@ -1,11 +1,6 @@
 func bytesToString(bytes [Byte]) String {
-	var out = ""
-	var i = 0
-	while i < bytes.count {
-		out.appendByte(bytes[i])
-		i += 1
-	}
-	return out
+	if bytes.count == 0 { return "" }
+	return C.pointerToString(C.bytesToPointer(bytes), bytes.count)
 }
 
 func byteToString(b Byte) String {
@@ -15,11 +10,9 @@ func byteToString(b Byte) String {
 }
 
 func parseInt(s String) Int {
-	var p = toCStringBytes(s)
-	return nira_conv_parse_int(C.addressOf(p[0])) as Int
+	return nira_conv_parse_int(C.stringToZPointer(s)) as Int
 }
 
 func parseFloat(s String) Float {
-	var p = toCStringBytes(s)
-	return nira_conv_parse_float(C.addressOf(p[0])) as Float
+	return nira_conv_parse_float(C.stringToZPointer(s)) as Float
 }

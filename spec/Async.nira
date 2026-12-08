@@ -1,66 +1,59 @@
-# Promise<T> can store result T or Error
-# AsyncStateMachine<T> is the base class for async operations
+import Disk
 
-class FileReader: AsyncStateMachine<String> {
+# Promise<T> can store result T or Error
+# AsyncTask<T> is the base class for async operations (completion-based: io_uring / IOCP)
+
+class AsyncFileReader: AsyncTask<String> {
 	var _content String
 	var _path String
-	var _fd Int
-	var _buffer ByteArray
+	var _file Disk.File
+	var _buffer ByteBuffer
+	var _offset Int
 
-	create (path String) {
+	create(path String) {
 		_content = ""
 		_path = path
-		_fd = OS.open(path, .read)
-		_buffer = ByteArray(16 * 1024)
+		_offset = 0
+		_file = Disk.File(path, Disk.FileMode.read)
+		_buffer = ByteBuffer(16 * 1024)
 
-		if _fd == -1 {
+		if !_file.isOpen() {
 			reject("failed to open path: \{_path}")
 			return
 		}
 
-		OS.enqueueDescriptor(_fd, .read, self)
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
-	func _close() {
-		if _fd != -1 {
-			OS.dequeueDescriptor(_fd)
-			OS.close(_fd)
-			_fd = -1
-		}
-	}
-
-	override func cancel() {
-		_close()
-	}
-
-	override func onReady() {
-		var read = OS.read(_fd, _buffer)
-		if read == 0 {
-			_close()
+	override func onComplete(result Int) {
+		if result == 0 {
+			_file.close()
 			resolve(_content)
 			return
 		}
-		if read == -1 {
-			_close()
+		if result < 0 {
+			_file.close()
 			reject("failed to read path: \{_path}")
 			return
 		}
-		_content.appendBytes(_buffer, read)
+		_content.appendBytes(_buffer, result)
+		_offset += result
+		submitRead(_file.handle, _buffer, _offset)
 	}
 
 	destroy {
-		_close()
+		_file.close()
 	}
 }
 
-# this function will be transformed by the compiler into an AsyncStateMachine<String>
-func readFile(path String) Promise<String> {
-	var content = await FileReader(path)!
+# this function will be transformed by the compiler into an AsyncTask<String>
+func readTextFile(path String) Promise<String> {
+	var content = await AsyncFileReader(path)!
 	# do something with the content
 	return content
 }
 
-var content = await readFile(".env") or {
+var content = await readTextFile(".env") or {
 	print("error: \{error.message}")
 	return
 }

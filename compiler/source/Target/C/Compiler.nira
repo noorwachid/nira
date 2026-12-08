@@ -1,0 +1,3 @@
+interface Compiler {
+	func findCCompiler(release Bool) String
+}

@@ -19,7 +19,7 @@ class PassLowerAsync {
 		if t == null { return null }
 		var cur = ctx.canonicalizeType(t, ctx.rootScope)
 		if cur is GenericType && cur.baseType is UnitType &&
-			cur.baseType.symbol == "AsyncStateMachine" && cur.args.count == 1 {
+			cur.baseType.symbol == "AsyncTask" && cur.args.count == 1 {
 			return cur.args[0]
 		}
 		return null
@@ -267,7 +267,7 @@ class PassLowerAsync {
 		var smType = UnitType(smName)
 		var isVoidRet = _isVoidType(innerRet)
 		var asmArg = if isVoidRet: ctx.typeBool else: innerRet
-		var baseAsmType = GenericType(UnitType("AsyncStateMachine"), [asmArg])
+		var baseAsmType = GenericType(UnitType("AsyncTask"), [asmArg])
 
 		var fieldTypes [String: Type] = [:]
 		for p in fn.params {
@@ -365,13 +365,13 @@ class PassLowerAsync {
 				var stMem = MemberAccess(r, sId2, "_state"); stMem.type = ctx.typeInt
 				curStmts.append(Assign(r, stMem, IntLiteral(r, curState + 1)))
 
-				# if !self._aw_k.isSettled { __Async._setWaiter(self._aw_k, self); return }
+				# if !self._aw_k.isSettled { AsyncScheduler._setWaiter(self._aw_k, self); return }
 				var sId3 = ID(r, "self"); sId3.type = smType
 				var awRef1 = MemberAccess(r, sId3, awField); awRef1.type = childType
 				var settledMem = MemberAccess(r, awRef1, "isSettled"); settledMem.type = ctx.typeBool
 				var notSettled = UnOp(r, Op.logicNot, settledMem); notSettled.type = ctx.typeBool
 
-				var asyncId = ID(r, "__Async")
+				var asyncId = ID(r, "AsyncScheduler")
 				var setWaiterMem = MemberAccess(r, asyncId, "_setWaiter")
 				setWaiterMem.type = ClosureType([ctx.typeAny, ctx.typeAny], ctx.typeVoid)
 				var sId4 = ID(r, "self"); sId4.type = smType

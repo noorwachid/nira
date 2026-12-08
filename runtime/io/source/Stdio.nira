@@ -1,13 +1,11 @@
 func writeStdout(text String) {
 	if text.count == 0 { return }
-	var data = toRawBytes(text)
-	nira_io_write_stdout(C.addressOf(data[0]), data.count as Int64)
+	nira_io_write_stdout(C.stringToPointer(text), text.count as Int64)
 }
 
 func writeStderr(text String) {
 	if text.count == 0 { return }
-	var data = toRawBytes(text)
-	nira_io_write_stderr(C.addressOf(data[0]), data.count as Int64)
+	nira_io_write_stderr(C.stringToPointer(text), text.count as Int64)
 }
 
 func readStdinLine() String {
