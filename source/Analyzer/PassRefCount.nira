@@ -68,9 +68,36 @@ class PassRefCount {
 		return mem.declNode != null && mem.declNode is PropertyDecl
 	}
 
+	func _isAnyType(t Type?) Bool {
+		if t == null { return false }
+		if t is ParenType { return _isAnyType(t.inner) }
+		return t is UnitType && t.symbol == "Any"
+	}
+
+	func _inFuncScope() Bool {
+		var i = scopeStack.count - 1
+		while i >= 0 {
+			if scopeStack[i].isFuncBoundary { return true }
+			i -= 1
+		}
+		return false
+	}
+
 	func isOwnedExpr(expr Node?) Bool {
 		if expr == null { return false }
-		if expr is StringInterp || expr is ListLiteral || expr is HashTableLiteral || expr is TupleLiteral || expr is Call || expr is RefAdd || expr is ErrorPropagate || expr is ErrorOr || expr is If || expr is Switch { return true } else if expr is ParenExpr { return isOwnedExpr(expr.expr) } else if expr is TypeCast { return isOwnedExpr(expr.expr) } else if expr is MemberAccess { return isPropertyMemberAccess(expr) } else {
+		if expr is StringInterp || expr is ListLiteral || expr is HashTableLiteral || expr is TupleLiteral || expr is Call || expr is RefAdd || expr is ErrorPropagate || expr is ErrorOr || expr is If || expr is Switch {
+			return true
+		} else if expr is ParenExpr {
+			return isOwnedExpr(expr.expr)
+		} else if expr is TypeCast {
+			var srcAny = _isAnyType(expr.expr.type)
+			var dstAny = _isAnyType(expr.type)
+			if srcAny && !dstAny { return false }
+			if !srcAny && dstAny { return true }
+			return isOwnedExpr(expr.expr)
+		} else if expr is MemberAccess {
+			return isPropertyMemberAccess(expr)
+		} else {
 			return false
 		}
 	}
@@ -342,8 +369,13 @@ class PassRefCount {
 			return expr
 		} else if expr is TypeCast {
 			var tc = expr as TypeCast
-			var ne = hoistOwnedSubexpr(tc.expr, state)
-			if ne != null { tc.expr = ne }
+			if !_isAnyType(tc.expr.type) && _isAnyType(tc.type) {
+				var ne = makeOwnedValue(tc.expr, state)
+				if ne != null { tc.expr = ne }
+			} else {
+				var ne = hoistOwnedSubexpr(tc.expr, state)
+				if ne != null { tc.expr = ne }
+			}
 			return expr
 		} else if expr is MemberAccess {
 			var nt = hoistOwnedSubexpr(expr.target, state)
@@ -352,9 +384,20 @@ class PassRefCount {
 		} else if expr is Call {
 			var nc = hoistOwnedSubexpr(expr.callee, state)
 			if nc != null { expr.callee = nc }
+			var paramTypes [Type] = []
+			if expr.callee.type != null && expr.callee.type is ClosureType {
+				paramTypes = (expr.callee.type as ClosureType).params
+			}
 			var i = 0
 			while i < expr.args.count {
-				var na = hoistOwnedSubexpr(expr.args[i], state)
+				var arg = expr.args[i]
+				if i < paramTypes.count && _isAnyType(paramTypes[i]) && arg.type != null && !_isAnyType(arg.type) {
+					var boxTc = TypeCast(arg.range, arg, TypeLiteral(arg.range, ctx.typeAny))
+					boxTc.type = ctx.typeAny
+					arg = boxTc
+					expr.args[i] = arg
+				}
+				var na = hoistOwnedSubexpr(arg, state)
 				if na != null { expr.args[i] = na }
 				i += 1
 			}
@@ -369,6 +412,19 @@ class PassRefCount {
 			var ep = expr as ErrorPropagate
 			var ne = hoistOwnedSubexpr(ep.expr, state)
 			if ne != null { ep.expr = ne }
+			if _inFuncScope() {
+				var errId = ID(ep.range, "error")
+				errId.type = ctx.typeError
+				var retStmt = Return(ep.range, errId)
+				retStmt.type = ctx.typeVoid
+				var handler = Block(ep.range, [retStmt])
+				scopeStack.append(_RcScope(false, false, [_RcVar("error", ctx.typeError)]))
+				handler.body = processStmtList(handler.body, true, ep.range)
+				scopeStack.remove(scopeStack.count - 1)
+				var eo = ErrorOr(ep.range, ep.expr, handler)
+				eo.type = ep.type
+				return eo
+			}
 			return expr
 		} else if expr is ErrorOr {
 			var eo = expr as ErrorOr
@@ -420,6 +476,13 @@ class PassRefCount {
 		}
 		if expr is TypeCast {
 			var tc = expr as TypeCast
+			var srcAny = _isAnyType(tc.expr.type)
+			var dstAny = _isAnyType(tc.type)
+			if srcAny && !dstAny {
+				var ne = hoistOwnedSubexpr(tc.expr, state)
+				if ne != null { tc.expr = ne }
+				return makeRetain(tc)
+			}
 			var ne = makeOwnedValue(tc.expr, state)
 			if ne != null { tc.expr = ne }
 			return expr
@@ -468,6 +531,11 @@ class PassRefCount {
 			return branch
 		}
 		if branch is TypeCast {
+			var srcAny = _isAnyType(branch.expr.type)
+			var dstAny = _isAnyType(branch.type)
+			if srcAny && !dstAny {
+				return makeRetain(branch)
+			}
 			var ne = makeOwnedBranch(branch.expr)
 			if ne != null { branch.expr = ne }
 			return branch
