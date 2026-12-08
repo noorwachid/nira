@@ -1,0 +1,31 @@
+(
+	id: "Disk",
+	type: "library",
+
+	dependencies: [
+		"IO",
+		"Conv",
+	],
+
+	sources: [
+		"source/Binding.nira",
+		"source/Path.nira",
+		"source/FileInfo.nira",
+		"source/File.nira",
+		"source/Directory.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_disk_shim.c",
+				],
+			),
+		),
+	),
+
+	repositories: [
+		"..",
+	],
+)

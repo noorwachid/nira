@@ -1,0 +1,20 @@
+(
+	id: "IO",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Stdio.nira",
+		"source/Descriptor.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_io_shim.c",
+				],
+			),
+		),
+	),
+)

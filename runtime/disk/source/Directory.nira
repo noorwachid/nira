@@ -1,0 +1,49 @@
+func createDirectory(path String) Bool {
+	var p = toCStringBytes(path)
+	return nira_disk_create_dir(C.addressOf(p[0])) != (0 as Int32)
+}
+
+func removeDirectory(path String) Bool {
+	var p = toCStringBytes(path)
+	return nira_disk_remove_dir(C.addressOf(p[0])) != (0 as Int32)
+}
+
+func listDirectory(path String) [String] {
+	var out [String] = []
+	var p = toCStringBytes(path)
+	var h = nira_disk_dir_open(C.addressOf(p[0]))
+	if h == null { return out }
+	var buf C.Array<Byte, 1024>
+	while true {
+		var n = nira_disk_dir_next(h, C.addressOf(buf[0]), 1024 as Int32)
+		if n < (0 as Int32) { break }
+		var s = ""
+		var count = n as Int
+		var i = 0
+		while i < count {
+			s.appendByte(buf[i])
+			i += 1
+		}
+		out.append(s)
+	}
+	nira_disk_dir_close(h)
+	return out
+}
+
+func getWorkingDirectory() String {
+	var buf C.Array<Byte, 4096>
+	var n = nira_disk_get_cwd(C.addressOf(buf[0]), 4096 as Int32)
+	var s = ""
+	var count = n as Int
+	var i = 0
+	while i < count {
+		s.appendByte(buf[i])
+		i += 1
+	}
+	return s
+}
+
+func setWorkingDirectory(path String) Bool {
+	var p = toCStringBytes(path)
+	return nira_disk_set_cwd(C.addressOf(p[0])) != (0 as Int32)
+}

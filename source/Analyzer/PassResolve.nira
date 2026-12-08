@@ -46,7 +46,7 @@ class PassResolve {
 		ctx.currentFilePath = savedPath
 	}
 
-	func resolveModuleFiles(targetScope Scope, roots [Node], filePaths [String]) {
+	func resolveModuleFiles(targetScope Scope, modPath [String], roots [Node], filePaths [String]) {
 		var savedPath = ctx.currentFilePath
 
 		var f = 0
@@ -60,7 +60,7 @@ class PassResolve {
 				var src = root
 				for stmt in src.body {
 					if stmt is Import {
-						handleImport(stmt)
+						handleImport(stmt, modPath)
 					}
 				}
 
@@ -80,14 +80,24 @@ class PassResolve {
 		predeclareModuleFiles(modScope, modPath, [root], [])
 	}
 
-	func handleImport(imp Import) {
+	func handleImport(imp Import, currentModPath [String]) {
 		var key = ctx.joinModulePath(imp.path)
-		if !ctx.moduleScopes.has(key) {
-			ctx.reportError(imp.range, "cannot find module '\{key}'")
+		if ctx.moduleScopes.has(key) {
+			importedScopes.append(ctx.moduleScopes[key])
+			importedPaths.append(imp.path)
 			return
 		}
-		importedScopes.append(ctx.moduleScopes[key])
-		importedPaths.append(imp.path)
+		if currentModPath.count > 0 {
+			var qualified [String] = [currentModPath[0]]
+			for p in imp.path { qualified.append(p) }
+			var qKey = ctx.joinModulePath(qualified)
+			if ctx.moduleScopes.has(qKey) {
+				importedScopes.append(ctx.moduleScopes[qKey])
+				importedPaths.append(qualified)
+				return
+			}
+		}
+		ctx.reportError(imp.range, "cannot find module '\{key}'")
 	}
 
 	func predeclareTopLevel(scope Scope, stmt Node, modPath [String], includeVarDecl Bool) {

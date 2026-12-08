@@ -1,4 +1,4 @@
-import OS
+import IO
 
 open class A {
     var a Int
@@ -27,7 +27,7 @@ class D: A {
 
 func check(ok Bool, msg String) {
     if !ok {
-        OS.writeStdout("FAIL: \{msg}\n")
+        IO.writeStdout("FAIL: \{msg}\n")
     }
 }
 
@@ -40,6 +40,6 @@ func main() {
 
     var y A? = null
     check(!(y is A), "!(y is A)")
-    OS.writeStdout("RTTI OK\n")
+    IO.writeStdout("RTTI OK\n")
 }
 main()

@@ -365,14 +365,14 @@ class PassLowerAsync {
 				var stMem = MemberAccess(r, sId2, "_state"); stMem.type = ctx.typeInt
 				curStmts.append(Assign(r, stMem, IntLiteral(r, curState + 1)))
 
-				# if !self._aw_k.isSettled { OS._asyncSetWaiter(self._aw_k, self); return }
+				# if !self._aw_k.isSettled { __Async._setWaiter(self._aw_k, self); return }
 				var sId3 = ID(r, "self"); sId3.type = smType
 				var awRef1 = MemberAccess(r, sId3, awField); awRef1.type = childType
 				var settledMem = MemberAccess(r, awRef1, "isSettled"); settledMem.type = ctx.typeBool
 				var notSettled = UnOp(r, Op.logicNot, settledMem); notSettled.type = ctx.typeBool
 
-				var osId = ID(r, "OS")
-				var setWaiterMem = MemberAccess(r, osId, "_asyncSetWaiter")
+				var asyncId = ID(r, "__Async")
+				var setWaiterMem = MemberAccess(r, asyncId, "_setWaiter")
 				setWaiterMem.type = ClosureType([ctx.typeAny, ctx.typeAny], ctx.typeVoid)
 				var sId4 = ID(r, "self"); sId4.type = smType
 				var awRef2 = MemberAccess(r, sId4, awField); awRef2.type = childType

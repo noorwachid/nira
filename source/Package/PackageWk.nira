@@ -1,4 +1,6 @@
-import Platform
+import Disk
+import IO
+import Marshall.Wk
 
 class PackageCConfig {
 	var libraries [String]
@@ -38,164 +40,15 @@ class PackageManifest {
 	}
 }
 
-class _WkNode {
-	var kind String
-	var strVal String
-	var listVal [_WkNode]
-	var mapVal [String: _WkNode]
+struct PackageSourceFile {
+	var filePath String
+	var modulePath [String]
+	var isRoot Bool
 
-	create(kind String) {
-		self.kind = kind
-		self.strVal = ""
-		self.listVal = []
-		self.mapVal = [:]
-	}
-}
-
-class _WkMiniParser {
-	var _src String
-	var _pos Int
-
-	create(src String) {
-		_src = src
-		_pos = 0
-	}
-
-	func _skipWs() {
-		while _pos < _src.count {
-			var b = _src[_pos]
-			if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
-				_pos += 1
-			} else if b == '#' {
-				while _pos < _src.count && _src[_pos] != '\n' {
-					_pos += 1
-				}
-			} else {
-				break
-			}
-		}
-	}
-
-	func _isIdentStart(b Byte) Bool {
-		return (b >= 'a' && b <= 'z') || b == '_'
-	}
-
-	func _isIdentChar(b Byte) Bool {
-		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
-	}
-
-	func _parseIdent() String! {
-		_skipWs()
-		if _pos >= _src.count || !_isIdentStart(_src[_pos]) {
-			return Error("package.wk error at offset \{_pos}: expected identifier")
-		}
-		var start = _pos
-		_pos += 1
-		while _pos < _src.count && _isIdentChar(_src[_pos]) {
-			_pos += 1
-		}
-		return _src.slice(start, _pos)
-	}
-
-	func _parseString() String! {
-		_skipWs()
-		if _pos >= _src.count || _src[_pos] != '"' {
-			return Error("package.wk error at offset \{_pos}: expected '\"'")
-		}
-		_pos += 1
-		var out = ""
-		while _pos < _src.count {
-			var b = _src[_pos]
-			_pos += 1
-			if b == '"' {
-				return out
-			}
-			if b == '\\' {
-				if _pos >= _src.count {
-					return Error("package.wk error: unterminated escape")
-				}
-				var esc = _src[_pos]
-				_pos += 1
-				if esc == '"' { out.appendByte('"') }
-				else if esc == '\\' { out.appendByte('\\') }
-				else if esc == 'n' { out.appendByte('\n') }
-				else if esc == 'r' { out.appendByte('\r') }
-				else if esc == 't' { out.appendByte('\t') }
-				else { out.appendByte(esc) }
-			} else {
-				out.appendByte(b)
-			}
-		}
-		return Error("package.wk error: unterminated string")
-	}
-
-	func _parseKey(isParen Bool) String! {
-		if isParen { return _parseIdent()! }
-		return _parseString()!
-	}
-
-	func parseValue() _WkNode! {
-		_skipWs()
-		if _pos >= _src.count {
-			return Error("package.wk error: unexpected EOF")
-		}
-		var b = _src[_pos]
-		if b == '[' {
-			_pos += 1
-			var node = _WkNode("list")
-			while true {
-				_skipWs()
-				if _pos >= _src.count { return Error("package.wk error: unterminated list") }
-				if _src[_pos] == ']' { _pos += 1; return node }
-				var item = parseValue()!
-				node.listVal.append(item)
-				_skipWs()
-				if _pos >= _src.count { return Error("package.wk error: unterminated list") }
-				if _src[_pos] == ']' { _pos += 1; return node }
-				if _src[_pos] != ',' { return Error("package.wk error at offset \{_pos}: expected ',' or ']'") }
-				_pos += 1
-			}
-		}
-		if b == '(' || b == '{' {
-			var isParen = b == '('
-			var closeCh Byte = if isParen: ')' else: '}'
-			_pos += 1
-			var node = _WkNode("map")
-			while true {
-				_skipWs()
-				if _pos >= _src.count { return Error("package.wk error: unterminated map/tuple") }
-				if _src[_pos] == closeCh { _pos += 1; return node }
-				var k = _parseKey(isParen)!
-				_skipWs()
-				if _pos >= _src.count || _src[_pos] != ':' {
-					return Error("package.wk error at offset \{_pos}: expected ':' after '\{k}'")
-				}
-				_pos += 1
-				var v = parseValue()!
-				node.mapVal[k] = v
-				_skipWs()
-				if _pos >= _src.count { return Error("package.wk error: unterminated map/tuple") }
-				if _src[_pos] == closeCh { _pos += 1; return node }
-				if _src[_pos] != ',' { return Error("package.wk error at offset \{_pos}: expected ','") }
-				_pos += 1
-			}
-		}
-		if b == '"' {
-			var node = _WkNode("string")
-			node.strVal = _parseString()!
-			return node
-		}
-		var start = _pos
-		while _pos < _src.count {
-			var c = _src[_pos]
-			if c == ',' || c == ')' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '#' {
-				break
-			}
-			_pos += 1
-		}
-		var node = _WkNode("scalar")
-		node.strVal = _src.slice(start, _pos)
-		return node
+	create(filePath String = "", modulePath [String] = [], isRoot Bool = false) {
+		self.filePath = filePath
+		self.modulePath = modulePath
+		self.isRoot = isRoot
 	}
 }
 
@@ -207,12 +60,12 @@ func toKebabCase(name String) String {
 		if b >= 'A' && b <= 'Z' {
 			if i > 0 {
 				var prev = name[i - 1]
-				if prev != '-' && prev != '_' && !(prev >= 'A' && prev <= 'Z') {
+				if prev != '-' && prev != '_' && prev != '.' && !(prev >= 'A' && prev <= 'Z') {
 					out.appendByte('-')
 				}
 			}
 			out.appendByte(((b as Int) + 32) as Byte)
-		} else if b == '_' {
+		} else if b == '_' || b == '.' {
 			out.appendByte('-')
 		} else {
 			out.appendByte(b)
@@ -222,132 +75,380 @@ func toKebabCase(name String) String {
 	return out
 }
 
-func _readStringList(node _WkNode) [String] {
+func _readStringList(val Any) [String] {
 	var out [String] = []
-	if node.kind != "list" { return out }
-	for item in node.listVal {
-		if item.kind == "string" || item.kind == "scalar" {
-			out.append(item.strVal)
+	if !(val is [Any]) { return out }
+	for item in (val as [Any]) {
+		if item is String {
+			out.append(item as String)
 		}
 	}
 	return out
 }
 
-func _applyCConfigNode(cCfg PackageCConfig, node _WkNode) {
-	if node.kind != "map" { return }
-	if node.mapVal.has("libraries") {
-		for item in _readStringList(node.mapVal["libraries"]) { cCfg.libraries.append(item) }
+func _applyCConfigNode(cCfg PackageCConfig, val Any) {
+	if !(val is [String: Any]) { return }
+	var m = val as [String: Any]
+	if m.has("libraries") {
+		for item in _readStringList(m["libraries"]) { cCfg.libraries.append(item) }
 	}
-	if node.mapVal.has("includeDirectories") {
-		for item in _readStringList(node.mapVal["includeDirectories"]) { cCfg.includeDirectories.append(item) }
+	if m.has("includeDirectories") {
+		for item in _readStringList(m["includeDirectories"]) { cCfg.includeDirectories.append(item) }
 	}
-	if node.mapVal.has("sources") {
-		for item in _readStringList(node.mapVal["sources"]) { cCfg.sources.append(item) }
+	if m.has("sources") {
+		for item in _readStringList(m["sources"]) { cCfg.sources.append(item) }
 	}
-	if node.mapVal.has("flags") {
-		for item in _readStringList(node.mapVal["flags"]) { cCfg.flags.append(item) }
+	if m.has("flags") {
+		for item in _readStringList(m["flags"]) { cCfg.flags.append(item) }
 	}
 }
 
 func joinPackagePath(baseDir String, rel String) String {
-	if rel.count == 0 { return baseDir }
-	if rel.startsWith("/") { return rel }
-	if baseDir.count == 0 || baseDir == "." { return rel }
-	if baseDir.endsWith("/") { return "\{baseDir}\{rel}" }
-	return "\{baseDir}/\{rel}"
+	return Disk.joinPath(baseDir, rel)
 }
 
 func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
-	var bytes = readFile(wkPath)
-	if bytes.count == 0 {
+	var text = Disk.readTextFile(wkPath)
+	if text.count == 0 {
 		return Error("cannot read package file: \{wkPath}")
 	}
-	var text = OS.bytesToString(bytes)
-	var parser = _WkMiniParser(text)
-	var root = parser.parseValue()!
-	if root.kind != "map" {
+	var doc = Marshall.Wk.parse(text) or {
+		return Error("\{wkPath}: \{error.message}")
+	}
+	if !(doc is [String: Any]) {
 		return Error("\{wkPath}: root must be a tuple '( ... )'")
 	}
+	var root = doc as [String: Any]
 
 	var m = PackageManifest()
 	m.packageDir = pkgDir
-	if root.mapVal.has("id") {
-		m.id = root.mapVal["id"].strVal
+	if root.has("id") && root["id"] is String {
+		m.id = root["id"] as String
 	}
 	if m.id.count == 0 {
 		return Error("\{wkPath}: missing required 'id' field")
 	}
-	if root.mapVal.has("type") {
-		m.pkgType = root.mapVal["type"].strVal
+	if root.has("type") && root["type"] is String {
+		m.pkgType = root["type"] as String
 	}
-	if root.mapVal.has("program") {
-		m.output = root.mapVal["program"].strVal
-	} else if root.mapVal.has("output") {
-		m.output = root.mapVal["output"].strVal
+	if root.has("program") && root["program"] is String {
+		m.output = root["program"] as String
+	} else if root.has("output") && root["output"] is String {
+		m.output = root["output"] as String
 	} else {
 		m.output = toKebabCase(m.id)
 	}
-	if root.mapVal.has("sources") {
-		m.sources = _readStringList(root.mapVal["sources"])
+	var hasExplicitSources = root.has("sources")
+	if hasExplicitSources {
+		m.sources = _readStringList(root["sources"])
 	} else {
-		if m.pkgType == "library" {
-			m.sources = ["source"]
-		} else if m.pkgType == "c" {
+		if m.pkgType == "c" {
 			m.sources = []
 		} else {
-			m.sources = ["source/EntryPoint.nira"]
+			m.sources = ["source/**/*.nira"]
 		}
 	}
-	if root.mapVal.has("tests") {
-		m.tests = _readStringList(root.mapVal["tests"])
+	if root.has("tests") {
+		m.tests = _readStringList(root["tests"])
 	} else {
 		m.tests = ["test"]
 	}
-	if root.mapVal.has("dependencies") {
-		m.dependencies = _readStringList(root.mapVal["dependencies"])
+	if root.has("dependencies") {
+		m.dependencies = _readStringList(root["dependencies"])
 	}
-	if root.mapVal.has("repositories") {
-		m.repositories = _readStringList(root.mapVal["repositories"])
-	} else {
-		m.repositories = ["vendor"]
+	if root.has("repositories") {
+		m.repositories = _readStringList(root["repositories"])
 	}
-	if root.mapVal.has("c") {
-		_applyCConfigNode(m.c, root.mapVal["c"])
+	if root.has("c") {
+		_applyCConfigNode(m.c, root["c"])
 	}
-	if root.mapVal.has("platforms") {
-		var plats = root.mapVal["platforms"]
-		if plats.kind == "map" && plats.mapVal.has("linux") {
-			var ov = plats.mapVal["linux"]
-			if ov.kind == "map" {
-				if ov.mapVal.has("sources") {
-					m.sources = _readStringList(ov.mapVal["sources"])
+	if root.has("platforms") && root["platforms"] is [String: Any] {
+		var plats = root["platforms"] as [String: Any]
+		if plats.has("linux") && plats["linux"] is [String: Any] {
+			var ov = plats["linux"] as [String: Any]
+			if ov.has("sources") {
+				var platSources = _readStringList(ov["sources"])
+				if hasExplicitSources {
+					for ps in platSources { m.sources.append(ps) }
+				} else {
+					m.sources = platSources
 				}
-				if ov.mapVal.has("dependencies") {
-					for d in _readStringList(ov.mapVal["dependencies"]) { m.dependencies.append(d) }
-				}
-				if ov.mapVal.has("c") {
-					_applyCConfigNode(m.c, ov.mapVal["c"])
-				}
+			}
+			if ov.has("dependencies") {
+				for d in _readStringList(ov["dependencies"]) { m.dependencies.append(d) }
+			}
+			if ov.has("c") {
+				_applyCConfigNode(m.c, ov["c"])
 			}
 		}
 	}
 	return m
 }
 
+func _splitPathSegments(p String) [String] {
+	var out [String] = []
+	var start = 0
+	var i = 0
+	while i <= p.count {
+		if i == p.count || p[i] == '/' || p[i] == '\\' {
+			if i > start {
+				var seg = p.slice(start, i)
+				if seg != "." {
+					out.append(seg)
+				}
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _sortStrings(items [String]) [String] {
+	var out = items
+	var n = out.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if out[j].compare(out[i]) < 0 {
+				var tmp = out[i]
+				out[i] = out[j]
+				out[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _hasGlobChars(s String) Bool {
+	var i = 0
+	while i < s.count {
+		if s[i] == '*' || s[i] == '?' { return true }
+		i += 1
+	}
+	return false
+}
+
+func _matchWildcard(pattern String, text String) Bool {
+	var pi = 0
+	var ti = 0
+	var starIdx = -1
+	var matchIdx = 0
+	while ti < text.count {
+		if pi < pattern.count && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
+			pi += 1
+			ti += 1
+		} else if pi < pattern.count && pattern[pi] == '*' {
+			starIdx = pi
+			matchIdx = ti
+			pi += 1
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx += 1
+			ti = matchIdx
+		} else {
+			return false
+		}
+	}
+	while pi < pattern.count && pattern[pi] == '*' {
+		pi += 1
+	}
+	return pi == pattern.count
+}
+
+func _matchGlobSegments(patSegs [String], patIdx Int, pathSegs [String], pathIdx Int) Bool {
+	if patIdx == patSegs.count && pathIdx == pathSegs.count { return true }
+	if patIdx == patSegs.count { return false }
+	if patSegs[patIdx] == "**" {
+		if _matchGlobSegments(patSegs, patIdx + 1, pathSegs, pathIdx) { return true }
+		if pathIdx < pathSegs.count {
+			return _matchGlobSegments(patSegs, patIdx, pathSegs, pathIdx + 1)
+		}
+		return false
+	}
+	if pathIdx == pathSegs.count { return false }
+	if _matchWildcard(patSegs[patIdx], pathSegs[pathIdx]) {
+		return _matchGlobSegments(patSegs, patIdx + 1, pathSegs, pathIdx + 1)
+	}
+	return false
+}
+
+func _relDirsFromFileSegs(fileSegs [String]) [String] {
+	var relDirs [String] = []
+	if fileSegs.count > 1 {
+		var startIdx = 0
+		if fileSegs[0] == "source" || fileSegs[0] == "src" {
+			startIdx = 1
+		}
+		var k = startIdx
+		while k + 1 < fileSegs.count {
+			relDirs.append(fileSegs[k])
+			k += 1
+		}
+	}
+	return relDirs
+}
+
+func _splitDotSegments(id String) [String] {
+	var out [String] = []
+	var start = 0
+	var i = 0
+	while i <= id.count {
+		if i == id.count || id[i] == '.' {
+			if i > start {
+				out.append(id.slice(start, i))
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+class _PackageSourceCollector {
+	var pkgId String
+	var isExec Bool
+	var seen [String: Bool]
+	var files [PackageSourceFile]
+
+	create(pkgId String, isExec Bool) {
+		self.pkgId = pkgId
+		self.isExec = isExec
+		self.seen = [:]
+		self.files = []
+	}
+
+	func _makeModulePath(relDirs [String]) (modPath [String], isRoot Bool) {
+		if isExec {
+			if relDirs.count == 0 {
+				return (modPath: [], isRoot: true)
+			}
+			return (modPath: relDirs, isRoot: false)
+		}
+		var mp = _splitDotSegments(pkgId)
+		for d in relDirs { mp.append(d) }
+		return (modPath: mp, isRoot: false)
+	}
+
+	func addFile(fullPath String, relDirs [String]) {
+		if seen.has(fullPath) { return }
+		seen[fullPath] = true
+		var info = _makeModulePath(relDirs)
+		files.append(PackageSourceFile(fullPath, info.modPath, info.isRoot))
+	}
+
+	func walkGlob(curDir String, curSegs [String], patSegs [String], hasDoubleStar Bool) {
+		if !Disk.isDirectory(curDir) { return }
+		var entries = _sortStrings(Disk.listDirectory(curDir))
+		for name in entries {
+			if name == "." || name == ".." { continue }
+			var full = joinPackagePath(curDir, name)
+			var nextSegs [String] = []
+			for s in curSegs { nextSegs.append(s) }
+			nextSegs.append(name)
+			if Disk.isDirectory(full) {
+				if hasDoubleStar || nextSegs.count < patSegs.count {
+					if hasDoubleStar || _matchWildcard(patSegs[nextSegs.count - 1], name) {
+						walkGlob(full, nextSegs, patSegs, hasDoubleStar)
+					}
+				}
+			} else if name.endsWith(".nira") {
+				if _matchGlobSegments(patSegs, 0, nextSegs, 0) {
+					addFile(full, _relDirsFromFileSegs(nextSegs))
+				}
+			}
+		}
+	}
+}
+
+func expandGlobPaths(baseDir String, pattern String) [String] {
+	var patSegs = _splitPathSegments(pattern)
+	if patSegs.count == 0 { return [] }
+	var hasDoubleStar = false
+	var staticCount = 0
+	var seenGlob = false
+	for seg in patSegs {
+		if seg == "**" { hasDoubleStar = true }
+		if !seenGlob && !_hasGlobChars(seg) {
+			staticCount += 1
+		} else {
+			seenGlob = true
+		}
+	}
+	var startDir = baseDir
+	var startSegs [String] = []
+	var i = 0
+	while i < staticCount {
+		startDir = joinPackagePath(startDir, patSegs[i])
+		startSegs.append(patSegs[i])
+		i += 1
+	}
+	var collector = _PackageSourceCollector("", true)
+	collector.walkGlob(startDir, startSegs, patSegs, hasDoubleStar)
+	var out [String] = []
+	for f in collector.files { out.append(f.filePath) }
+	return out
+}
+
+func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
+	if manifest.pkgType == "c" { return [] }
+	var isExec = manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static"
+	var collector = _PackageSourceCollector(manifest.id, isExec)
+
+	for srcEntry in manifest.sources {
+		if _hasGlobChars(srcEntry) {
+			var patSegs = _splitPathSegments(srcEntry)
+			var hasDoubleStar = false
+			var staticCount = 0
+			var seenGlob = false
+			for seg in patSegs {
+				if seg == "**" { hasDoubleStar = true }
+				if !seenGlob && !_hasGlobChars(seg) {
+					staticCount += 1
+				} else {
+					seenGlob = true
+				}
+			}
+			var startDir = manifest.packageDir
+			var startSegs [String] = []
+			var i = 0
+			while i < staticCount {
+				startDir = joinPackagePath(startDir, patSegs[i])
+				startSegs.append(patSegs[i])
+				i += 1
+			}
+			collector.walkGlob(startDir, startSegs, patSegs, hasDoubleStar)
+			continue
+		}
+		var fullPath = joinPackagePath(manifest.packageDir, srcEntry)
+		if Disk.isDirectory(fullPath) {
+			IO.writeStderr("error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n")
+			continue
+		}
+		if fullPath.endsWith(".nira") {
+			var segs = _splitPathSegments(srcEntry)
+			collector.addFile(fullPath, _relDirsFromFileSegs(segs))
+		}
+	}
+	return collector.files
+}
+
 func loadVendorCache(cachePath String) [String: String] {
 	var out [String: String] = [:]
-	var bytes = readFile(cachePath)
-	if bytes.count == 0 { return out }
-	var text = OS.bytesToString(bytes)
-	var parser = _WkMiniParser(text)
-	var root = parser.parseValue() or {
+	var text = Disk.readTextFile(cachePath)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or {
 		return out
 	}
-	if root.kind == "map" {
-		for k in root.mapVal.keys() {
-			var v = root.mapVal[k]
-			if v.kind == "string" {
-				out[k] = v.strVal
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys() {
+			var v = m[k]
+			if v is String {
+				out[k] = v as String
 			}
 		}
 	}
@@ -355,39 +456,40 @@ func loadVendorCache(cachePath String) [String: String] {
 }
 
 func saveVendorCache(cachePath String, cache [String: String]) {
-	var buf = "{\n"
-	var keys = cache.keys()
-	var i = 0
-	while i < keys.count {
-		var k = keys[i]
-		buf.append("\t\"\{k}\": \"\{cache[k]}\"")
-		if i + 1 < keys.count {
-			buf.append(",")
-		}
-		buf.append("\n")
-		i += 1
+	var m [String: Any] = [:]
+	for k in cache.keys() {
+		m[k] = cache[k]
 	}
-	buf.append("}\n")
-	writeTextFile(cachePath, buf)
+	var text = Marshall.Wk.compose(m, true) or {
+		return
+	}
+	Disk.writeTextFile(cachePath, text)
 }
 
 func scanRepositoriesForVendors(repoDirs [String], vendorCache [String: String]) [String: String] {
 	var out = vendorCache
+	var scanned [String: Bool] = [:]
 	for repo in repoDirs {
-		if !isDirectory(repo) { continue }
+		if !Disk.isDirectory(repo) { continue }
 		var directWk = joinPackagePath(repo, "package.wk")
-		if OS.getFileModifiedTime(directWk) >= 0 {
+		if Disk.isFile(directWk) {
 			var dm = parsePackageWkFile(directWk, repo) or { continue }
-			out[dm.id] = repo
+			if !scanned.has(dm.id) {
+				scanned[dm.id] = true
+				out[dm.id] = repo
+			}
 		}
-		var entries = OS.listDirectory(repo)
+		var entries = Disk.listDirectory(repo)
 		for name in entries {
 			var subDir = joinPackagePath(repo, name)
-			if !isDirectory(subDir) { continue }
+			if !Disk.isDirectory(subDir) { continue }
 			var wkFile = joinPackagePath(subDir, "package.wk")
-			if OS.getFileModifiedTime(wkFile) < 0 { continue }
+			if !Disk.isFile(wkFile) { continue }
 			var m = parsePackageWkFile(wkFile, subDir) or { continue }
-			out[m.id] = subDir
+			if !scanned.has(m.id) {
+				scanned[m.id] = true
+				out[m.id] = subDir
+			}
 		}
 	}
 	return out

@@ -1,3 +1,6 @@
+import IO
+import Process
+
 class FileWriter: AsyncStateMachine<Bool> {
 	var _data String
 	var _path String
@@ -8,20 +11,20 @@ class FileWriter: AsyncStateMachine<Bool> {
 		_data = data
 		_path = path
 		_offset = 0
-		_fd = OS.open(path, .write)
+		_fd = IO.open(path, IO.OpenMode.write)
 
 		if _fd == -1 {
 			reject("failed to open for write: \{_path}")
 			return
 		}
 
-		OS.enqueueDescriptor(_fd, .write, self)
+		IO.enqueueDescriptor(_fd, IO.IoEvent.write, self)
 	}
 
 	func _close() {
 		if _fd != -1 {
-			OS.dequeueDescriptor(_fd)
-			OS.close(_fd)
+			IO.dequeueDescriptor(_fd)
+			IO.close(_fd)
 			_fd = -1
 		}
 	}
@@ -37,7 +40,7 @@ class FileWriter: AsyncStateMachine<Bool> {
 			return
 		}
 		var chunk = _data.slice(_offset, _data.count)
-		var written = OS.writeString(_fd, chunk)
+		var written = IO.writeString(_fd, chunk)
 		if written == -2 {
 			return
 		}
@@ -67,7 +70,7 @@ class FileReader: AsyncStateMachine<String> {
 	create(path String) {
 		_content = ""
 		_path = path
-		_fd = OS.open(path, .read)
+		_fd = IO.open(path, IO.OpenMode.read)
 		_buffer = ByteArray(16 * 1024)
 
 		if _fd == -1 {
@@ -75,13 +78,13 @@ class FileReader: AsyncStateMachine<String> {
 			return
 		}
 
-		OS.enqueueDescriptor(_fd, .read, self)
+		IO.enqueueDescriptor(_fd, IO.IoEvent.read, self)
 	}
 
 	func _close() {
 		if _fd != -1 {
-			OS.dequeueDescriptor(_fd)
-			OS.close(_fd)
+			IO.dequeueDescriptor(_fd)
+			IO.close(_fd)
 			_fd = -1
 		}
 	}
@@ -91,7 +94,7 @@ class FileReader: AsyncStateMachine<String> {
 	}
 
 	override func onReady() {
-		var read = OS.read(_fd, _buffer)
+		var read = IO.read(_fd, _buffer)
 		if read == -2 {
 			return
 		}
@@ -138,7 +141,7 @@ func testMissingFile() {
 		return
 	}
 	print("FAIL expected error for missing file")
-	OS.exit(1)
+	Process.exit(1)
 }
 
 func main() {
@@ -147,13 +150,13 @@ func main() {
 
 	var result = await roundTripAsync(testPath, payload) or {
 		print("FAIL unexpected async error: \{error.message}")
-		OS.exit(1)
+		Process.exit(1)
 		return
 	}
 
 	if result != payload {
 		print("FAIL content mismatch: got '\{result}'")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	testMissingFile()

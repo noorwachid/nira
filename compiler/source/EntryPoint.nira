@@ -1,12 +1,60 @@
+import Disk
+import IO
+import Process
 import Nira.Platform
 import Nira.Parser
 import Nira.Analyzer
 import Nira.Generator.C
 import Nira.Package
 
+func _stripTrailingSlashes(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	if end == path.count { return path }
+	return path.slice(0, end)
+}
+
+func _writeOutputTextFile(path String, text String) Bool {
+	var ok = Disk.writeTextFile(path, text)
+	if !ok {
+		IO.writeStderr("cannot open output file \{path}\n")
+	}
+	return ok
+}
+
+func _listNiraFilesInDir(dirPath String) [String] {
+	var cleanDir = _stripTrailingSlashes(dirPath)
+	var entries = Disk.listDirectory(cleanDir)
+	var files [String] = []
+	for name in entries {
+		if !name.endsWith(".nira") { continue }
+		var full = Disk.joinPath(cleanDir, name)
+		if !Disk.isDirectory(full) {
+			files.append(full)
+		}
+	}
+	var n = files.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if files[j].compare(files[i]) < 0 {
+				var tmp = files[i]
+				files[i] = files[j]
+				files[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return files
+}
+
 class _BuildOptions {
 	var command String
-	var path String
+	var paths [String]
 	var outPath String
 	var emitAst Bool
 	var astStage AstStage
@@ -21,7 +69,7 @@ class _BuildOptions {
 
 	create() {
 		self.command = ""
-		self.path = ""
+		self.paths = []
 		self.outPath = ""
 		self.emitAst = false
 		self.astStage = AstStage.refCount
@@ -70,13 +118,28 @@ func _parseAstStage(name String) (ok Bool, stage AstStage) {
 	return (ok: false, stage: AstStage.refCount)
 }
 
+func _compileCSourceWithFlags(
+	compiler String,
+	cCode String,
+	outBinPath String,
+	linkLibs [String],
+	cFlags [String]
+) Bool {
+	var args [String] = ["-x", "c", "-", "-o", outBinPath]
+	for fl in cFlags { args.append(fl) }
+	args.append("-lm")
+	for lib in linkLibs { args.append("-l\{lib}") }
+	return Process.executeWithStdin(compiler, args, cCode) == 0
+}
+
 func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
-	var compiler = findCCompiler(release)
+	var platform = createPlatform()
+	var compiler = platform.findCCompiler(release)
 	if compiler.count == 0 {
 		if release {
-			OS.writeStderr("error: no optimizing C compiler found (tried gcc, clang)\n")
+			IO.writeStderr("error: no optimizing C compiler found (tried gcc, clang)\n")
 		} else {
-			OS.writeStderr("error: no C compiler found (tried tcc, gcc, clang)\n")
+			IO.writeStderr("error: no C compiler found (tried tcc, gcc, clang)\n")
 		}
 		return false
 	}
@@ -84,7 +147,7 @@ func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], rele
 	if debug {
 		cFlags.append("-g")
 	}
-	return OS.compileCWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
+	return _compileCSourceWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
 }
 
 func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
@@ -108,10 +171,10 @@ func _emitOutput(
 	if opts.emitC {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		if opts.outPath.count > 0 {
-			return if writeTextFile(opts.outPath, cCode): 0 else: 1
+			return if _writeOutputTextFile(opts.outPath, cCode): 0 else: 1
 		}
 		if opts.emitAst { print("\n/* === Generated C === */") }
-		OS.writeStdout(cCode)
+		IO.writeStdout(cCode)
 		return 0
 	}
 
@@ -132,10 +195,10 @@ func _profileName(opts _BuildOptions) String {
 
 class _PkgResolveCtx {
 	var vendorCache [String: String]
-	var packageRoots [String: String]
+	var depSourceSpecs [SourceFileSpec]
+	var seenSpecPaths [String: Bool]
 	var cCfg PackageCConfig
 	var visited [String: Bool]
-	var depRepoDirs [String]
 	var externalRoots [String]
 	var profile String
 	var objDirBase String
@@ -155,10 +218,10 @@ class _PkgResolveCtx {
 		allowPrebuilt Bool
 	) {
 		self.vendorCache = vendorCache
-		self.packageRoots = [:]
+		self.depSourceSpecs = []
+		self.seenSpecPaths = [:]
 		self.cCfg = cCfg
 		self.visited = [:]
-		self.depRepoDirs = []
 		self.externalRoots = []
 		self.profile = profile
 		self.objDirBase = objDirBase
@@ -167,12 +230,19 @@ class _PkgResolveCtx {
 		self.debug = debug
 		self.allowPrebuilt = allowPrebuilt
 	}
+
+	func addSourceSpec(spec SourceFileSpec) {
+		var norm = _normalizeAbsPath(spec.filePath)
+		if seenSpecPaths.has(norm) { return }
+		seenSpecPaths[norm] = true
+		depSourceSpecs.append(spec)
+	}
 }
 
 func _normalizeAbsPath(path String) String {
 	var full = path
 	if !full.startsWith("/") {
-		var pwd = OS.getWorkingDirectory()
+		var pwd = Disk.getWorkingDirectory()
 		if pwd.count > 0 {
 			full = joinPackagePath(pwd, path)
 		}
@@ -202,29 +272,30 @@ func _normalizeAbsPath(path String) String {
 	return out
 }
 
-func _collectModuleImportPaths(baseDir String, prefix [String]) [[String]] {
-	var out [[String]] = []
-	var entries = OS.listDirectory(baseDir)
-	var hasNira = false
-	for e in entries {
-		if e.endsWith(".nira") && !isDirectory(joinPackagePath(baseDir, e)) {
-			hasNira = true
-			break
+func _toSourceFileSpecs(pkgFiles [PackageSourceFile]) [SourceFileSpec] {
+	var out [SourceFileSpec] = []
+	for pf in pkgFiles {
+		out.append(SourceFileSpec(pf.filePath, pf.modulePath))
+	}
+	return out
+}
+
+func _mergeUniqueRepos(parentRepos [String], baseDir String, extraRepos [String]) [String] {
+	var out [String] = []
+	var seen [String: Bool] = [:]
+	for r in parentRepos {
+		var norm = _normalizeAbsPath(r)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(r)
 		}
 	}
-	if hasNira && prefix.count >= 1 {
-		out.append(prefix)
-	}
-	for e in entries {
-		if e == "." || e == ".." { continue }
-		var sub = joinPackagePath(baseDir, e)
-		if isDirectory(sub) {
-			var nextPrefix [String] = []
-			for p in prefix { nextPrefix.append(p) }
-			nextPrefix.append(e)
-			for m in _collectModuleImportPaths(sub, nextPrefix) {
-				out.append(m)
-			}
+	for er in extraRepos {
+		var resolved = joinPackagePath(baseDir, er)
+		var norm = _normalizeAbsPath(resolved)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(resolved)
 		}
 	}
 	return out
@@ -242,7 +313,7 @@ func _resolvePackageDeps(
 		var depDir = ""
 		if rctx.vendorCache.has(depId) {
 			var cachedDir = rctx.vendorCache[depId]
-			if OS.getFileModifiedTime(joinPackagePath(cachedDir, "package.wk")) >= 0 {
+			if Disk.isFile(joinPackagePath(cachedDir, "package.wk")) {
 				depDir = cachedDir
 			}
 		}
@@ -253,30 +324,28 @@ func _resolvePackageDeps(
 			}
 		}
 		if depDir.count == 0 {
-			OS.writeStderr("error: cannot find dependency package '\{depId}'\n")
+			IO.writeStderr("error: cannot find dependency package '\{depId}'\n")
 			return false
 		}
 
 		var depWk = joinPackagePath(depDir, "package.wk")
 		var depManifest = parsePackageWkFile(depWk, depDir) or {
-			OS.writeStderr("error: \{error.message}\n")
+			IO.writeStderr("error: \{error.message}\n")
 			return false
 		}
-		var depSrc = ""
-		if depManifest.pkgType != "c" && depManifest.sources.count > 0 {
-			depSrc = joinPackagePath(depDir, depManifest.sources[0])
-			rctx.packageRoots[depId] = depSrc
-			rctx.depRepoDirs.append(depSrc)
-		}
+
+		# Accumulate repositories from parent into child sub-package
+		var childRepos = _mergeUniqueRepos(searchRepos, depDir, depManifest.repositories)
+
 		for lib in depManifest.c.libraries { rctx.cCfg.libraries.append(lib) }
 		for inc in depManifest.c.includeDirectories { rctx.cCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
 		for fl in depManifest.c.flags { rctx.cCfg.flags.append(fl) }
 
 		if depManifest.pkgType == "c" && depManifest.c.sources.count > 0 {
 			var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
-			if OS.getFileModifiedTime(cArchiveOut) < 0 {
+			if !Disk.isFile(cArchiveOut) {
 				var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
-				OS.createDirectory(cObjDir)
+				Disk.createDirectory(cObjDir)
 				var cObjs [String] = []
 				var cIdx = 0
 				for csrc in depManifest.c.sources {
@@ -294,7 +363,7 @@ func _resolvePackageDeps(
 				}
 				var arArgs [String] = ["rcs", cArchiveOut]
 				for o in cObjs { arArgs.append(o) }
-				if OS.execute("ar", arArgs) != 0 { return false }
+				if Process.execute("ar", arArgs) != 0 { return false }
 				print("Built C library: \{cArchiveOut}")
 			}
 			var absLibDir = _normalizeAbsPath(rctx.libDir)
@@ -304,26 +373,26 @@ func _resolvePackageDeps(
 			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 		}
 
-		if !_resolvePackageDeps(depManifest, searchRepos, rctx) {
+		if !_resolvePackageDeps(depManifest, childRepos, rctx) {
 			return false
 		}
 
-		if rctx.allowPrebuilt && depSrc.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
+		var depPkgFiles = collectPackageSourceFiles(depManifest)
+		var depSpecs = _toSourceFileSpecs(depPkgFiles)
+		for sp in depSpecs {
+			rctx.addSourceSpec(sp)
+		}
+
+		if rctx.allowPrebuilt && depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
 			var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
 			var depCOut = "\{depObjDir}/\{depManifest.output}.c"
 			var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}.so"
-			if OS.getFileModifiedTime(depSoOut) < 0 {
-				OS.createDirectory(depObjDir)
-				var depSearchRepos [String] = []
-				for sr in searchRepos { depSearchRepos.append(sr) }
-				for dr in depManifest.repositories { depSearchRepos.append(joinPackagePath(depDir, dr)) }
+			if !Disk.isFile(depSoOut) {
+				Disk.createDirectory(depObjDir)
 				if !_buildSharedLibraryPackage(
-					depId,
-					depSrc,
+					rctx.depSourceSpecs,
 					depCOut,
 					depSoOut,
-					depSearchRepos,
-					rctx.packageRoots,
 					rctx.externalRoots,
 					rctx.cCfg,
 					rctx.release,
@@ -334,7 +403,9 @@ func _resolvePackageDeps(
 				print("Built dependency library: \{depSoOut}")
 			}
 			var absLibDir = _normalizeAbsPath(rctx.libDir)
-			rctx.externalRoots.append(depSrc)
+			for sp in depSpecs {
+				rctx.externalRoots.append(sp.filePath)
+			}
 			rctx.cCfg.flags.append("-L\{absLibDir}")
 			rctx.cCfg.flags.append("-l\{depManifest.output}")
 			rctx.cCfg.flags.append("-Wl,-rpath,\{absLibDir}")
@@ -351,9 +422,10 @@ func _compileCFileToTarget(
 	debug Bool,
 	compileObjOnly Bool
 ) Bool {
-	var compiler = findCCompiler(release)
+	var platform = createPlatform()
+	var compiler = platform.findCCompiler(release)
 	if compiler.count == 0 {
-		OS.writeStderr("error: no C compiler found\n")
+		IO.writeStderr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = []
@@ -376,7 +448,7 @@ func _compileCFileToTarget(
 		args.append("-lm")
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}
-	return OS.execute(compiler, args) == 0
+	return Process.execute(compiler, args) == 0
 }
 
 func _compileSharedLib(
@@ -386,9 +458,10 @@ func _compileSharedLib(
 	release Bool,
 	debug Bool
 ) Bool {
-	var compiler = findCCompiler(release)
+	var platform = createPlatform()
+	var compiler = platform.findCCompiler(release)
 	if compiler.count == 0 {
-		OS.writeStderr("error: no C compiler found\n")
+		IO.writeStderr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = ["-fPIC", "-shared", cFilePath]
@@ -401,78 +474,104 @@ func _compileSharedLib(
 	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	args.append("-lm")
 	for lib in cCfg.libraries { args.append("-l\{lib}") }
-	return OS.execute(compiler, args) == 0
+	return Process.execute(compiler, args) == 0
 }
 
 func _buildSharedLibraryPackage(
-	pkgId String,
-	srcDir String,
+	specs [SourceFileSpec],
 	cOut String,
 	soOut String,
-	searchRepos [String],
-	packageRoots [String: String],
 	externalRoots [String],
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool
 ) Bool {
-	packageRoots[pkgId] = srcDir
-	var modPaths = _collectModuleImportPaths(srcDir, [pkgId])
-	var synthStmts [Node] = []
-	for mp in modPaths {
-		synthStmts.append(Import(Range(), mp))
+	var parsed = loadAndParseSourcesAsync(specs)
+	if parsed.count == 0 {
+		IO.writeStderr("error: no source files parsed for library\n")
+		return false
 	}
-	var synthRoot = Source(Range(), synthStmts)
-	var res = analyzeWithDiagnostics(synthRoot, "", AstStage.refCount, null, searchRepos, packageRoots)
+	var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
+	for p in parsed { withRoot.append(p) }
+	var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
 	if res.errors.count > 0 {
 		_printSemanticErrors(res.errors)
 		return false
 	}
-	var cCode = generateCCodeSingle(res.root, res.importedFiles, externalRoots, true)
-	if !writeTextFile(cOut, cCode) { return false }
+	var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+	var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true)
+	if !_writeOutputTextFile(cOut, cCode) { return false }
 	return _compileSharedLib(cOut, soOut, cCfg, release, debug)
 }
 
-func _compileSingleNiraWithPackages(
-	entryPath String,
+func _compilePackageExecutable(
+	allSpecs [SourceFileSpec],
 	cOutPath String,
 	binOutPath String,
-	repoDirs [String],
-	packageRoots [String: String],
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool,
-	isLibrary Bool,
 	externalRoots [String] = []
 ) Bool {
-	var content = readFile(entryPath)
-	if content.count == 0 {
-		OS.writeStderr("error: cannot read '\{entryPath}'\n")
+	var parsed = loadAndParseSourcesAsync(allSpecs)
+	if parsed.count == 0 {
+		IO.writeStderr("error: no source files parsed\n")
 		return false
 	}
-	var node = parse(content, false)
-	var res = analyzeWithDiagnostics(node, entryPath, AstStage.refCount, null, repoDirs, packageRoots)
+	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null)
 	if res.errors.count > 0 {
-		_printSemanticErrors(res.errors, entryPath)
+		_printSemanticErrors(res.errors)
 		return false
 	}
-	var cCode = generateCCodeSingle(res.root, res.importedFiles, externalRoots, isLibrary)
-	if !writeTextFile(cOutPath, cCode) {
+	var cCode = if res.files.count == 1:
+		generateCCodeSingle(res.files[0].root, res.importedFiles, externalRoots, false)
+	else:
+		generateCCode(res.files, res.importedFiles, externalRoots, false)
+	if !_writeOutputTextFile(cOutPath, cCode) {
 		return false
 	}
-	return _compileCFileToTarget(cOutPath, binOutPath, cCfg, release, debug, isLibrary)
+	return _compileCFileToTarget(cOutPath, binOutPath, cCfg, release, debug, false)
+}
+
+func _astHasImports(root Node?) Bool {
+	if root == null || !(root is Source) { return false }
+	var src = root as Source
+	for stmt in src.body {
+		if stmt is Import { return true }
+	}
+	return false
+}
+
+func _combineSpecs(depSpecs [SourceFileSpec], pkgSpecs [SourceFileSpec]) [SourceFileSpec] {
+	var out [SourceFileSpec] = []
+	var seen [String: Bool] = [:]
+	for sp in depSpecs {
+		var norm = _normalizeAbsPath(sp.filePath)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(sp)
+		}
+	}
+	for sp in pkgSpecs {
+		var norm = _normalizeAbsPath(sp.filePath)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(sp)
+		}
+	}
+	return out
 }
 
 func _runPackageCommand(opts _BuildOptions) Int {
 	if opts.command == "clean" {
-		if isDirectory("build") {
-			OS.removeDirectory("build")
+		if Disk.isDirectory("build") {
+			Disk.removeDirectory("build")
 		}
 		return 0
 	}
 
 	var manifest = parsePackageWkFile("package.wk", ".") or {
-		OS.writeStderr("error: \{error.message}\n")
+		IO.writeStderr("error: \{error.message}\n")
 		return 1
 	}
 
@@ -483,14 +582,21 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	var binDir = "\{profileDir}/bin"
 	var libDir = "\{profileDir}/lib"
 
-	OS.createDirectory(cacheDir)
-	OS.createDirectory(objDir)
-	OS.createDirectory(binDir)
-	OS.createDirectory(libDir)
+	Disk.createDirectory(cacheDir)
+	Disk.createDirectory(objDir)
+	Disk.createDirectory(binDir)
+	Disk.createDirectory(libDir)
 
 	var searchRepos [String] = []
 	for r in opts.repositoryDirs { searchRepos.append(r) }
 	for r in manifest.repositories { searchRepos.append(r) }
+	if manifest.repositories.count == 0 && Disk.isDirectory("vendor") {
+		searchRepos.append("vendor")
+	}
+	var platform = createPlatform()
+	for dr in platform.getDefaultRuntimeRepositories() {
+		searchRepos.append(dr)
+	}
 
 	var vendorCachePath = "\{cacheDir}/vendors.wk"
 	var vendorCache = loadVendorCache(vendorCachePath)
@@ -507,16 +613,15 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	if !_resolvePackageDeps(manifest, searchRepos, rctx) {
 		return 1
 	}
-	var packageRoots = rctx.packageRoots
 	var externalRoots = rctx.externalRoots
 	saveVendorCache(vendorCachePath, rctx.vendorCache)
 
 	if opts.command == "test" {
 		var testFiles [String] = []
 		for tp in manifest.tests {
-			if isDirectory(tp) {
-				for tf in listNiraFilesInDir(tp) { testFiles.append(tf) }
-			} else if OS.getFileModifiedTime(tp) >= 0 {
+			if Disk.isDirectory(tp) {
+				for tf in _listNiraFilesInDir(tp) { testFiles.append(tf) }
+			} else if Disk.isFile(tp) {
 				testFiles.append(tp)
 			}
 		}
@@ -526,13 +631,17 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			var isNeg = tf.startsWith("test/error_") || tf.startsWith("./test/error_")
 			var cPath = "\{objDir}/test_\{idx}.c"
 			var binPath = "\{objDir}/test_\{idx}"
-			var content = readFile(tf)
+			var content = Disk.readFile(tf)
 			if content.count == 0 { idx += 1; continue }
 			var node = parse(content, false)
-			var res = analyzeWithDiagnostics(node, tf, AstStage.refCount, null, searchRepos, packageRoots)
+			var depModules [ModuleSourceInput] = []
+			if _astHasImports(node) && rctx.depSourceSpecs.count > 0 {
+				depModules = loadAndParseSourcesAsync(rctx.depSourceSpecs)
+			}
+			var res = analyzeWithDiagnostics(node, tf, AstStage.refCount, null, depModules)
 			if isNeg {
 				if res.errors.count == 0 {
-					OS.writeStderr("FAIL (expected error): \{tf}\n")
+					IO.writeStderr("FAIL (expected error): \{tf}\n")
 					return 1
 				}
 				passed += 1
@@ -544,15 +653,15 @@ func _runPackageCommand(opts _BuildOptions) Int {
 				return 1
 			}
 			var cCode = generateCCodeSingle(res.root, res.importedFiles)
-			if !writeTextFile(cPath, cCode) { return 1 }
+			if !_writeOutputTextFile(cPath, cCode) { return 1 }
 			if !_compileCFileToTarget(cPath, binPath, mergedC, opts.release, opts.debug, false) {
-				OS.writeStderr("FAIL C compile: \{tf}\n")
+				IO.writeStderr("FAIL C compile: \{tf}\n")
 				return 1
 			}
 			var noArgs [String] = []
-			var rc = OS.execute(binPath, noArgs)
+			var rc = Process.execute(binPath, noArgs)
 			if rc != 0 {
-				OS.writeStderr("FAIL (exit \{rc}): \{tf}\n")
+				IO.writeStderr("FAIL (exit \{rc}): \{tf}\n")
 				return 1
 			}
 			passed += 1
@@ -567,28 +676,27 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		outName = opts.outPath
 	}
 
+	var ownSpecs = _toSourceFileSpecs(collectPackageSourceFiles(manifest))
+	var allSpecs = _combineSpecs(rctx.depSourceSpecs, ownSpecs)
+
 	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
-		if manifest.sources.count == 0 {
-			OS.writeStderr("error: library package '\{manifest.id}' has no sources\n")
+		if ownSpecs.count == 0 {
+			IO.writeStderr("error: library package '\{manifest.id}' has no sources\n")
 			return 1
 		}
-		var srcDir = stripTrailingSlashes(manifest.sources[0])
 		if manifest.pkgType == "static" || opts.emitC {
-			packageRoots[manifest.id] = srcDir
-			var modPaths = _collectModuleImportPaths(srcDir, [manifest.id])
-			var synthStmts [Node] = []
-			for mp in modPaths {
-				synthStmts.append(Import(Range(), mp))
-			}
-			var synthRoot = Source(Range(), synthStmts)
-			var res = analyzeWithDiagnostics(synthRoot, "", AstStage.refCount, null, searchRepos, packageRoots)
+			var parsed = loadAndParseSourcesAsync(allSpecs)
+			var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
+			for p in parsed { withRoot.append(p) }
+			var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
 			if res.errors.count > 0 {
 				_printSemanticErrors(res.errors)
 				return 1
 			}
-			var cCode = generateCCodeSingle(res.root, res.importedFiles, externalRoots, true)
+			var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+			var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true)
 			var cOut = if opts.emitC && opts.outPath.count > 0: opts.outPath else: "\{objDir}/\{outName}.c"
-			if !writeTextFile(cOut, cCode) { return 1 }
+			if !_writeOutputTextFile(cOut, cCode) { return 1 }
 			if opts.emitC {
 				print("Emitted C: \{cOut}")
 				return 0
@@ -597,58 +705,68 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			var aOut = "\{libDir}/lib\{outName}.a"
 			if !_compileCFileToTarget(cOut, objOut, mergedC, opts.release, opts.debug, true) { return 1 }
 			var arArgs [String] = ["rcs", aOut, objOut]
-			if OS.execute("ar", arArgs) != 0 { return 1 }
+			if Process.execute("ar", arArgs) != 0 { return 1 }
 			print("Built static library: \{aOut}")
 			return 0
 		}
 		var cOut = "\{objDir}/\{outName}.c"
 		var soOut = "\{libDir}/lib\{outName}.so"
-		if !_buildSharedLibraryPackage(manifest.id, srcDir, cOut, soOut, searchRepos, packageRoots, externalRoots, mergedC, opts.release, opts.debug) {
+		if !_buildSharedLibraryPackage(allSpecs, cOut, soOut, externalRoots, mergedC, opts.release, opts.debug) {
 			return 1
 		}
 		print("Built shared library: \{soOut}")
 		return 0
 	}
 
-	var entryFile = if manifest.sources.count > 0: manifest.sources[0] else: "source/EntryPoint.nira"
+	if ownSpecs.count == 0 {
+		IO.writeStderr("error: package '\{manifest.id}' has no source files\n")
+		return 1
+	}
+
 	var cOut = if opts.unity: "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
 	if opts.emitC {
 		if opts.outPath.count > 0 { cOut = opts.outPath }
-		var content = readFile(entryFile)
-		if content.count == 0 {
-			OS.writeStderr("error: cannot read '\{entryFile}'\n")
-			return 1
-		}
-		var node = parse(content, false)
-		var res = analyzeWithDiagnostics(node, entryFile, AstStage.refCount, null, searchRepos, packageRoots)
+		var parsed = loadAndParseSourcesAsync(allSpecs)
+		var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null)
 		if res.errors.count > 0 {
-			_printSemanticErrors(res.errors, entryFile)
+			_printSemanticErrors(res.errors)
 			return 1
 		}
-		var cCode = generateCCodeSingle(res.root, res.importedFiles)
-		if !writeTextFile(cOut, cCode) { return 1 }
+		var cCode = if res.files.count == 1:
+			generateCCodeSingle(res.files[0].root, res.importedFiles)
+		else:
+			generateCCode(res.files, res.importedFiles)
+		if !_writeOutputTextFile(cOut, cCode) { return 1 }
 		print("Emitted C: \{cOut}")
 		return 0
 	}
 	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
-	if !_compileSingleNiraWithPackages(entryFile, cOut, binOut, searchRepos, packageRoots, mergedC, opts.release, opts.debug, false, externalRoots) {
+	if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.release, opts.debug, externalRoots) {
 		return 1
 	}
 
 	if opts.command == "run" {
-		return OS.execute(binOut, opts.runArgs)
+		return Process.execute(binOut, opts.runArgs)
 	}
 	print("Built executable: \{binOut}")
 	return 0
+}
+
+func _hasGlobInPath(s String) Bool {
+	var i = 0
+	while i < s.count {
+		if s[i] == '*' || s[i] == '?' { return true }
+		i += 1
+	}
+	return false
 }
 
 func _runBuild(opts _BuildOptions) Int {
 	if opts.command.count > 0 {
 		return _runPackageCommand(opts)
 	}
-	var path = opts.path
-	if path.count == 0 {
-		OS.writeStderr("error: no input file or directory specified\n")
+	if opts.paths.count == 0 {
+		IO.writeStderr("error: no input file or directory specified\n")
 		return 1
 	}
 
@@ -662,50 +780,41 @@ func _runBuild(opts _BuildOptions) Int {
 		stageCb = cb
 	}
 
-	if isDirectory(path) {
-		var dirPath = stripTrailingSlashes(path)
-		var niraFiles = listNiraFilesInDir(dirPath)
-		if niraFiles.count == 0 {
-			print("no .nira files found in \{dirPath}")
-			return 1
-		}
-
-		var inputs [ModuleSourceInput] = []
-		for f in niraFiles {
-			var content = readFile(f)
-			if content.count == 0 { continue }
-			var node = parse(content, false)
-			if node != null {
-				inputs.append(ModuleSourceInput(f, node, []))
+	var specs [SourceFileSpec] = []
+	for p in opts.paths {
+		if _hasGlobInPath(p) {
+			var globBase = if p.startsWith("/"): "/" else: "."
+			var matched = expandGlobPaths(globBase, p)
+			for f in matched {
+				specs.append(SourceFileSpec(f, []))
 			}
-		}
-		if inputs.count == 0 { return 1 }
-
-		var res = analyzeModuleWithDiagnostics(inputs, dirPath, stopStage, stageCb, opts.repositoryDirs)
-		if res.errors.count > 0 {
-			_printSemanticErrors(res.errors)
+		} else if Disk.isDirectory(p) {
+			IO.writeStderr("error: directory input '\{p}' is not supported; pass explicit .nira files or a glob pattern (e.g. '\{_stripTrailingSlashes(p)}/**/*.nira')\n")
 			return 1
+		} else {
+			specs.append(SourceFileSpec(p, []))
 		}
-		return _emitOutput(opts, res.files, res.importedFiles, false)
 	}
-
-	var content = readFile(path)
-	if content.count == 0 { return 1 }
-
-	var node = parse(content, false)
-	var res = analyzeWithDiagnostics(node, path, stopStage, stageCb, opts.repositoryDirs)
-
-	if res.errors.count > 0 {
-		_printSemanticErrors(res.errors, path)
+	if specs.count == 0 {
+		IO.writeStderr("error: no .nira files found\n")
 		return 1
 	}
 
-	var singleFiles [ModuleSourceInput] = [ModuleSourceInput(path, res.root, [])]
-	return _emitOutput(opts, singleFiles, res.importedFiles, true)
+	var inputs = loadAndParseSourcesAsync(specs)
+	if inputs.count == 0 { return 1 }
+
+	var baseDir = Disk.getParentDirectoryPath(specs[0].filePath)
+	var res = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb)
+	if res.errors.count > 0 {
+		var singlePath = if inputs.count == 1: inputs[0].filePath else: ""
+		_printSemanticErrors(res.errors, singlePath)
+		return 1
+	}
+	return _emitOutput(opts, res.files, res.importedFiles, res.files.count == 1)
 }
 
 func _printUsage() {
-	print("Usage: nira [build|run|test|clean] [options] <file_or_dir>")
+	print("Usage: nira [build|run|test|clean] [options] <file_or_glob>...")
 	print("Commands:")
 	print("  build                     Build project from package.wk")
 	print("  run [-- <args...>]        Build and run executable from package.wk")
@@ -725,7 +834,7 @@ func _printUsage() {
 
 func _mainEntry() Int {
 	var opts = _BuildOptions()
-	var argv = OS.getArgv()
+	var argv = Process.getArgv()
 	var i = 1
 	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "test" || argv[i] == "clean") {
 		opts.command = argv[i]
@@ -770,7 +879,7 @@ func _mainEntry() Int {
 			var stageName = arg.slice(eqPos, arg.count)
 			var parsed = _parseAstStage(stageName)
 			if !parsed.ok {
-				OS.writeStderr("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)\n")
+				IO.writeStderr("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)\n")
 				return 1
 			}
 			opts.astStage = parsed.stage
@@ -783,12 +892,12 @@ func _mainEntry() Int {
 			opts.linkLibs.append(arg.slice(12, arg.count))
 		} else if arg == "--repository" && i + 1 < argv.count {
 			i += 1
-			var repoDir = stripTrailingSlashes(argv[i])
+			var repoDir = _stripTrailingSlashes(argv[i])
 			if repoDir.count > 0 {
 				opts.repositoryDirs.append(repoDir)
 			}
 		} else if arg.startsWith("--repository=") {
-			var repoDir = stripTrailingSlashes(arg.slice(13, arg.count))
+			var repoDir = _stripTrailingSlashes(arg.slice(13, arg.count))
 			if repoDir.count > 0 {
 				opts.repositoryDirs.append(repoDir)
 			}
@@ -803,14 +912,14 @@ func _mainEntry() Int {
 			i += 1
 			opts.outPath = argv[i]
 		} else {
-			opts.path = arg
+			opts.paths.append(arg)
 		}
 		i += 1
 	}
 
 	if opts.workingDirectory.count > 0 {
-		if !OS.setWorkingDirectory(opts.workingDirectory) {
-			OS.writeStderr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+		if !Disk.setWorkingDirectory(opts.workingDirectory) {
+			IO.writeStderr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
 			return 1
 		}
 	}
@@ -820,5 +929,5 @@ func _mainEntry() Int {
 
 var exitCode = _mainEntry()
 if exitCode != 0 {
-	OS.exit(exitCode)
+	Process.exit(exitCode)
 }

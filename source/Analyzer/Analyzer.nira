@@ -1,4 +1,4 @@
-import Platform
+import Disk
 import Parser
 
 func analyzeModuleWithDiagnostics(
@@ -6,31 +6,41 @@ func analyzeModuleWithDiagnostics(
 	baseDir String = "",
 	stopStage AstStage = AstStage.refCount,
 	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null,
-	repoDirs [String] = [],
-	packageRoots [String: String] = [:]
+	moduleFiles [ModuleSourceInput] = []
 ) ModuleAnalysisResult {
 	var result = ModuleAnalysisResult()
-	result.files = files
 
+	var rootFiles [ModuleSourceInput] = []
 	var rootAsts [Node] = []
 	var rootPaths [String] = []
+	var allModules [ModuleSourceInput] = []
+
 	for f in files {
-		if f.root != null {
+		if f.root == null { continue }
+		if f.modulePath.count > 0 {
+			allModules.append(f)
+		} else {
+			rootFiles.append(f)
 			rootAsts.append(f.root)
 			rootPaths.append(f.filePath)
 		}
 	}
-	if rootAsts.count == 0 { return result }
+	for mf in moduleFiles {
+		if mf.root != null {
+			allModules.append(mf)
+		}
+	}
+
+	result.files = rootFiles
+	if rootAsts.count == 0 && allModules.count == 0 { return result }
 
 	var ctx = AnalyzerContext()
 
-	# Discover and parse all imported modules recursively
-	for r in rootAsts {
-		loadImportedModulesFromAst(ctx, r, baseDir, repoDirs, packageRoots)
-	}
+	# Register all preloaded modules without crawling the filesystem
+	registerPreloadedModules(ctx, allModules)
 	if stopStage == AstStage.parse || stopStage == AstStage.all {
 		if stageCb != null {
-			stageCb("parse", files, collectImportedFiles(ctx))
+			stageCb("parse", rootFiles, collectImportedFiles(ctx))
 		}
 		if stopStage == AstStage.parse {
 			result.importedFiles = collectImportedFiles(ctx)
@@ -55,12 +65,12 @@ func analyzeModuleWithDiagnostics(
 	resolvePass.predeclareModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths)
 
 	for m in ctx.loadedModules {
-		resolvePass.resolveModuleFiles(m.scope, m.astRoots, m.filePaths)
+		resolvePass.resolveModuleFiles(m.scope, m.path, m.astRoots, m.filePaths)
 	}
-	resolvePass.resolveModuleFiles(ctx.rootScope, rootAsts, rootPaths)
+	resolvePass.resolveModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths)
 	if stopStage == AstStage.resolve || stopStage == AstStage.all {
 		if stageCb != null {
-			stageCb("resolve", files, collectImportedFiles(ctx))
+			stageCb("resolve", rootFiles, collectImportedFiles(ctx))
 		}
 		if stopStage == AstStage.resolve {
 			result.importedFiles = collectImportedFiles(ctx)
@@ -83,15 +93,22 @@ func analyzeModuleWithDiagnostics(
 	typePass.checkModuleFiles(ctx.rootScope, rootAsts, rootPaths)
 
 	var matDecls = typePass.getMaterializedTopDecls()
-	if matDecls.count > 0 && rootAsts.count > 0 && rootAsts[0] is Source {
-		var mainSrc = rootAsts[0] as Source
-		for md in matDecls {
-			mainSrc.body.append(md)
+	if matDecls.count > 0 {
+		if rootAsts.count > 0 && rootAsts[0] is Source {
+			var mainSrc = rootAsts[0] as Source
+			for md in matDecls {
+				mainSrc.body.append(md)
+			}
+		} else if ctx.loadedModules.count > 0 && ctx.loadedModules[0].astRoots.count > 0 && ctx.loadedModules[0].astRoots[0] is Source {
+			var modSrc = ctx.loadedModules[0].astRoots[0] as Source
+			for md in matDecls {
+				modSrc.body.append(md)
+			}
 		}
 	}
 	if stopStage == AstStage.typeCheck || stopStage == AstStage.all {
 		if stageCb != null {
-			stageCb("typecheck", files, collectImportedFiles(ctx))
+			stageCb("typecheck", rootFiles, collectImportedFiles(ctx))
 		}
 		if stopStage == AstStage.typeCheck {
 			result.importedFiles = collectImportedFiles(ctx)
@@ -108,10 +125,17 @@ func analyzeModuleWithDiagnostics(
 			asyncPass.runFiles(m.astRoots)
 		}
 		asyncPass.runFiles(rootAsts)
-		if asyncPass.generatedClasses.count > 0 && rootAsts.count > 0 && rootAsts[0] is Source {
-			var mainSrc2 = rootAsts[0] as Source
-			for gc in asyncPass.generatedClasses {
-				mainSrc2.body.append(gc)
+		if asyncPass.generatedClasses.count > 0 {
+			if rootAsts.count > 0 && rootAsts[0] is Source {
+				var mainSrc2 = rootAsts[0] as Source
+				for gc in asyncPass.generatedClasses {
+					mainSrc2.body.append(gc)
+				}
+			} else if ctx.loadedModules.count > 0 && ctx.loadedModules[0].astRoots.count > 0 && ctx.loadedModules[0].astRoots[0] is Source {
+				var modSrc2 = ctx.loadedModules[0].astRoots[0] as Source
+				for gc in asyncPass.generatedClasses {
+					modSrc2.body.append(gc)
+				}
 			}
 		}
 
@@ -122,7 +146,7 @@ func analyzeModuleWithDiagnostics(
 		closurePass.runFiles(rootAsts)
 		if stopStage == AstStage.closure || stopStage == AstStage.all {
 			if stageCb != null {
-				stageCb("closure", files, collectImportedFiles(ctx))
+				stageCb("closure", rootFiles, collectImportedFiles(ctx))
 			}
 			if stopStage == AstStage.closure {
 				result.importedFiles = collectImportedFiles(ctx)
@@ -145,7 +169,7 @@ func analyzeModuleWithDiagnostics(
 		escapePass.runFiles(rootAsts)
 		if stopStage == AstStage.refCount || stopStage == AstStage.all {
 			if stageCb != null {
-				stageCb("refcount", files, collectImportedFiles(ctx))
+				stageCb("refcount", rootFiles, collectImportedFiles(ctx))
 			}
 		}
 	}
@@ -161,8 +185,7 @@ func analyzeWithDiagnostics(
 	sourcePath String = "",
 	stopStage AstStage = AstStage.refCount,
 	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null,
-	repoDirs [String] = [],
-	packageRoots [String: String] = [:]
+	moduleFiles [ModuleSourceInput] = []
 ) AnalysisResult {
 	var result = AnalysisResult()
 	result.root = node
@@ -170,11 +193,19 @@ func analyzeWithDiagnostics(
 
 	var baseDir = ""
 	if sourcePath.count > 0 {
-		baseDir = if isDirectory(sourcePath): stripTrailingSlashes(sourcePath) else: getParentDirectory(sourcePath)
+		if Disk.isDirectory(sourcePath) {
+			var end = sourcePath.count
+			while end > 1 && (sourcePath[end - 1] == '/' || sourcePath[end - 1] == '\\') {
+				end -= 1
+			}
+			baseDir = sourcePath.slice(0, end)
+		} else {
+			baseDir = Disk.getParentDirectoryPath(sourcePath)
+		}
 	}
 
 	var inputs [ModuleSourceInput] = [ModuleSourceInput(sourcePath, node, [])]
-	var modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, repoDirs, packageRoots)
+	var modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, moduleFiles)
 	if modRes.files.count > 0 {
 		result.root = modRes.files[0].root
 	}

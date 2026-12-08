@@ -1,3 +1,5 @@
+import Conv
+
 struct _SyntaxError {
 	var range Range
 	var message String
@@ -1806,7 +1808,7 @@ class Parser {
 			}
 			i += 1
 		}
-		return OS.parseInt(cleaned)
+		return Conv.parseInt(cleaned)
 	}
 
 	func parseFloatValue(s String) Float {
@@ -1818,7 +1820,7 @@ class Parser {
 			}
 			i += 1
 		}
-		return OS.parseFloat(cleaned)
+		return Conv.parseFloat(cleaned)
 	}
 
 	func decodeEscape(s String) Byte {

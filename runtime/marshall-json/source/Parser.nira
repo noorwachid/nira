@@ -1,4 +1,4 @@
-import OS
+import Conv
 
 class JsonError: Error {
 	var offset Int
@@ -249,10 +249,10 @@ class _JsonParser {
 
 		var numText = _input.slice(start, _pos)
 		if isFloat {
-			var v Any = OS.parseFloat(numText)
+			var v Any = Conv.parseFloat(numText)
 			return v
 		}
-		var v Any = OS.parseInt(numText)
+		var v Any = Conv.parseInt(numText)
 		return v
 	}
 

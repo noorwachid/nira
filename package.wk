@@ -2,9 +2,31 @@
 	id: "Nira",
 	type: "library",
 
-	sources: [
-		"source",
+	dependencies: [
+		"Marshall.Wk",
+		"Disk",
+		"IO",
+		"Process",
+		"Conv",
 	],
+
+	sources: [
+		"source/Analyzer/**/*.nira",
+		"source/Generator/C/Generator.nira",
+		"source/Generator/C/Runtime.nira",
+		"source/Package/**/*.nira",
+		"source/Parser/**/*.nira",
+		"source/Platform/Platform.nira",
+	],
+
+	platforms: (
+		linux: (
+			sources: [
+				"source/Platform/LinuxPlatform.nira",
+				"source/Generator/C/LinuxRuntime.nira",
+			],
+		),
+	),
 
 	repositories: [
 		"runtime",

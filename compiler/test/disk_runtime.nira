@@ -1,0 +1,120 @@
+import Disk
+import Process
+
+func main() {
+	var root = "/tmp/nira_disk_test_dir"
+	Disk.removeDirectory(root)
+
+	var nested = Disk.joinPath(root, "a/b")
+	if !Disk.createDirectory(nested) || !Disk.isDirectory(nested) || !Disk.exists(nested) {
+		print("FAIL: createDirectory/isDirectory")
+		Process.exit(1)
+	}
+
+	# Sync text file read/write
+	var f1 = Disk.joinPath(nested, "hello.txt")
+	var payload = "hello disk runtime!"
+	if !Disk.writeTextFile(f1, payload) || !Disk.isFile(f1) {
+		print("FAIL: writeTextFile/isFile")
+		Process.exit(1)
+	}
+	if Disk.getFileSize(f1) != payload.count || Disk.getModifiedTime(f1) <= 0 {
+		print("FAIL: getFileSize/getModifiedTime")
+		Process.exit(1)
+	}
+	if Disk.readTextFile(f1) != payload {
+		print("FAIL: readTextFile mismatch")
+		Process.exit(1)
+	}
+
+	# Sync binary file read/write
+	var fBin = Disk.joinPath(nested, "data.bin")
+	var binPayload [Byte] = [0x4E as Byte, 0x00 as Byte, 0x52 as Byte, 0x41 as Byte]
+	if !Disk.writeFile(fBin, binPayload) {
+		print("FAIL: writeFile")
+		Process.exit(1)
+	}
+	var binRead = Disk.readFile(fBin)
+	if binRead.count != 4 || binRead[0] != (0x4E as Byte) || binRead[1] != (0x00 as Byte) || binRead[3] != (0x41 as Byte) {
+		print("FAIL: readFile mismatch")
+		Process.exit(1)
+	}
+
+	# Async text write/read
+	var fAsyncText = Disk.joinPath(nested, "async.txt")
+	var asyncPayload = "async disk read/write ok!"
+	var wroteText = await Disk.writeTextFileAsync(fAsyncText, asyncPayload) or {
+		print("FAIL: writeTextFileAsync: \{error.message}")
+		Process.exit(1)
+		return
+	}
+	if !wroteText {
+		print("FAIL: writeTextFileAsync returned false")
+		Process.exit(1)
+	}
+	var readBack = await Disk.readTextFileAsync(fAsyncText) or {
+		print("FAIL: readTextFileAsync: \{error.message}")
+		Process.exit(1)
+		return
+	}
+	if readBack != asyncPayload {
+		print("FAIL: readTextFileAsync mismatch")
+		Process.exit(1)
+	}
+
+	# Async binary write/read
+	var fAsyncBin = Disk.joinPath(nested, "async.bin")
+	var wroteBin = await Disk.writeFileAsync(fAsyncBin, binPayload) or {
+		print("FAIL: writeFileAsync: \{error.message}")
+		Process.exit(1)
+		return
+	}
+	if !wroteBin {
+		print("FAIL: writeFileAsync returned false")
+		Process.exit(1)
+	}
+	var readBytes = await Disk.readFileAsync(fAsyncBin) or {
+		print("FAIL: readFileAsync: \{error.message}")
+		Process.exit(1)
+		return
+	}
+	if readBytes.count != 4 || readBytes[1] != (0x00 as Byte) || readBytes[2] != (0x52 as Byte) {
+		print("FAIL: readFileAsync mismatch")
+		Process.exit(1)
+	}
+
+	var f2 = Disk.joinPath(nested, "renamed.txt")
+	if !Disk.renamePath(f1, f2) || Disk.exists(f1) || !Disk.isFile(f2) {
+		print("FAIL: renamePath")
+		Process.exit(1)
+	}
+
+	var entries = Disk.listDirectory(nested)
+	if entries.count != 4 {
+		print("FAIL: listDirectory count=\{entries.count}")
+		Process.exit(1)
+	}
+
+	if Disk.getPathFileName(f2) != "renamed.txt" || Disk.getParentDirectoryPath(f2) != nested {
+		print("FAIL: getPathFileName/getParentDirectoryPath")
+		Process.exit(1)
+	}
+
+	if Disk.getWorkingDirectory().count == 0 {
+		print("FAIL: getWorkingDirectory")
+		Process.exit(1)
+	}
+
+	if !Disk.removeFile(f2) || Disk.exists(f2) {
+		print("FAIL: removeFile")
+		Process.exit(1)
+	}
+	if !Disk.removeDirectory(root) || Disk.exists(root) {
+		print("FAIL: removeDirectory")
+		Process.exit(1)
+	}
+
+	print("DISK RUNTIME TEST PASSED")
+}
+
+main()

@@ -1,0 +1,57 @@
+func getArgv() [String] {
+	var out [String] = []
+	var argc = nira_process_argc() as Int
+	var i = 0
+	while i < argc {
+		out.append(readCStringPtr(nira_process_argv_at(i as Int32)))
+		i += 1
+	}
+	return out
+}
+
+func getEnv(name String) String {
+	var n = toCStringBytes(name)
+	return readCStringPtr(nira_process_get_env(C.addressOf(n[0])))
+}
+
+func exit(code Int) {
+	nira_process_exit(code as Int32)
+}
+
+func execute(program String, args [String]) Int {
+	var p = toCStringBytes(program)
+	var packed = packArgStrings(args)
+	var packedLen = if args.count == 0: 0 else: packed.count
+	return nira_process_exec(C.addressOf(p[0]), C.addressOf(packed[0]), packedLen as Int64, args.count as Int32) as Int
+}
+
+func executeWithStdin(program String, args [String], stdinData String) Int {
+	var p = toCStringBytes(program)
+	var packed = packArgStrings(args)
+	var packedLen = if args.count == 0: 0 else: packed.count
+	var stdinBytes [Byte] = []
+	var i = 0
+	while i < stdinData.count {
+		stdinBytes.append(stdinData[i])
+		i += 1
+	}
+	if stdinBytes.count == 0 {
+		var dummy Byte = 0 as Byte
+		return nira_process_exec_with_stdin(
+			C.addressOf(p[0]),
+			C.addressOf(packed[0]),
+			packedLen as Int64,
+			args.count as Int32,
+			C.addressOf(dummy),
+			0 as Int64
+		) as Int
+	}
+	return nira_process_exec_with_stdin(
+		C.addressOf(p[0]),
+		C.addressOf(packed[0]),
+		packedLen as Int64,
+		args.count as Int32,
+		C.addressOf(stdinBytes[0]),
+		stdinBytes.count as Int64
+	) as Int
+}

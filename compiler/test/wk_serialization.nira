@@ -1,4 +1,5 @@
-import Serialization.Wk
+import Marshall.Wk
+import Process
 
 class NonWkDummy {
 	var x Int
@@ -10,7 +11,7 @@ class NonWkDummy {
 func assertTrue(cond Bool, msg String) {
 	if !cond {
 		print("FAIL: \{msg}")
-		OS.exit(1)
+		Process.exit(1)
 	}
 }
 
@@ -30,7 +31,7 @@ func testBasicExample() {
 
 	var parsed = parse(src) or {
 		print("FAIL basic parse: \{error.message}")
-		OS.exit(1)
+		Process.exit(1)
 		return
 	}
 	assertTrue(parsed is [String: Any], "basic root is map")
@@ -55,12 +56,12 @@ func testBasicExample() {
 
 	var composed = compose(parsed, true) or {
 		print("FAIL basic compose: \{error.message}")
-		OS.exit(1)
+		Process.exit(1)
 		return
 	}
 	var reparsed = parse(composed) or {
 		print("FAIL basic reparse: \{error.message}")
-		OS.exit(1)
+		Process.exit(1)
 		return
 	}
 	assertTrue(reparsed is [String: Any], "reparsed is map")
@@ -82,7 +83,7 @@ func testCompactExamples() {
 
 	var parsed = parse(src) or {
 		print("FAIL compact parse: \{error.message}")
-		OS.exit(1)
+		Process.exit(1)
 		return
 	}
 	assertTrue(parsed is [String: Any], "compact root is map")

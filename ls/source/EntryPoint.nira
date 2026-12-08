@@ -1,7 +1,9 @@
-import Nira.Platform
+import Disk
+import IO
+import Conv
 import Nira.Parser
 import Nira.Analyzer
-import Serialization.Json
+import Marshall.Json
 import LspWorkspace
 import LspSupport
 
@@ -34,8 +36,8 @@ class _LspServer {
 			return
 		}
 		var header = "Content-Length: \{body.count}\r\n\r\n"
-		OS.writeStdout(header)
-		OS.writeStdout(body)
+		IO.writeStdout(header)
+		IO.writeStdout(body)
 	}
 
 	func _sendResponse(id Any, result Any) {
@@ -72,7 +74,7 @@ class _LspServer {
 	func _readMessage() String? {
 		var contentLength = -1
 		while true {
-			var line = OS.readStdinLine()
+			var line = IO.readStdinLine()
 			if line.count == 0 {
 				return null
 			}
@@ -92,13 +94,13 @@ class _LspServer {
 				while start < numPart.count && (numPart[start] == ' ' || numPart[start] == '\t') {
 					start += 1
 				}
-				contentLength = OS.parseInt(numPart.slice(start, numPart.count))
+				contentLength = Conv.parseInt(numPart.slice(start, numPart.count))
 			}
 		}
 		if contentLength <= 0 {
 			return null
 		}
-		var body = OS.readStdinBytes(contentLength)
+		var body = IO.readStdinBytes(contentLength)
 		if body.count == 0 {
 			return null
 		}
@@ -106,7 +108,7 @@ class _LspServer {
 	}
 
 	func _getPkgContext(filePath String) LspPkgContext {
-		var key = if filePath.count > 0: getParentDirectory(filePath) else: _rootDir
+		var key = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: _rootDir
 		if key.count == 0 { key = _rootDir }
 		if _pkgCache.has(key) {
 			return _pkgCache[key]
@@ -314,7 +316,7 @@ class _LspServer {
 	}
 
 	func _dispatch(rawJson String) Int {
-		var msg = Serialization.Json.parse(rawJson) or {
+		var msg = Marshall.Json.parse(rawJson) or {
 			return 0
 		}
 		if !(msg is [String: Any]) { return 0 }

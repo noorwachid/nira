@@ -1,3 +1,5 @@
+import Process
+
 func makePair(a Int, b String) (Int, String) {
 	return (a, b)
 }
@@ -12,26 +14,26 @@ gx, gy = (20, "updated")
 func main() {
 	if gx != 20 || gy != "updated" {
 		print("FAIL top-level unpack")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	var packed (Int, String) = (1, "hello")
 	var x, y = packed
 	if x != 1 || y != "hello" {
 		print("FAIL basic var unpack")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	x, y = (2, "world")
 	if x != 2 || y != "world" {
 		print("FAIL unpack assign")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	x, y = makePair(99, "pair")
 	if x != 99 || y != "pair" {
 		print("FAIL call unpack")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	var a = 5
@@ -39,20 +41,20 @@ func main() {
 	a, b = (b, a)
 	if a != 9 || b != 5 {
 		print("FAIL swap unpack")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	var t0, _, t2 = makeTriple()
 	if t0 != 42 || t2 != true {
 		print("FAIL wildcard unpack")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	var pt (px Int, py Int) = (px: 3, py: 4)
 	var p1, p2 = pt
 	if p1 != 3 || p2 != 4 {
 		print("FAIL named tuple unpack")
-		OS.exit(1)
+		Process.exit(1)
 	}
 
 	print("TUPLE UNPACK PASSED")

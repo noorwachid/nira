@@ -1,0 +1,51 @@
+foreign C {
+	func nira_io_write_stdout(data C.Pointer<Byte>, len Int64)
+	func nira_io_write_stderr(data C.Pointer<Byte>, len Int64)
+	func nira_io_read_stdin_line(outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_io_read_stdin_bytes(count Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_io_byte_at(ptr C.Pointer<Byte>, idx Int64) Byte
+	func nira_io_free(ptr C.AnyPointer)
+	func nira_io_open(path C.Pointer<Byte>, mode Int32) Int64
+	func nira_io_close(fd Int64)
+	func nira_io_read(fd Int64, buf ByteArray) Int64
+	func nira_io_write(fd Int64, buf ByteArray, count Int64) Int64
+	func nira_io_write_raw(fd Int64, data C.Pointer<Byte>, len Int64) Int64
+	func nira_io_enqueue_descriptor(fd Int64, isWrite Int32, sm Any)
+	func nira_io_dequeue_descriptor(fd Int64)
+}
+
+func toCStringBytes(s String) [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < s.count {
+		out.append(s[i])
+		i += 1
+	}
+	out.append(0 as Byte)
+	return out
+}
+
+func toRawBytes(s String) [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < s.count {
+		out.append(s[i])
+		i += 1
+	}
+	return out
+}
+
+func readAndFreeBytes(ptr C.Pointer<Byte>, len Int) String {
+	if ptr == null || len <= 0 {
+		if ptr != null { nira_io_free(ptr as C.AnyPointer) }
+		return ""
+	}
+	var out = ""
+	var i = 0
+	while i < len {
+		out.appendByte(nira_io_byte_at(ptr, i as Int64))
+		i += 1
+	}
+	nira_io_free(ptr as C.AnyPointer)
+	return out
+}

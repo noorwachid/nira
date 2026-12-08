@@ -1,0 +1,19 @@
+(
+	id: "Process",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Process.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_process_shim.c",
+				],
+			),
+		),
+	),
+)

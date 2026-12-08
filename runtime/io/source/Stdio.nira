@@ -1,0 +1,24 @@
+func writeStdout(text String) {
+	if text.count == 0 { return }
+	var data = toRawBytes(text)
+	nira_io_write_stdout(C.addressOf(data[0]), data.count as Int64)
+}
+
+func writeStderr(text String) {
+	if text.count == 0 { return }
+	var data = toRawBytes(text)
+	nira_io_write_stderr(C.addressOf(data[0]), data.count as Int64)
+}
+
+func readStdinLine() String {
+	var outLen Int64 = 0 as Int64
+	var ptr = nira_io_read_stdin_line(C.addressOf(outLen))
+	return readAndFreeBytes(ptr, outLen as Int)
+}
+
+func readStdinBytes(count Int) String {
+	if count <= 0 { return "" }
+	var outLen Int64 = 0 as Int64
+	var ptr = nira_io_read_stdin_bytes(count as Int64, C.addressOf(outLen))
+	return readAndFreeBytes(ptr, outLen as Int)
+}

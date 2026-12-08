@@ -1,3 +1,5 @@
+import Process
+
 var _x Int = 10
 
 func _private(v Int) Int {
@@ -36,7 +38,7 @@ func main() {
 	var total = _private(a.getSecret() + b.value)
 	if total != 58 {
 		print("FAIL visibility: \{total}")
-		OS.exit(1)
+		Process.exit(1)
 	}
 	print("VISIBILITY PASSED")
 }

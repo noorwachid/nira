@@ -1,4 +1,4 @@
-import OS
+import IO
 
 class BoxedVal {
     var x Int
@@ -30,6 +30,6 @@ func main() {
     ht["a"] = 5
     ht.remove("a")
 
-    OS.writeStdout("\{msg} arr0=\{arr[0]} len=\{arr.count} sh=\{shared.count}\n")
+    IO.writeStdout("\{msg} arr0=\{arr[0]} len=\{arr.count} sh=\{shared.count}\n")
 }
 main()

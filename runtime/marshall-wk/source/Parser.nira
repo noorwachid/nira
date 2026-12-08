@@ -1,4 +1,4 @@
-import OS
+import Conv
 
 class WkError: Error {
 	var offset Int
@@ -239,10 +239,10 @@ class _WkParser {
 			}
 		}
 		if isFloat {
-			var v Any = OS.parseFloat(clean)
+			var v Any = Conv.parseFloat(clean)
 			return v
 		}
-		var v Any = OS.parseInt(clean)
+		var v Any = Conv.parseInt(clean)
 		return v
 	}
 

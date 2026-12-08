@@ -1,3 +1,5 @@
+import Process
+
 func stepOne() Promise<Void> {
 	print("step 1")
 }
@@ -14,7 +16,7 @@ func stepTwo(shouldFail Bool) Promise<Void> {
 func main() {
 	await stepTwo(false) or {
 		print("FAIL unexpected: \{error.message}")
-		OS.exit(1)
+		Process.exit(1)
 		return
 	}
 	await stepTwo(true) or {
@@ -23,7 +25,7 @@ func main() {
 		return
 	}
 	print("FAIL expected error")
-	OS.exit(1)
+	Process.exit(1)
 }
 
 main()

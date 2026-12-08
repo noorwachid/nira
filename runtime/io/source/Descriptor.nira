@@ -1,0 +1,47 @@
+enum OpenMode {
+	read
+	write
+	readWrite
+	append
+}
+
+enum IoEvent {
+	read
+	write
+}
+
+func open(path String, mode OpenMode) Int {
+	var p = toCStringBytes(path)
+	var m Int32 = 0 as Int32
+	if mode == OpenMode.write { m = 1 as Int32 }
+	else if mode == OpenMode.readWrite { m = 2 as Int32 }
+	else if mode == OpenMode.append { m = 3 as Int32 }
+	return nira_io_open(C.addressOf(p[0]), m) as Int
+}
+
+func close(fd Int) {
+	nira_io_close(fd as Int64)
+}
+
+func read(fd Int, buf ByteArray) Int {
+	return nira_io_read(fd as Int64, buf) as Int
+}
+
+func write(fd Int, buf ByteArray, count Int) Int {
+	return nira_io_write(fd as Int64, buf, count as Int64) as Int
+}
+
+func writeString(fd Int, data String) Int {
+	if data.count == 0 { return 0 }
+	var raw = toRawBytes(data)
+	return nira_io_write_raw(fd as Int64, C.addressOf(raw[0]), raw.count as Int64) as Int
+}
+
+func enqueueDescriptor(fd Int, event IoEvent, sm Any) {
+	var isWrite Int32 = if event == IoEvent.write: 1 as Int32 else: 0 as Int32
+	nira_io_enqueue_descriptor(fd as Int64, isWrite, sm)
+}
+
+func dequeueDescriptor(fd Int) {
+	nira_io_dequeue_descriptor(fd as Int64)
+}

@@ -1,0 +1,296 @@
+import IO
+import Conv
+
+func readFile(path String) [Byte] {
+	var p = toCStringBytes(path)
+	var outLen Int64 = 0 as Int64
+	var ptr = nira_disk_read_file(C.addressOf(p[0]), C.addressOf(outLen))
+	var out [Byte] = []
+	if ptr == null { return out }
+	var n = outLen as Int
+	var i = 0
+	while i < n {
+		out.append(nira_disk_byte_at(ptr, i as Int64))
+		i += 1
+	}
+	nira_disk_free(ptr as C.AnyPointer)
+	return out
+}
+
+func writeFile(path String, data [Byte]) Bool {
+	var p = toCStringBytes(path)
+	if data.count == 0 {
+		var dummy Byte = 0 as Byte
+		return nira_disk_write_file(C.addressOf(p[0]), C.addressOf(dummy), 0 as Int64) != (0 as Int32)
+	}
+	return nira_disk_write_file(C.addressOf(p[0]), C.addressOf(data[0]), data.count as Int64) != (0 as Int32)
+}
+
+func readTextFile(path String) String {
+	var bytes = readFile(path)
+	if bytes.count == 0 { return "" }
+	return Conv.bytesToString(bytes)
+}
+
+func writeTextFile(path String, content String) Bool {
+	var data [Byte] = []
+	var i = 0
+	while i < content.count {
+		data.append(content[i])
+		i += 1
+	}
+	return writeFile(path, data)
+}
+
+func removeFile(path String) Bool {
+	var p = toCStringBytes(path)
+	return nira_disk_remove_file(C.addressOf(p[0])) != (0 as Int32)
+}
+
+class AsyncTextFileReader: AsyncStateMachine<String> {
+	var _content String
+	var _path String
+	var _fd Int
+	var _buffer ByteArray
+
+	create(path String) {
+		_content = ""
+		_path = path
+		_fd = IO.open(path, IO.OpenMode.read)
+		_buffer = ByteArray(16 * 1024)
+
+		if _fd == -1 {
+			reject("failed to open path: \{_path}")
+			return
+		}
+
+		IO.enqueueDescriptor(_fd, IO.IoEvent.read, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			IO.dequeueDescriptor(_fd)
+			IO.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		var n = IO.read(_fd, _buffer)
+		if n == -2 { return }
+		if n == 0 {
+			_close()
+			resolve(_content)
+			return
+		}
+		if n < 0 {
+			_close()
+			reject("failed to read path: \{_path}")
+			return
+		}
+		_content.appendBytes(_buffer, n)
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+class AsyncFileReader: AsyncStateMachine<[Byte]> {
+	var _content String
+	var _path String
+	var _fd Int
+	var _buffer ByteArray
+
+	create(path String) {
+		_content = ""
+		_path = path
+		_fd = IO.open(path, IO.OpenMode.read)
+		_buffer = ByteArray(16 * 1024)
+
+		if _fd == -1 {
+			reject("failed to open path: \{_path}")
+			return
+		}
+
+		IO.enqueueDescriptor(_fd, IO.IoEvent.read, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			IO.dequeueDescriptor(_fd)
+			IO.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		var n = IO.read(_fd, _buffer)
+		if n == -2 { return }
+		if n == 0 {
+			_close()
+			var out [Byte] = []
+			var i = 0
+			while i < _content.count {
+				out.append(_content[i])
+				i += 1
+			}
+			resolve(out)
+			return
+		}
+		if n < 0 {
+			_close()
+			reject("failed to read path: \{_path}")
+			return
+		}
+		_content.appendBytes(_buffer, n)
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+class AsyncTextFileWriter: AsyncStateMachine<Bool> {
+	var _data String
+	var _path String
+	var _fd Int
+	var _offset Int
+
+	create(path String, content String) {
+		_data = content
+		_path = path
+		_offset = 0
+		_fd = IO.open(path, IO.OpenMode.write)
+
+		if _fd == -1 {
+			reject("failed to open for write: \{_path}")
+			return
+		}
+
+		IO.enqueueDescriptor(_fd, IO.IoEvent.write, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			IO.dequeueDescriptor(_fd)
+			IO.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		if _offset >= _data.count {
+			_close()
+			resolve(true)
+			return
+		}
+		var chunk = _data.slice(_offset, _data.count)
+		var written = IO.writeString(_fd, chunk)
+		if written == -2 { return }
+		if written < 0 {
+			_close()
+			reject("failed to write path: \{_path}")
+			return
+		}
+		_offset += written
+		if _offset >= _data.count {
+			_close()
+			resolve(true)
+		}
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+class AsyncFileWriter: AsyncStateMachine<Bool> {
+	var _data String
+	var _path String
+	var _fd Int
+	var _offset Int
+
+	create(path String, data [Byte]) {
+		_data = Conv.bytesToString(data)
+		_path = path
+		_offset = 0
+		_fd = IO.open(path, IO.OpenMode.write)
+
+		if _fd == -1 {
+			reject("failed to open for write: \{_path}")
+			return
+		}
+
+		IO.enqueueDescriptor(_fd, IO.IoEvent.write, self)
+	}
+
+	func _close() {
+		if _fd != -1 {
+			IO.dequeueDescriptor(_fd)
+			IO.close(_fd)
+			_fd = -1
+		}
+	}
+
+	override func cancel() {
+		_close()
+	}
+
+	override func onReady() {
+		if _offset >= _data.count {
+			_close()
+			resolve(true)
+			return
+		}
+		var chunk = _data.slice(_offset, _data.count)
+		var written = IO.writeString(_fd, chunk)
+		if written == -2 { return }
+		if written < 0 {
+			_close()
+			reject("failed to write path: \{_path}")
+			return
+		}
+		_offset += written
+		if _offset >= _data.count {
+			_close()
+			resolve(true)
+		}
+	}
+
+	destroy {
+		_close()
+	}
+}
+
+func readFileAsync(path String) Promise<[Byte]> {
+	var bytes = await AsyncFileReader(path)!
+	return bytes
+}
+
+func writeFileAsync(path String, data [Byte]) Promise<Bool> {
+	var ok = await AsyncFileWriter(path, data)!
+	return ok
+}
+
+func readTextFileAsync(path String) Promise<String> {
+	var text = await AsyncTextFileReader(path)!
+	return text
+}
+
+func writeTextFileAsync(path String, content String) Promise<Bool> {
+	var ok = await AsyncTextFileWriter(path, content)!
+	return ok
+}

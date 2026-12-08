@@ -1,3 +1,4 @@
+import Disk
 import Nira.Platform
 import Nira.Parser
 import Nira.Analyzer
@@ -5,13 +6,11 @@ import Nira.Package
 
 class LspPkgContext {
 	var pkgDir String
-	var repoDirs [String]
-	var packageRoots [String: String]
+	var sourceSpecs [SourceFileSpec]
 
 	create() {
 		self.pkgDir = ""
-		self.repoDirs = []
-		self.packageRoots = [:]
+		self.sourceSpecs = []
 	}
 }
 
@@ -40,10 +39,10 @@ func _findNearestPackageWk(startDir String) (pkgDir String, wkPath String) {
 	var depth = 0
 	while cur.count > 0 && depth < 16 {
 		var cand = joinPackagePath(cur, "package.wk")
-		if OS.getFileModifiedTime(cand) >= 0 {
+		if Disk.isFile(cand) {
 			return (pkgDir: cur, wkPath: cand)
 		}
-		var parent = getParentDirectory(cur)
+		var parent = Disk.getParentDirectoryPath(cur)
 		if parent.count == 0 || parent == cur { break }
 		cur = parent
 		depth += 1
@@ -66,7 +65,7 @@ func _resolveDepsRecursive(
 		var depDir = ""
 		if cache.has(depId) {
 			var cachedDir = cache[depId]
-			if OS.getFileModifiedTime(joinPackagePath(cachedDir, "package.wk")) >= 0 {
+			if Disk.isFile(joinPackagePath(cachedDir, "package.wk")) {
 				depDir = cachedDir
 			}
 		}
@@ -82,23 +81,22 @@ func _resolveDepsRecursive(
 		var depManifest = parsePackageWkFile(depWk, depDir) or {
 			continue
 		}
-		if depManifest.sources.count > 0 {
-			var depSrc = joinPackagePath(depDir, depManifest.sources[0])
-			out.packageRoots[depId] = depSrc
-		}
 		var subRepos [String] = []
 		for r in searchRepos { subRepos.append(r) }
 		for r in depManifest.repositories {
 			subRepos.append(joinPackagePath(depDir, r))
 		}
 		cache = _resolveDepsRecursive(depManifest, subRepos, visited, cache, out)
+		for pf in collectPackageSourceFiles(depManifest) {
+			out.sourceSpecs.append(SourceFileSpec(pf.filePath, pf.modulePath))
+		}
 	}
 	return cache
 }
 
 func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
 	var out = LspPkgContext()
-	var startDir = if filePath.count > 0: getParentDirectory(filePath) else: rootDir
+	var startDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: rootDir
 	if startDir.count == 0 { startDir = rootDir }
 	if startDir.count == 0 { return out }
 
@@ -114,28 +112,20 @@ func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
 	}
 
 	var searchRepos [String] = []
-	for s in manifest.sources {
-		var sp = joinPackagePath(found.pkgDir, s)
-		if isDirectory(sp) {
-			searchRepos.append(sp)
-			out.repoDirs.append(sp)
-		} else {
-			var spDir = getParentDirectory(sp)
-			if spDir.count > 0 && isDirectory(spDir) {
-				searchRepos.append(spDir)
-				out.repoDirs.append(spDir)
-			}
-		}
-	}
 	for r in manifest.repositories {
-		var rp = joinPackagePath(found.pkgDir, r)
-		searchRepos.append(rp)
-		out.repoDirs.append(rp)
+		searchRepos.append(joinPackagePath(found.pkgDir, r))
+	}
+	var platform = createPlatform()
+	for dr in platform.getDefaultRuntimeRepositories() {
+		searchRepos.append(dr)
 	}
 
 	var visited [String: Bool] = [:]
 	var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
 	_resolveDepsRecursive(manifest, searchRepos, visited, vendorCache, out)
+	for pf in collectPackageSourceFiles(manifest) {
+		out.sourceSpecs.append(SourceFileSpec(pf.filePath, pf.modulePath))
+	}
 	return out
 }
 
@@ -192,31 +182,28 @@ func lspAnalyzeDocument(
 		return LspAnalyzedDoc([], [])
 	}
 
-	var baseDir = if filePath.count > 0: getParentDirectory(filePath) else: pkgCtx.pkgDir
-	var inputs [ModuleSourceInput] = [ModuleSourceInput(filePath, node, [])]
-
-	if baseDir.count > 0 && isDirectory(baseDir) {
-		var entries = OS.listDirectory(baseDir)
-		for entry in entries {
-			if !entry.endsWith(".nira") { continue }
-			var sibPath = joinPackagePath(baseDir, entry)
-			if sibPath == filePath { continue }
-			var sibBytes = OS.readFile(sibPath)
-			if sibBytes.count == 0 { continue }
-			var sibNode = Nira.Parser.parse(sibBytes, false)
-			if sibNode != null {
-				inputs.append(ModuleSourceInput(sibPath, sibNode, []))
-			}
+	var baseDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: pkgCtx.pkgDir
+	var activeModPath [String] = []
+	var otherSpecs [SourceFileSpec] = []
+	for sp in pkgCtx.sourceSpecs {
+		if sp.filePath == filePath {
+			activeModPath = sp.modulePath
+		} else {
+			otherSpecs.append(sp)
 		}
+	}
+
+	var inputs [ModuleSourceInput] = [ModuleSourceInput(filePath, node, activeModPath)]
+	var otherParsed = loadAndParseSourcesAsync(otherSpecs)
+	for op in otherParsed {
+		inputs.append(op)
 	}
 
 	var modRes = analyzeModuleWithDiagnostics(
 		inputs,
 		baseDir,
 		AstStage.typeCheck,
-		null,
-		pkgCtx.repoDirs,
-		pkgCtx.packageRoots
+		null
 	)
 
 	var srcs [Source] = []

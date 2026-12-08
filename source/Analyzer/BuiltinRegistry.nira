@@ -82,27 +82,6 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	baSym.declNode = ClassDecl(br, "ByteArray", [], false, null, [baCtor])
 	_addTypeFieldHelper(ctx, baSym, "count", ctx.typeInt)
 
-	# OpenMode & IoEvent enums
-	var openModeType = UnitType("OpenMode")
-	var openModeSym = _addBuiltinTypeHelper(ctx, "OpenMode", openModeType)
-	openModeSym.kind = SymbolKind.enum
-	for mName in ["read", "write", "readWrite", "append"] {
-		var em = SymbolInfo(mName, SymbolKind.enumMember, br)
-		em.type = openModeType
-		em.ownerTypeName = "OpenMode"
-		if openModeSym.memberScope != null { openModeSym.memberScope.define(em) }
-	}
-
-	var ioEventType = UnitType("IoEvent")
-	var ioEventSym = _addBuiltinTypeHelper(ctx, "IoEvent", ioEventType)
-	ioEventSym.kind = SymbolKind.enum
-	for mName in ["read", "write"] {
-		var em = SymbolInfo(mName, SymbolKind.enumMember, br)
-		em.type = ioEventType
-		em.ownerTypeName = "IoEvent"
-		if ioEventSym.memberScope != null { ioEventSym.memberScope.define(em) }
-	}
-
 	# AsyncStateMachine<T> & Promise<T>
 	_registerAsyncStateMachineBuiltin(ctx, br)
 
@@ -234,45 +213,12 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	ctx.getOrCreateModuleScope(["C", "StandardLibrary"])
 	ctx.getOrCreateModuleScope(["Nira", "Packaging"])
 
-	# OS module
-	var osPath = ["OS"]
-	var osScope = ctx.getOrCreateModuleScope(osPath)
-	var strArrT = GenericType(UnitType("Array"), [ctx.typeString])
-	var byteArrT = GenericType(UnitType("Array"), [ctx.typeByte])
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "getArgv", [], strArrT)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "readFile", [ctx.typeString], byteArrT)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "writeFile", [ctx.typeString, ctx.typeString], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "isDirectory", [ctx.typeString], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "createDirectory", [ctx.typeString], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "removeDirectory", [ctx.typeString], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "setWorkingDirectory", [ctx.typeString], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "getWorkingDirectory", [], ctx.typeString)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "execute", [ctx.typeString, strArrT], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "getFileModifiedTime", [ctx.typeString], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "listDirectory", [ctx.typeString], strArrT)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "getEnv", [ctx.typeString], ctx.typeString)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "isExecutable", [ctx.typeString], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "compileC", [ctx.typeString, ctx.typeString, ctx.typeString, strArrT], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "compileCWithFlags", [ctx.typeString, ctx.typeString, ctx.typeString, strArrT, strArrT], ctx.typeBool)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "writeStderr", [ctx.typeString], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "writeStdout", [ctx.typeString], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "readStdinLine", [], ctx.typeString)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "readStdinBytes", [ctx.typeInt], ctx.typeString)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "exit", [ctx.typeInt], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "bytesToString", [byteArrT], ctx.typeString)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "byteToString", [ctx.typeByte], ctx.typeString)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "parseInt", [ctx.typeString], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "parseFloat", [ctx.typeString], ctx.typeFloat)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "open", [ctx.typeString, UnitType("OpenMode")], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "close", [ctx.typeInt], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "read", [ctx.typeInt, UnitType("ByteArray")], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "write", [ctx.typeInt, UnitType("ByteArray"), ctx.typeInt], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "writeString", [ctx.typeInt, ctx.typeString], ctx.typeInt)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "enqueueDescriptor", [ctx.typeInt, UnitType("IoEvent"), ctx.typeAny], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "dequeueDescriptor", [ctx.typeInt], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "_asyncNotifySettled", [ctx.typeAny], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "_asyncSetWaiter", [ctx.typeAny, ctx.typeAny], ctx.typeVoid)
-	_addModuleBuiltinFunc(ctx, osScope, osPath, "_asyncRunBlocking", [ctx.typeAny], ctx.typeVoid)
+	# Internal async runtime hooks (used by compiler async lowering)
+	var asyncPath = ["__Async"]
+	var asyncScope = ctx.getOrCreateModuleScope(asyncPath)
+	_addModuleBuiltinFunc(ctx, asyncScope, asyncPath, "_notifySettled", [ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, asyncScope, asyncPath, "_setWaiter", [ctx.typeAny, ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, asyncScope, asyncPath, "_runBlocking", [ctx.typeAny], ctx.typeVoid)
 }
 
 func _registerAsyncStateMachineBuiltin(ctx AnalyzerContext, br Range) {
@@ -311,7 +257,7 @@ func _registerAsyncStateMachineBuiltin(ctx AnalyzerContext, br Range) {
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, false)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "hasValue"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "resultValue"), ID(br, "val")),
-		Call(br, MemberAccess(br, ID(br, "OS"), "_asyncNotifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+		Call(br, MemberAccess(br, ID(br, "__Async"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	])
 	var mResolve = FuncDecl(br, "resolve", [], [FuncParam(br, "val", tLit, null)], voidLit, false, false, false, mResolveBody)
 
@@ -320,7 +266,7 @@ func _registerAsyncStateMachineBuiltin(ctx AnalyzerContext, br Range) {
 		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), Call(br, ID(br, "Error"), [ID(br, "msg")])),
-		Call(br, MemberAccess(br, ID(br, "OS"), "_asyncNotifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+		Call(br, MemberAccess(br, ID(br, "__Async"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	])
 	var mReject = FuncDecl(br, "reject", [], [FuncParam(br, "msg", strLit, null)], voidLit, false, false, false, mRejectBody)
 
@@ -329,7 +275,7 @@ func _registerAsyncStateMachineBuiltin(ctx AnalyzerContext, br Range) {
 		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "err")),
-		Call(br, MemberAccess(br, ID(br, "OS"), "_asyncNotifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+		Call(br, MemberAccess(br, ID(br, "__Async"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	])
 	var mRejectErr = FuncDecl(br, "rejectError", [], [FuncParam(br, "err", errLit, null)], voidLit, false, false, false, mRejectErrBody)
 
@@ -349,7 +295,7 @@ func _registerAsyncStateMachineBuiltin(ctx AnalyzerContext, br Range) {
 
 	var mRunBlockingBody = Block(br, [
 		If(br, UnOp(br, Op.logicNot, MemberAccess(br, ID(br, "self"), "isSettled")), Block(br, [
-			Call(br, MemberAccess(br, ID(br, "OS"), "_asyncRunBlocking"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+			Call(br, MemberAccess(br, ID(br, "__Async"), "_runBlocking"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 		]), null),
 		Return(br, ErrorPropagate(br, Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), []))),
 	])

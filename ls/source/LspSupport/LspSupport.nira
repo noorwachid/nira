@@ -1,4 +1,3 @@
-import Nira.Platform
 import Nira.Parser
 import Nira.Analyzer
 import LspWorkspace
@@ -483,17 +482,6 @@ func _addBuiltinItemsForType(typeName String) [Any] {
 		items.append(m2)
 		items.append(m3)
 		return items
-	}
-	if clean == "OS" {
-		var osFuncs = [
-			"writeStdout", "writeStderr", "readStdinLine", "readStdinBytes",
-			"readFile", "writeFile", "getArgv", "parseInt", "parseFloat",
-			"exit", "getFileModifiedTime", "listDirectory", "createDirectory", "removeFile",
-		]
-		for name in osFuncs {
-			var m [String: Any] = ["label": name, "kind": 3, "detail": "OS.\{name}"]
-			items.append(m)
-		}
 	}
 	return items
 }

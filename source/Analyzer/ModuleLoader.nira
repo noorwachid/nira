@@ -1,126 +1,70 @@
-import Platform
+import Disk
+import IO
 import Parser
 
-func _findModuleDirInRoots(searchRoots [String], impPath [String]) String {
-	for rootDir in searchRoots {
-		if rootDir.count == 0 { continue }
-		var modDir = rootDir
-		for p in impPath {
-			if !modDir.endsWith("/") && !modDir.endsWith("\\") {
-				modDir.append("/")
-			}
-			modDir.append(p)
-		}
-		if isDirectory(modDir) {
-			return modDir
-		}
+struct SourceFileSpec {
+	var filePath String
+	var modulePath [String]
+
+	create(filePath String = "", modulePath [String] = []) {
+		self.filePath = filePath
+		self.modulePath = modulePath
 	}
-	return ""
 }
 
-func _findModuleDirInPackageRoots(packageRoots [String: String], impPath [String]) String {
-	if impPath.count == 0 { return "" }
-	var rootId = impPath[0]
-	if !packageRoots.has(rootId) { return "" }
-	var modDir = packageRoots[rootId]
-	var i = 1
-	while i < impPath.count {
-		if !modDir.endsWith("/") && !modDir.endsWith("\\") {
-			modDir.append("/")
+func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
+	var results [ModuleSourceInput] = []
+	var batchSize = 64
+	var idx = 0
+	while idx < specs.count {
+		var end = idx + batchSize
+		if end > specs.count { end = specs.count }
+
+		var loaders [Disk.AsyncFileReader] = []
+		var j = idx
+		while j < end {
+			var sp = specs[j]
+			loaders.append(Disk.AsyncFileReader(sp.filePath))
+			j += 1
 		}
-		modDir.append(impPath[i])
-		i += 1
+
+		var k = 0
+		while k < loaders.count {
+			var sp = specs[idx + k]
+			var bytes = await loaders[k] or {
+				IO.writeStderr("error: \{error.message}\n")
+				results.append(ModuleSourceInput(sp.filePath, null, sp.modulePath))
+				k += 1
+				continue
+			}
+			var ast = if bytes.count > 0: parse(bytes, false) else: null
+			if ast != null {
+				results.append(ModuleSourceInput(sp.filePath, ast, sp.modulePath))
+			}
+			k += 1
+		}
+
+		idx = end
 	}
-	if isDirectory(modDir) {
-		return modDir
-	}
-	return ""
+	return results
 }
 
-func _findLoadedModuleByDir(ctx AnalyzerContext, modDir String) ModuleEntry? {
-	for entry in ctx.loadedModules {
-		if entry.filePaths.count > 0 && getParentDirectory(entry.filePaths[0]) == modDir {
-			return entry
-		}
-	}
-	return null
-}
-
-func loadImportedModulesFromAst(
-	ctx AnalyzerContext,
-	root Node?,
-	baseDir String,
-	repoDirs [String] = [],
-	packageRoots [String: String] = [:],
-	currentPkgRoot String = "",
-	currentPkgId String = ""
-) {
-	if (baseDir.count == 0 && repoDirs.count == 0 && packageRoots.count == 0 && currentPkgRoot.count == 0) || root == null || !(root is Source) { return }
-
-	var searchRoots [String] = []
-	if baseDir.count > 0 {
-		searchRoots.append(baseDir)
-	}
-	for r in repoDirs {
-		if r.count > 0 {
-			searchRoots.append(r)
-		}
-	}
-
-	var src = root as Source
-	for stmt in src.body {
-		if !(stmt is Import) { continue }
-		var imp = stmt as Import
-		var modKey = ctx.joinModulePath(imp.path)
-		if ctx.moduleScopes.has(modKey) { continue }
-
-		var subPkgRoot = currentPkgRoot
-		var subPkgId = currentPkgId
-		var canonPath [String] = imp.path
-		var modDir = _findModuleDirInPackageRoots(packageRoots, imp.path)
-		if modDir.count > 0 {
-			subPkgId = imp.path[0]
-			subPkgRoot = packageRoots[subPkgId]
-		} else if currentPkgRoot.count > 0 {
-			modDir = _findModuleDirInRoots([currentPkgRoot], imp.path)
-			if modDir.count > 0 && currentPkgId.count > 0 {
-				var cp [String] = [currentPkgId]
-				for p in imp.path { cp.append(p) }
-				canonPath = cp
-			}
-		}
-		if modDir.count == 0 {
-			modDir = _findModuleDirInRoots(searchRoots, imp.path)
-		}
-		if modDir.count == 0 { continue }
-
-		var existing = _findLoadedModuleByDir(ctx, modDir)
-		if existing != null {
-			ctx.moduleScopes[modKey] = existing.scope
-			continue
-		}
-
-		var niraFiles = listNiraFilesInDir(modDir)
-		var modScope = ctx.getOrCreateModuleScope(canonPath)
-		var canonKey = ctx.joinModulePath(canonPath)
-		if modKey != canonKey {
-			ctx.moduleScopes[modKey] = modScope
-		}
-		var entry = ModuleEntry(canonKey, canonPath, modScope)
-
-		for f in niraFiles {
-			var content = readFile(f)
-			if content.count == 0 { continue }
-			var modAst = parse(content, false)
-			if modAst != null {
-				entry.astRoots.append(modAst)
-				entry.filePaths.append(f)
-			}
-		}
-
-		ctx.loadedModules.append(entry)
-		for a in entry.astRoots {
-			loadImportedModulesFromAst(ctx, a, baseDir, repoDirs, packageRoots, subPkgRoot, subPkgId)
+func registerPreloadedModules(ctx AnalyzerContext, moduleFiles [ModuleSourceInput]) {
+	var entryByKey [String: Int] = [:]
+	for mf in moduleFiles {
+		if mf.root == null || mf.modulePath.count == 0 { continue }
+		var key = ctx.joinModulePath(mf.modulePath)
+		if entryByKey.has(key) {
+			var entry = ctx.loadedModules[entryByKey[key]]
+			entry.astRoots.append(mf.root)
+			entry.filePaths.append(mf.filePath)
+		} else {
+			var modScope = ctx.getOrCreateModuleScope(mf.modulePath)
+			var entry = ModuleEntry(key, mf.modulePath, modScope)
+			entry.astRoots.append(mf.root)
+			entry.filePaths.append(mf.filePath)
+			entryByKey[key] = ctx.loadedModules.count
+			ctx.loadedModules.append(entry)
 		}
 	}
 }

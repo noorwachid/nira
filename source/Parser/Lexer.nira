@@ -1,3 +1,5 @@
+import Conv
+
 enum TokenKind {
 	invalid,
 
@@ -699,7 +701,7 @@ class Lexer {
 
 func lex(content [Byte]) [Token] {
 	var l = Lexer()
-	l.setSource(OS.bytesToString(content))
+	l.setSource(Conv.bytesToString(content))
 	while l.inBound() {
 		l.parseOne()
 	}
