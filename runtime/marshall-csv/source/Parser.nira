@@ -1,0 +1,150 @@
+class CsvError: Error {
+	var offset Int
+	var line Int
+	var column Int
+
+	create(message String, offset Int = -1, line Int = 1, column Int = 1) {
+		self.message = message
+		self.offset = offset
+		self.line = line
+		self.column = column
+	}
+}
+
+class _CsvParser {
+	var _input String
+	var _pos Int
+	var _line Int
+	var _col Int
+	var _delimiter Byte
+	var _quote Byte
+
+	create(input String, delimiter Byte, quote Byte) {
+		_input = input
+		_pos = 0
+		_line = 1
+		_col = 1
+		_delimiter = delimiter
+		_quote = quote
+	}
+
+	func _isAtEnd() Bool {
+		return _pos >= _input.count
+	}
+
+	func _peek() Byte {
+		if _pos >= _input.count { return 0 }
+		return _input[_pos]
+	}
+
+	func _advance() Byte {
+		var b = _input[_pos]
+		_pos += 1
+		if b == '\n' {
+			_line += 1
+			_col = 1
+		} else {
+			_col += 1
+		}
+		return b
+	}
+
+	func _fail(msg String) CsvError {
+		return CsvError("\{msg} at line \{_line}, column \{_col}", _pos, _line, _col)
+	}
+
+	func _parseQuotedField() String! {
+		# Consume opening quote
+		_advance()
+		var out = ""
+		while !_isAtEnd() {
+			var b = _advance()
+			if b == _quote {
+				if !_isAtEnd() && _peek() == _quote {
+					_advance()
+					out.appendByte(_quote)
+				} else {
+					return out
+				}
+			} else {
+				out.appendByte(b)
+			}
+		}
+		return CsvError("unterminated quoted field at line \{_line}, column \{_col}", _pos, _line, _col)
+	}
+
+	func _parseUnquotedField() String! {
+		var out = ""
+		while !_isAtEnd() {
+			var b = _peek()
+			if b == _delimiter || b == '\n' || b == '\r' {
+				break
+			}
+			if b == _quote {
+				return CsvError("unexpected quote in unquoted field at line \{_line}, column \{_col}", _pos, _line, _col)
+			}
+			_advance()
+			out.appendByte(b)
+		}
+		return out
+	}
+
+	func parse() [[String]]! {
+		var rows [[String]] = []
+		if _input.count == 0 {
+			return rows
+		}
+
+		# Skip UTF-8 BOM if present
+		if _input.count >= 3 && _input[0] == (0xEF as Byte) && _input[1] == (0xBB as Byte) && _input[2] == (0xBF as Byte) {
+			_pos = 3
+		}
+
+		while !_isAtEnd() {
+			var row [String] = []
+			while true {
+				if !_isAtEnd() && _peek() == _quote {
+					var field = _parseQuotedField()!
+					row.append(field)
+					if !_isAtEnd() {
+						var next = _peek()
+						if next != _delimiter && next != '\n' && next != '\r' {
+							return _fail("unexpected character after closing quote")
+						}
+					}
+				} else {
+					var field = _parseUnquotedField()!
+					row.append(field)
+				}
+
+				if _isAtEnd() {
+					break
+				}
+				var sep = _peek()
+				if sep == _delimiter {
+					_advance()
+					continue
+				}
+				if sep == '\r' {
+					_advance()
+					if !_isAtEnd() && _peek() == '\n' {
+						_advance()
+					}
+					break
+				}
+				if sep == '\n' {
+					_advance()
+					break
+				}
+			}
+			rows.append(row)
+		}
+
+		return rows
+	}
+}
+
+func parse(input String, delimiter Byte = ',', quote Byte = '"') [[String]]! {
+	var parser = _CsvParser(input, delimiter, quote)
+	return parser.parse()!
+}

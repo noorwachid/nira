@@ -1,0 +1,18 @@
+var counter = Atomic<Int32>(0)
+
+var t1 = Thread(() -> {
+	for i in 0 ..< 2'000'000 {
+		counter.add(1)
+	}
+})
+
+var t2 = Thread(() -> {
+	for i in 0 ..< 2'000'000 {
+		counter.add(1)
+	}
+})
+
+t1.join()
+t2.join()
+
+print("value: \{counter.value}")

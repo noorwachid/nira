@@ -8,51 +8,55 @@
 #include <errno.h>
 #include <sys/stat.h>
 
+#ifndef NIRA_BYTEBUFFER_TYPEDEF
+typedef struct Nr_ByteBuffer Nr_ByteBuffer;
+#endif
+
 extern uint8_t* NrxByteBufferData(void* bb);
 extern int64_t NrxByteBufferCount(void* bb);
 
-int32_t nira_disk_exists(const char* path) {
+int32_t nira_disk_exists(uint8_t* path) {
 	if (!path || !path[0]) return 0;
 	struct stat st;
-	return (lstat(path, &st) == 0) ? 1 : 0;
+	return (lstat((const char*)path, &st) == 0) ? 1 : 0;
 }
 
-int32_t nira_disk_is_file(const char* path) {
+int32_t nira_disk_is_file(uint8_t* path) {
 	if (!path || !path[0]) return 0;
 	struct stat st;
-	return (stat(path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+	return (stat((const char*)path, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
 }
 
-int32_t nira_disk_is_dir(const char* path) {
+int32_t nira_disk_is_dir(uint8_t* path) {
 	if (!path || !path[0]) return 0;
 	struct stat st;
-	return (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
+	return (stat((const char*)path, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
 }
 
-int32_t nira_disk_is_executable(const char* path) {
+int32_t nira_disk_is_executable(uint8_t* path) {
 	if (!path || !path[0]) return 0;
 	struct stat st;
-	return (stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0) ? 1 : 0;
+	return (stat((const char*)path, &st) == 0 && S_ISREG(st.st_mode) && access((const char*)path, X_OK) == 0) ? 1 : 0;
 }
 
-int64_t nira_disk_file_size(const char* path) {
+int64_t nira_disk_file_size(uint8_t* path) {
 	if (!path || !path[0]) return -1;
 	struct stat st;
-	if (stat(path, &st) != 0) return -1;
+	if (stat((const char*)path, &st) != 0) return -1;
 	return (int64_t)st.st_size;
 }
 
-int64_t nira_disk_modified_time(const char* path) {
+int64_t nira_disk_modified_time(uint8_t* path) {
 	if (!path || !path[0]) return -1;
 	struct stat st;
-	if (stat(path, &st) != 0) return -1;
+	if (stat((const char*)path, &st) != 0) return -1;
 	return (int64_t)st.st_mtime;
 }
 
-uint8_t* nira_disk_read_file(const char* path, int64_t* outLen) {
+uint8_t* nira_disk_read_file(uint8_t* path, int64_t* outLen) {
 	if (outLen) *outLen = 0;
 	if (!path || !path[0]) return NULL;
-	FILE* f = fopen(path, "rb");
+	FILE* f = fopen((const char*)path, "rb");
 	if (!f) return NULL;
 	if (fseek(f, 0, SEEK_END) != 0) {
 		fclose(f);
@@ -83,9 +87,9 @@ void nira_disk_free(void* ptr) {
 	if (ptr) free(ptr);
 }
 
-int32_t nira_disk_write_file(const char* path, const uint8_t* data, int64_t len) {
+int32_t nira_disk_write_file(uint8_t* path, uint8_t* data, int64_t len) {
 	if (!path || !path[0]) return 0;
-	FILE* f = fopen(path, "wb");
+	FILE* f = fopen((const char*)path, "wb");
 	if (!f) return 0;
 	if (len > 0 && data) {
 		size_t wr = fwrite(data, 1, (size_t)len, f);
@@ -98,19 +102,19 @@ int32_t nira_disk_write_file(const char* path, const uint8_t* data, int64_t len)
 	return 1;
 }
 
-int32_t nira_disk_remove_file(const char* path) {
+int32_t nira_disk_remove_file(uint8_t* path) {
 	if (!path || !path[0]) return 0;
-	return (unlink(path) == 0) ? 1 : 0;
+	return (unlink((const char*)path) == 0) ? 1 : 0;
 }
 
-int32_t nira_disk_rename(const char* oldPath, const char* newPath) {
+int32_t nira_disk_rename(uint8_t* oldPath, uint8_t* newPath) {
 	if (!oldPath || !oldPath[0] || !newPath || !newPath[0]) return 0;
-	return (rename(oldPath, newPath) == 0) ? 1 : 0;
+	return (rename((const char*)oldPath, (const char*)newPath) == 0) ? 1 : 0;
 }
 
-int32_t nira_disk_create_dir(const char* path) {
+int32_t nira_disk_create_dir(uint8_t* path) {
 	if (!path || !path[0]) return 0;
-	size_t len = strlen(path);
+	size_t len = strlen((const char*)path);
 	char* tmp = (char*)malloc(len + 1);
 	if (!tmp) return 0;
 	memcpy(tmp, path, len + 1);
@@ -156,11 +160,11 @@ static void nira_disk_remove_dir_rec(const char* path) {
 	rmdir(path);
 }
 
-int32_t nira_disk_remove_dir(const char* path) {
+int32_t nira_disk_remove_dir(uint8_t* path) {
 	if (!path || !path[0]) return 0;
-	nira_disk_remove_dir_rec(path);
+	nira_disk_remove_dir_rec((const char*)path);
 	struct stat st;
-	return (lstat(path, &st) != 0) ? 1 : 0;
+	return (lstat((const char*)path, &st) != 0) ? 1 : 0;
 }
 
 int32_t nira_disk_get_cwd(uint8_t* buf, int32_t maxLen) {
@@ -169,14 +173,14 @@ int32_t nira_disk_get_cwd(uint8_t* buf, int32_t maxLen) {
 	return (int32_t)strlen((const char*)buf);
 }
 
-int32_t nira_disk_set_cwd(const char* path) {
+int32_t nira_disk_set_cwd(uint8_t* path) {
 	if (!path || !path[0]) return 0;
-	return (chdir(path) == 0) ? 1 : 0;
+	return (chdir((const char*)path) == 0) ? 1 : 0;
 }
 
-void* nira_disk_dir_open(const char* path) {
+void* nira_disk_dir_open(uint8_t* path) {
 	if (!path || !path[0]) return NULL;
-	return (void*)opendir(path);
+	return (void*)opendir((const char*)path);
 }
 
 int32_t nira_disk_dir_next(void* handle, uint8_t* nameBuf, int32_t maxLen) {
@@ -198,7 +202,7 @@ void nira_disk_dir_close(void* handle) {
 	if (handle) closedir((DIR*)handle);
 }
 
-int64_t nira_disk_file_open(const char* path, int32_t mode) {
+int64_t nira_disk_file_open(uint8_t* path, int32_t mode) {
 	if (!path || !path[0]) return -1;
 	int flags = O_NONBLOCK;
 	if (mode == 0) flags |= O_RDONLY;
@@ -206,14 +210,14 @@ int64_t nira_disk_file_open(const char* path, int32_t mode) {
 	else if (mode == 2) flags |= (O_RDWR | O_CREAT);
 	else if (mode == 3) flags |= (O_WRONLY | O_CREAT | O_APPEND);
 	else flags |= O_RDONLY;
-	return (int64_t)open(path, flags, 0644);
+	return (int64_t)open((const char*)path, flags, 0644);
 }
 
 void nira_disk_file_close(int64_t handle) {
 	if (handle >= 0) close((int)handle);
 }
 
-int64_t nira_disk_file_read(int64_t handle, void* byteBuffer) {
+int64_t nira_disk_file_read(int64_t handle, Nr_ByteBuffer* byteBuffer) {
 	if (handle < 0 || !byteBuffer) return -1;
 	uint8_t* items = NrxByteBufferData(byteBuffer);
 	int64_t cap = NrxByteBufferCount(byteBuffer);
@@ -223,7 +227,7 @@ int64_t nira_disk_file_read(int64_t handle, void* byteBuffer) {
 	return (int64_t)r;
 }
 
-int64_t nira_disk_file_write(int64_t handle, void* byteBuffer, int64_t count) {
+int64_t nira_disk_file_write(int64_t handle, Nr_ByteBuffer* byteBuffer, int64_t count) {
 	if (handle < 0 || !byteBuffer || count < 0) return -1;
 	uint8_t* items = NrxByteBufferData(byteBuffer);
 	int64_t cap = NrxByteBufferCount(byteBuffer);
@@ -234,7 +238,7 @@ int64_t nira_disk_file_write(int64_t handle, void* byteBuffer, int64_t count) {
 	return (int64_t)w;
 }
 
-int64_t nira_disk_file_write_raw(int64_t handle, const uint8_t* data, int64_t len) {
+int64_t nira_disk_file_write_raw(int64_t handle, uint8_t* data, int64_t len) {
 	if (handle < 0) return -1;
 	if (len <= 0 || !data) return 0;
 	ssize_t w = write((int)handle, data, (size_t)len);

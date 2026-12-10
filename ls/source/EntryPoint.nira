@@ -9,7 +9,7 @@ import LspSupport
 
 func _uriToPath(uri String) String {
 	if uri.startsWith("file://") {
-		return uri.slice(7, uri.count)
+		return uri.slice(7, uri.count - 7)
 	}
 	return uri
 }
@@ -89,12 +89,12 @@ class _LspServer {
 				break
 			}
 			if clean.startsWith("Content-Length:") {
-				var numPart = clean.slice(15, clean.count)
+				var numPart = clean.slice(15, clean.count - 15)
 				var start = 0
 				while start < numPart.count && (numPart[start] == ' ' || numPart[start] == '\t') {
 					start += 1
 				}
-				contentLength = Conv.parseInt(numPart.slice(start, numPart.count))
+				contentLength = Conv.parseInt(numPart.slice(start, numPart.count - start))
 			}
 		}
 		if contentLength <= 0 {

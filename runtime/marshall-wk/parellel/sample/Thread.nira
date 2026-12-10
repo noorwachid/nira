@@ -1,0 +1,16 @@
+var atomic = Atomic<Int64>(0)
+
+var t1 = Thread(() -> {
+	for i in 1'000'000 {
+		atomic.add(1)
+	}
+})
+
+var t2 = Thread(() -> {
+	for i in 1'000'000 {
+		atomic.add(1)
+	}
+})
+
+Thread.joinAll(t1, t2)
+

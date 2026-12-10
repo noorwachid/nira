@@ -447,7 +447,7 @@ func _addBuiltinItemsForType(typeName String) [Any] {
 		var methods = [
 			"append(s String)",
 			"appendByte(b Byte)",
-			"slice(start Int, end Int) String",
+			"slice(start Int, length Int) String",
 			"startsWith(prefix String) Bool",
 			"endsWith(suffix String) Bool",
 			"compare(other String) Int",

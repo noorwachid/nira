@@ -136,7 +136,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	var arrM3 = FuncDecl(br, "append", [], [FuncParam(br, "item", arrTLit, null)], voidLit, false, false, false, Block(br, []))
 	var arrM4 = FuncDecl(br, "insert", [], [FuncParam(br, "index", intLit, null), FuncParam(br, "item", arrTLit, null)], voidLit, false, false, false, Block(br, []))
 	var arrM5 = FuncDecl(br, "remove", [], [FuncParam(br, "index", intLit, null)], voidLit, false, false, false, Block(br, []))
-	var arrM6 = FuncDecl(br, "slice", [], [FuncParam(br, "start", intLit, null), FuncParam(br, "end", intLit, null)], selfArrLit, false, false, false, Block(br, []))
+	var arrM6 = FuncDecl(br, "slice", [], [FuncParam(br, "start", intLit, null), FuncParam(br, "length", intLit, null)], selfArrLit, false, false, false, Block(br, []))
 	var arrM7 = CreateDecl(br, [], false, Block(br, []))
 	var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7])
 

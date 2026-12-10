@@ -356,10 +356,10 @@ class _CGen {
 
 	func innerDeclName(mangled String) String {
 		if mangled.startsWith("Nr_") {
-			return encodeLenName(mangled.slice(3, mangled.count))
+			return encodeLenName(mangled.slice(3, mangled.count - 3))
 		}
 		if mangled.startsWith("Nr") {
-			return mangled.slice(2, mangled.count)
+			return mangled.slice(2, mangled.count - 2)
 		}
 		return mangled
 	}
@@ -770,10 +770,10 @@ class _CGen {
 	func _isExternalSource(filePath String) Bool {
 		if externalRoots.count == 0 || filePath.count == 0 { return false }
 		var normPath = filePath
-		while normPath.startsWith("./") { normPath = normPath.slice(2, normPath.count) }
+		while normPath.startsWith("./") { normPath = normPath.slice(2, normPath.count - 2) }
 		for er in externalRoots {
 			var normRoot = er
-			while normRoot.startsWith("./") { normRoot = normRoot.slice(2, normRoot.count) }
+			while normRoot.startsWith("./") { normRoot = normRoot.slice(2, normRoot.count - 2) }
 			if normRoot.count > 0 && normPath.startsWith(normRoot) {
 				return true
 			}
@@ -1736,7 +1736,7 @@ class _CGen {
 			typeProtos.append("static void \{m}_append(\{m}* a, \{elemC} val);\n")
 			typeProtos.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val);\n")
 			typeProtos.append("static void \{m}_remove(\{m}* a, Nr_Int idx);\n")
-			typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int end);\n")
+			typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length);\n")
 
 			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
 			typeHelpers.append("    if (cap < 4) cap = 4;\n")
@@ -1790,7 +1790,7 @@ class _CGen {
 				typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
 			}
 			typeHelpers.append("    if ((uint64_t)idx + 1 < a->heap->count) memmove(&a->heap->items[idx], &a->heap->items[idx + 1], (size_t)(a->heap->count - (uint64_t)idx - 1) * sizeof(\{elemC}));\n    a->heap->count--;\n}\n")
-			typeHelpers.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int end) {\n    \{m} res = { NULL };\n    if (!a.heap) return res;\n    Nr_Int cnt = (Nr_Int)a.heap->count;\n    if (start < 0) start = 0;\n    if (end > cnt) end = cnt;\n    if (end <= start) return res;\n    Nr_Int n = end - start;\n    res.heap = \{heapM}_alloc((uint64_t)n);\n    res.heap->count = (uint64_t)n;\n")
+			typeHelpers.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length) {\n    \{m} res = { NULL };\n    if (!a.heap) return res;\n    Nr_Int cnt = (Nr_Int)a.heap->count;\n    if (start < 0) start = 0;\n    if (start >= cnt || length <= 0) return res;\n    Nr_Int avail = cnt - start;\n    Nr_Int n = length > avail ? avail : length;\n    res.heap = \{heapM}_alloc((uint64_t)n);\n    res.heap->count = (uint64_t)n;\n")
 			if elemManaged {
 				typeHelpers.append("    for (Nr_Int i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[start + i]")};\n")
 			} else {

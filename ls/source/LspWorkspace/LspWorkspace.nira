@@ -153,7 +153,7 @@ func lspSanitizeIncompleteText(text String) String {
 	var i = 0
 	while i <= text.count {
 		if i == text.count || text[i] == '\n' {
-			var line = text.slice(lineStart, i)
+			var line = text.slice(lineStart, i - lineStart)
 			if !_lineHasIncompleteCallOrDot(line) {
 				out.append(line)
 			}

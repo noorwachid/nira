@@ -2,13 +2,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-void nira_io_write_stdout(const uint8_t* data, int64_t len) {
+void nira_io_write_stdout(uint8_t* data, int64_t len) {
 	if (!data || len <= 0) return;
 	fwrite(data, 1, (size_t)len, stdout);
 	fflush(stdout);
 }
 
-void nira_io_write_stderr(const uint8_t* data, int64_t len) {
+void nira_io_write_stderr(uint8_t* data, int64_t len) {
 	if (!data || len <= 0) return;
 	fwrite(data, 1, (size_t)len, stderr);
 	fflush(stderr);

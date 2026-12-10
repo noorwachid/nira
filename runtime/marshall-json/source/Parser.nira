@@ -247,7 +247,7 @@ class _JsonParser {
 			}
 		}
 
-		var numText = _input.slice(start, _pos)
+		var numText = _input.slice(start, _pos - start)
 		if isFloat {
 			var v Any = Conv.parseFloat(numText)
 			return v

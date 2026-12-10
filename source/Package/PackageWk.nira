@@ -192,7 +192,7 @@ func _splitPathSegments(p String) [String] {
 	while i <= p.count {
 		if i == p.count || p[i] == '/' || p[i] == '\\' {
 			if i > start {
-				var seg = p.slice(start, i)
+				var seg = p.slice(start, i - start)
 				if seg != "." {
 					out.append(seg)
 				}
@@ -299,7 +299,7 @@ func _splitDotSegments(id String) [String] {
 	while i <= id.count {
 		if i == id.count || id[i] == '.' {
 			if i > start {
-				out.append(id.slice(start, i))
+				out.append(id.slice(start, i - start))
 			}
 			start = i + 1
 		}

@@ -156,7 +156,7 @@ class _WkParser {
 		while !_isAtEnd() && _isIdentChar(_peek()) {
 			_pos += 1
 		}
-		return _input.slice(start, _pos)
+		return _input.slice(start, _pos - start)
 	}
 
 	func _parseStringRaw() String! {

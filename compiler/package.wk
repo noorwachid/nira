@@ -6,6 +6,7 @@
 	dependencies: [
 		"Nira",
 		"Marshall.Wk",
+		"Marshall.Csv",
 		"Disk",
 		"IO",
 		"Process",

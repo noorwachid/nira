@@ -1,0 +1,60 @@
+func _needsQuoting(field String, delimiter Byte, quote Byte, quoteAll Bool) Bool {
+	if quoteAll { return true }
+	var i = 0
+	while i < field.count {
+		var b = field[i]
+		if b == delimiter || b == quote || b == '\n' || b == '\r' {
+			return true
+		}
+		i += 1
+	}
+	return false
+}
+
+func _appendField(out String, field String, delimiter Byte, quote Byte, quoteAll Bool) String {
+	if !_needsQuoting(field, delimiter, quote, quoteAll) {
+		out.append(field)
+		return out
+	}
+	out.appendByte(quote)
+	var i = 0
+	while i < field.count {
+		var b = field[i]
+		if b == quote {
+			out.appendByte(quote)
+			out.appendByte(quote)
+		} else {
+			out.appendByte(b)
+		}
+		i += 1
+	}
+	out.appendByte(quote)
+	return out
+}
+
+func compose(
+	rows [[String]],
+	delimiter Byte = ',',
+	quote Byte = '"',
+	lineEnding String = "\n",
+	quoteAll Bool = false
+) String {
+	var out = ""
+	var r = 0
+	while r < rows.count {
+		if r > 0 {
+			out.append(lineEnding)
+		}
+		var row = rows[r]
+		var c = 0
+		while c < row.count {
+			if c > 0 {
+				out.appendByte(delimiter)
+			}
+			out = _appendField(out, row[c], delimiter, quote, quoteAll)
+			c += 1
+		}
+		r += 1
+	}
+	return out
+}

@@ -1528,7 +1528,7 @@ class Parser {
 		if segments.count == 0 { return }
 
 		if segments[0].isText && segments[0].text.count > 0 && segments[0].text[0] == '\n' {
-			segments[0].text = segments[0].text.slice(1, segments[0].text.count)
+			segments[0].text = segments[0].text.slice(1, segments[0].text.count - 1)
 		}
 
 		var indentPrefix = ""
@@ -1555,7 +1555,7 @@ class Parser {
 					k += 1
 				}
 				if onlyWS {
-					indentPrefix = lastStr.slice(lastNL + 1, lastStr.count)
+					indentPrefix = lastStr.slice(lastNL + 1, lastStr.count - lastNL - 1)
 					segments[lastIdx].text = lastStr.slice(0, lastNL)
 				}
 			}
@@ -1861,7 +1861,7 @@ class Parser {
 			return 0
 		}
 		if tok.content.count >= 3 {
-			return decodeEscape(tok.content.slice(1, tok.content.count - 1))
+			return decodeEscape(tok.content.slice(1, tok.content.count - 2))
 		}
 		return 0
 	}

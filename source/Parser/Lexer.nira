@@ -693,7 +693,7 @@ class Lexer {
 		var token = Token(
 			kind,
 			Range(Pos(lineMarked, columnMarked), Pos(line, column - 1)),
-			source.slice(indexMarked, index)
+			source.slice(indexMarked, index - indexMarked)
 		)
 		tokens.append(token)
 	}

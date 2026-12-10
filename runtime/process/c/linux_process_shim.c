@@ -11,14 +11,14 @@ int32_t nira_process_argc(void) {
 	return (int32_t)NrxCliArgc;
 }
 
-const uint8_t* nira_process_argv_at(int32_t idx) {
+uint8_t* nira_process_argv_at(int32_t idx) {
 	if (idx < 0 || idx >= NrxCliArgc || !NrxCliArgv) return NULL;
-	return (const uint8_t*)NrxCliArgv[idx];
+	return (uint8_t*)NrxCliArgv[idx];
 }
 
-const uint8_t* nira_process_get_env(const char* name) {
+uint8_t* nira_process_get_env(uint8_t* name) {
 	if (!name || !name[0]) return NULL;
-	return (const uint8_t*)getenv(name);
+	return (uint8_t*)getenv((const char*)name);
 }
 
 void nira_process_exit(int32_t code) {
@@ -40,9 +40,9 @@ static char** nira_build_argv(const char* prog, const char* packedArgs, int64_t 
 	return argv;
 }
 
-int32_t nira_process_exec(const char* prog, const char* packedArgs, int64_t packedLen, int32_t argCount) {
+int32_t nira_process_exec(uint8_t* prog, uint8_t* packedArgs, int64_t packedLen, int32_t argCount) {
 	if (!prog || !prog[0]) return -1;
-	char** argv = nira_build_argv(prog, packedArgs, packedLen, argCount);
+	char** argv = nira_build_argv((const char*)prog, (const char*)packedArgs, packedLen, argCount);
 	if (!argv) return -1;
 	pid_t pid = fork();
 	if (pid < 0) {
@@ -50,7 +50,7 @@ int32_t nira_process_exec(const char* prog, const char* packedArgs, int64_t pack
 		return -1;
 	}
 	if (pid == 0) {
-		execvp(prog, argv);
+		execvp((const char*)prog, argv);
 		_exit(127);
 	}
 	free(argv);
@@ -61,15 +61,15 @@ int32_t nira_process_exec(const char* prog, const char* packedArgs, int64_t pack
 }
 
 int32_t nira_process_exec_with_stdin(
-	const char* prog,
-	const char* packedArgs,
+	uint8_t* prog,
+	uint8_t* packedArgs,
 	int64_t packedLen,
 	int32_t argCount,
-	const uint8_t* stdinData,
+	uint8_t* stdinData,
 	int64_t stdinLen
 ) {
 	if (!prog || !prog[0]) return -1;
-	char** argv = nira_build_argv(prog, packedArgs, packedLen, argCount);
+	char** argv = nira_build_argv((const char*)prog, (const char*)packedArgs, packedLen, argCount);
 	if (!argv) return -1;
 	int pipefd[2];
 	if (pipe(pipefd) != 0) {
@@ -87,7 +87,7 @@ int32_t nira_process_exec_with_stdin(
 		close(pipefd[1]);
 		dup2(pipefd[0], STDIN_FILENO);
 		close(pipefd[0]);
-		execvp(prog, argv);
+		execvp((const char*)prog, argv);
 		_exit(127);
 	}
 	free(argv);
