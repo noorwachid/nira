@@ -1,0 +1,27 @@
+enum Permission {
+	read,
+	write,
+	execute,
+}
+
+# flag is automatically pick the unsigned integer size automatically based on the enum length
+# or you can specify directly with Flags<Permission, UInt64>
+# it will return compilation error if the enum is not start with 0, non sequential order and more than 64 enum options
+# the enum is used as positial bit index instead of the actuall value
+var permissionFlags Flags<Permission>
+
+if permissionFlags.count == 0 {
+	print("flags is empty")
+}
+
+# it accept array of the underlying enum
+permissionFlags = [.read, .write, .execute]
+
+permissionFlags.clear()
+permissionFlags.add(.read)
+permissionFlags.add(.write)
+permissionFlags.remove(.read)
+
+if permissionFlags.contains(.execute) {
+	print("flags contain .execute")
+}
