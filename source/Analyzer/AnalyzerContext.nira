@@ -217,6 +217,12 @@ class AnalyzerContext {
 	func isHashTableType(t Type?) Bool { return (typeSystem as TypeSystem).isHashTableType(t) }
 	func getHashTableKey(t Type?) Type? { return (typeSystem as TypeSystem).getHashTableKey(t) }
 	func getHashTableValue(t Type?) Type? { return (typeSystem as TypeSystem).getHashTableValue(t) }
+	func unsignedIntBitWidth(t Type?) Int { return (typeSystem as TypeSystem).unsignedIntBitWidth(t) }
+	func isUnsignedIntType(t Type?) Bool { return (typeSystem as TypeSystem).isUnsignedIntType(t) }
+	func autoFlagsStorageType(memberCount Int) Type { return (typeSystem as TypeSystem).autoFlagsStorageType(memberCount) }
+	func isFlagsType(t Type?) Bool { return (typeSystem as TypeSystem).isFlagsType(t) }
+	func getFlagsEnumType(t Type?) Type? { return (typeSystem as TypeSystem).getFlagsEnumType(t) }
+	func getFlagsStorageType(t Type?) Type? { return (typeSystem as TypeSystem).getFlagsStorageType(t) }
 	func isAnyType(t Type?) Bool { return (typeSystem as TypeSystem).isAnyType(t) }
 	func isUnionType(t Type?) Bool { return (typeSystem as TypeSystem).isUnionType(t) }
 	func isInterfaceType(t Type?, scope Scope? = null) Bool { return (typeSystem as TypeSystem).isInterfaceType(t, scope) }

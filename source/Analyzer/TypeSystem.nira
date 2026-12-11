@@ -286,6 +286,13 @@ class TypeSystem {
 				}
 			}
 			var baseT = canonicalizeType(t.baseType, scope)
+			if baseT is UnitType && baseT.symbol == "Flags" && args.count == 1 {
+				var enumSym = resolveTypeSymbol(args[0], scope)
+				if enumSym != null && enumSym.kind == SymbolKind.enum && enumSym.declNode is EnumDecl {
+					var en = enumSym.declNode as EnumDecl
+					args.append(autoFlagsStorageType(en.members.count))
+				}
+			}
 			return GenericType(if baseT != null: baseT else: t.baseType, args)
 		}
 		if t is OptionalType {
@@ -592,6 +599,64 @@ class TypeSystem {
 		return null
 	}
 
+	func unsignedIntBitWidth(t Type?) Int {
+		var c = canonicalizeType(t)
+		if c == null || !(c is UnitType) { return 0 }
+		var s = (c as UnitType).symbol
+		if s == "UInt8" || s == "Byte" { return 8 }
+		if s == "UInt16" { return 16 }
+		if s == "UInt32" { return 32 }
+		if s == "UInt64" { return 64 }
+		return 0
+	}
+
+	func isUnsignedIntType(t Type?) Bool {
+		return unsignedIntBitWidth(t) > 0
+	}
+
+	func autoFlagsStorageType(memberCount Int) Type {
+		if memberCount <= 8 { return UnitType("UInt8") }
+		if memberCount <= 16 { return UnitType("UInt16") }
+		if memberCount <= 32 { return UnitType("UInt32") }
+		return UnitType("UInt64")
+	}
+
+	func isFlagsType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		if c == null { return false }
+		if c is GenericType {
+			return c.baseType is UnitType && c.baseType.symbol == "Flags" && (c.args.count == 1 || c.args.count == 2)
+		}
+		return false
+	}
+
+	func getFlagsEnumType(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c != null && c is GenericType {
+			if c.baseType is UnitType && c.baseType.symbol == "Flags" && (c.args.count == 1 || c.args.count == 2) {
+				return c.args[0]
+			}
+		}
+		return null
+	}
+
+	func getFlagsStorageType(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c != null && c is GenericType {
+			if c.baseType is UnitType && c.baseType.symbol == "Flags" {
+				if c.args.count == 2 { return c.args[1] }
+				if c.args.count == 1 {
+					var enumSym = resolveTypeSymbol(c.args[0])
+					if enumSym != null && enumSym.kind == SymbolKind.enum && enumSym.declNode is EnumDecl {
+						return autoFlagsStorageType((enumSym.declNode as EnumDecl).members.count)
+					}
+					return UnitType("UInt64")
+				}
+			}
+		}
+		return null
+	}
+
 	func isAnyType(t Type?) Bool {
 		var c = canonicalizeType(t)
 		return c != null && c is UnitType && c.symbol == "Any"
@@ -852,6 +917,14 @@ class TypeSystem {
 		if ct is MemberType {
 			if ct.baseType is UnitType && ct.baseType.symbol == "C" {
 				if ct.member == "String" && typeEquals(cv, ctx.typeString) { return true }
+			}
+		}
+
+		if isFlagsType(ct) && isArrayType(cv) {
+			var flEnum = getFlagsEnumType(ct)
+			var arrEl = getArrayElement(cv)
+			if flEnum != null && arrEl != null && typeEquals(flEnum, arrEl) {
+				return true
 			}
 		}
 

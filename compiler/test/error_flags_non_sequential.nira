@@ -1,0 +1,6 @@
+enum BadSeq {
+	a = 0,
+	b = 2,
+}
+
+var f Flags<BadSeq>

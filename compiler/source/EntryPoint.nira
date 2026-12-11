@@ -52,16 +52,20 @@ func _listNiraFilesInDir(dirPath String) [String] {
 	return files
 }
 
+enum _BuildFlag {
+	emitAst,
+	emitC,
+	release,
+	debug,
+	unity,
+}
+
 class _BuildOptions {
 	var command String
 	var paths [String]
 	var outPath String
-	var emitAst Bool
 	var astStage AstStage
-	var emitC Bool
-	var release Bool
-	var debug Bool
-	var unity Bool
+	var flags Flags<_BuildFlag>
 	var linkLibs [String]
 	var repositoryDirs [String]
 	var workingDirectory String
@@ -71,12 +75,8 @@ class _BuildOptions {
 		self.command = ""
 		self.paths = []
 		self.outPath = ""
-		self.emitAst = false
 		self.astStage = AstStage.refCount
-		self.emitC = false
-		self.release = false
-		self.debug = false
-		self.unity = false
+		self.flags = []
 		self.linkLibs = []
 		self.repositoryDirs = []
 		self.workingDirectory = ""
@@ -168,28 +168,28 @@ func _emitOutput(
 	importedFiles [ModuleSourceInput],
 	singleFile Bool
 ) Int {
-	if opts.emitC {
+	if opts.flags.contains(.emitC) {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		if opts.outPath.count > 0 {
 			return if _writeOutputTextFile(opts.outPath, cCode): 0 else: 1
 		}
-		if opts.emitAst { print("\n/* === Generated C === */") }
+		if opts.flags.contains(.emitAst) { print("\n/* === Generated C === */") }
 		IO.writeStdout(cCode)
 		return 0
 	}
 
-	var compileBinary = !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	var compileBinary = !opts.flags.contains(.emitAst) || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
 	if compileBinary {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
-		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.release, opts.debug): 0 else: 1
+		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.flags.contains(.release), opts.flags.contains(.debug)): 0 else: 1
 	}
 	return 0
 }
 
 func _profileName(opts _BuildOptions) String {
-	if opts.release && opts.debug { return "release-with-debug-symbol" }
-	if opts.release { return "release" }
+	if opts.flags.contains(.release) && opts.flags.contains(.debug) { return "release-with-debug-symbol" }
+	if opts.flags.contains(.release) { return "release" }
 	return "debug"
 }
 
@@ -711,7 +711,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	for cs in manifest.c.sources { mergedC.sources.append(cs) }
 	for fl in manifest.c.flags { mergedC.flags.append(fl) }
 
-	var rctx = _PkgResolveCtx(vendorCache, mergedC, profile, "\{profileDir}/obj", libDir, opts.release, opts.debug, !opts.emitC && opts.command != "test")
+	var rctx = _PkgResolveCtx(vendorCache, mergedC, profile, "\{profileDir}/obj", libDir, opts.flags.contains(.release), opts.flags.contains(.debug), !opts.flags.contains(.emitC) && opts.command != "test")
 	if !_resolvePackageDeps(manifest, searchRepos, rctx) {
 		return 1
 	}
@@ -756,7 +756,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			}
 			var cCode = generateCCodeSingle(res.root, res.importedFiles)
 			if !_writeOutputTextFile(cPath, cCode) { return 1 }
-			if !_compileCFileToTarget(cPath, binPath, mergedC, opts.release, opts.debug, false) {
+			if !_compileCFileToTarget(cPath, binPath, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), false) {
 				IO.writeStderr("FAIL C compile: \{tf}\n")
 				return 1
 			}
@@ -786,7 +786,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			IO.writeStderr("error: library package '\{manifest.id}' has no sources\n")
 			return 1
 		}
-		if manifest.pkgType == "static" || opts.emitC {
+		if manifest.pkgType == "static" || opts.flags.contains(.emitC) {
 			var parsed = loadAndParseSourcesAsync(allSpecs)
 			var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
 			for p in parsed { withRoot.append(p) }
@@ -797,18 +797,18 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			}
 			var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
 			var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true)
-			if opts.unity {
+			if opts.flags.contains(.unity) {
 				cCode = _packUnityCSource(cCode, mergedC)
 			}
-			var cOut = if opts.emitC && opts.outPath.count > 0: opts.outPath else: if opts.unity: "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
+			var cOut = if opts.flags.contains(.emitC) && opts.outPath.count > 0: opts.outPath else: if opts.flags.contains(.unity): "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
 			if !_writeOutputTextFile(cOut, cCode) { return 1 }
-			if opts.emitC {
+			if opts.flags.contains(.emitC) {
 				print("Emitted C: \{cOut}")
 				return 0
 			}
 			var objOut = "\{objDir}/\{outName}.o"
 			var aOut = "\{libDir}/lib\{outName}.a"
-			if !_compileCFileToTarget(cOut, objOut, mergedC, opts.release, opts.debug, true) { return 1 }
+			if !_compileCFileToTarget(cOut, objOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), true) { return 1 }
 			var arArgs [String] = ["rcs", aOut, objOut]
 			if Process.execute("ar", arArgs) != 0 { return 1 }
 			print("Built static library: \{aOut}")
@@ -816,7 +816,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		}
 		var cOut = "\{objDir}/\{outName}.c"
 		var soOut = "\{libDir}/lib\{outName}.so"
-		if !_buildSharedLibraryPackage(allSpecs, cOut, soOut, externalRoots, mergedC, opts.release, opts.debug) {
+		if !_buildSharedLibraryPackage(allSpecs, cOut, soOut, externalRoots, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug)) {
 			return 1
 		}
 		print("Built shared library: \{soOut}")
@@ -828,8 +828,8 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		return 1
 	}
 
-	var cOut = if opts.unity: "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
-	if opts.emitC {
+	var cOut = if opts.flags.contains(.unity): "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
+	if opts.flags.contains(.emitC) {
 		if opts.outPath.count > 0 { cOut = opts.outPath }
 		var parsed = loadAndParseSourcesAsync(allSpecs)
 		var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null)
@@ -841,7 +841,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			generateCCodeSingle(res.files[0].root, res.importedFiles)
 		else:
 			generateCCode(res.files, res.importedFiles)
-		if opts.unity {
+		if opts.flags.contains(.unity) {
 			cCode = _packUnityCSource(cCode, mergedC)
 		}
 		if !_writeOutputTextFile(cOut, cCode) { return 1 }
@@ -849,7 +849,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		return 0
 	}
 	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
-	if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.release, opts.debug, externalRoots, opts.unity) {
+	if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity)) {
 		return 1
 	}
 
@@ -878,10 +878,10 @@ func _runBuild(opts _BuildOptions) Int {
 		return 1
 	}
 
-	var needCodegen = opts.emitC || !opts.emitAst || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	var needCodegen = opts.flags.contains(.emitC) || !opts.flags.contains(.emitAst) || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
 	var stopStage = if needCodegen: AstStage.refCount else: opts.astStage
 	var stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
-	if opts.emitAst {
+	if opts.flags.contains(.emitAst) {
 		var cb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void) = (stageName, files, importedFiles) -> {
 			_dumpAstFiles(opts, stageName, files)
 		}
@@ -961,18 +961,18 @@ func _mainEntry() Int {
 			_printUsage()
 			return 0
 		} else if arg == "--c" || arg == "--emit-c" {
-			opts.emitC = true
+			opts.flags.add(.emitC)
 		} else if arg == "-g" || arg == "--debug" {
-			opts.debug = true
+			opts.flags.add(.debug)
 		} else if arg == "-r" || arg == "--release" {
-			opts.release = true
+			opts.flags.add(.release)
 		} else if arg == "--release-with-debug-symbol" {
-			opts.release = true
-			opts.debug = true
+			opts.flags.add(.release)
+			opts.flags.add(.debug)
 		} else if arg == "--unity" {
-			opts.unity = true
+			opts.flags.add(.unity)
 		} else if arg == "--ast" || arg == "--emit-ast" {
-			opts.emitAst = true
+			opts.flags.add(.emitAst)
 			opts.astStage = AstStage.refCount
 			if i + 1 < argv.count {
 				var parsed = _parseAstStage(argv[i + 1])
@@ -982,7 +982,7 @@ func _mainEntry() Int {
 				}
 			}
 		} else if arg.startsWith("--emit-ast=") || arg.startsWith("--ast=") {
-			opts.emitAst = true
+			opts.flags.add(.emitAst)
 			var eqPos = if arg.startsWith("--emit-ast="): 11 else: 6
 			var stageName = arg.slice(eqPos, arg.count - eqPos)
 			var parsed = _parseAstStage(stageName)

@@ -10,7 +10,12 @@ enum Permission {
 # the enum is used as positial bit index instead of the actuall value
 var permissionFlags Flags<Permission>
 
-if permissionFlags.count == 0 {
+permissionFlags.isEmpty() # short hand for .value == 0
+
+permissionFlags.count # read only property of the number of flag exists (calculated on the fly with bit manipulation)
+
+# value read only property of the internal representation
+if permissionFlags.value == 0 {
 	print("flags is empty")
 }
 

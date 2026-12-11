@@ -183,6 +183,36 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	ctx.builtinScope.define(htSym)
 	ctx.globalTypes["HashTable"] = htSym
 
+	# Flags<T, U>
+	var flagsT = UnitType("T")
+	var flagsTLit = TypeLiteral(br, flagsT)
+	var flagsU = UnitType("U")
+	var flagsULit = TypeLiteral(br, flagsU)
+	var flagsM0 = PropertyDecl(br, "count", intLit, true, false, Block(br, []), false, false, null)
+	var flagsM0v = PropertyDecl(br, "value", flagsULit, true, false, Block(br, []), false, false, null)
+	var flagsM1 = FuncDecl(br, "add", [], [FuncParam(br, "flag", flagsTLit, null)], voidLit, false, false, false, Block(br, []))
+	var flagsM2 = FuncDecl(br, "remove", [], [FuncParam(br, "flag", flagsTLit, null)], voidLit, false, false, false, Block(br, []))
+	var flagsM3 = FuncDecl(br, "contains", [], [FuncParam(br, "flag", flagsTLit, null)], boolLit, false, false, false, Block(br, []))
+	var flagsM3e = FuncDecl(br, "isEmpty", [], [], boolLit, false, false, false, Block(br, []))
+	var flagsM4 = CreateDecl(br, [], false, Block(br, []))
+	var flagsStruct = StructDecl(br, "Flags", ["T", "U"], [flagsM0, flagsM0v, flagsM1, flagsM2, flagsM3, flagsM3e, flagsM4])
+
+	var flagsSym = SymbolInfo("Flags", SymbolKind.struct, br)
+	flagsSym.type = UnitType("Flags")
+	flagsSym.declNode = flagsStruct
+	flagsSym.setDeclScope(ctx.builtinScope)
+	var flagsMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	flagsMScope.setOwnerType(flagsSym)
+	flagsSym.memberScope = flagsMScope
+	_addTypeFieldHelper(ctx, flagsSym, "count", ctx.typeInt)
+	_addTypeFieldHelper(ctx, flagsSym, "value", flagsU)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM1, [flagsT], ctx.typeVoid)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM2, [flagsT], ctx.typeVoid)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM3, [flagsT], ctx.typeBool)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM3e, [], ctx.typeBool)
+	ctx.builtinScope.define(flagsSym)
+	ctx.globalTypes["Flags"] = flagsSym
+
 	# print(...)
 	var printSym = SymbolInfo("print", SymbolKind.builtinFunc, br)
 	printSym.type = ClosureType([ctx.typeString], ctx.typeVoid)

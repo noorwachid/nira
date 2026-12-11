@@ -93,6 +93,7 @@ class _CGen {
 	var emittedErrorSigs [String: Bool]
 	var emittedTupleSigs [String: Bool]
 	var emittedUnionSigs [String: Bool]
+	var emittedFlagsHelpers [String: Bool]
 	var emittedArraySigs [String: Bool]
 	var emittedHashTableSigs [String: Bool]
 	var closureSigTypes [String: Type]
@@ -157,6 +158,7 @@ class _CGen {
 		self.emittedErrorSigs = [:]
 		self.emittedTupleSigs = [:]
 		self.emittedUnionSigs = [:]
+		self.emittedFlagsHelpers = [:]
 		self.emittedArraySigs = [:]
 		self.emittedHashTableSigs = [:]
 		self.closureSigTypes = [:]
@@ -425,6 +427,27 @@ class _CGen {
 
 	func isHashTableType(t Type?) Bool {
 		return getHashTableTypeInfo(t).ok
+	}
+
+	func getFlagsTypeInfo(t Type?) (ok Bool, enumType Type?, storageType Type?) {
+		if t == null { return (ok: false, enumType: null, storageType: null) }
+		if t is ParenType { return getFlagsTypeInfo(t.inner) }
+		if t is GenericType {
+			if t.baseType is UnitType && t.baseType.symbol == "Flags" {
+				if t.args.count == 2 {
+					return (ok: true, enumType: t.args[0], storageType: t.args[1])
+				}
+				if t.args.count == 1 {
+					var st Type = UnitType("UInt64")
+					return (ok: true, enumType: t.args[0], storageType: st)
+				}
+			}
+		}
+		return (ok: false, enumType: null, storageType: null)
+	}
+
+	func isFlagsType(t Type?) Bool {
+		return getFlagsTypeInfo(t).ok
 	}
 
 	func isStrongRefType(t Type?) Bool {
@@ -757,6 +780,8 @@ class _CGen {
 		}
 		if t is GenericType {
 			if isWeakRefType(t) { return "NrxWeakRef" }
+			var fl = getFlagsTypeInfo(t)
+			if fl.ok { return cType(fl.storageType) }
 			var arr = getArrayTypeInfo(t)
 			if arr.ok {
 				var m = "Nr\{encodeTypeInner(t)}"
@@ -1083,6 +1108,7 @@ class _CGen {
 		} else if stmt is StructDecl {
 			if stmt.typeParams.count > 0 { return }
 			if stmt.name == "WeakRef" { return }
+			if stmt.name == "Flags" { return }
 			if stmt.name == "Array" && stmt.materializedTypeArgs.count == 1 {
 				var arrM = mangleDeclType([], "Array", stmt.materializedTypeArgs)
 				ensureArrayType(arrM, stmt.materializedTypeArgs[0])
@@ -3450,7 +3476,7 @@ class _CGen {
 		if n is ID { return true }
 		if n is MemberAccess {
 			var tt = n.target.type
-			if isStringType(tt) || isArrayType(tt) || isHashTableType(tt) || isWeakRefType(tt) { return false }
+			if isStringType(tt) || isArrayType(tt) || isHashTableType(tt) || isWeakRefType(tt) || isFlagsType(tt) { return false }
 			var ownerM = resolveOwnerMangled(tt)
 			if classTable.has(ownerM) {
 				var curM = ownerM
@@ -3576,6 +3602,17 @@ class _CGen {
 				return "((\{um}){ .tag = \{idx}, .v\{idx} = \{wrappedInner} })"
 			}
 		}
+		if isFlagsType(targetType) && valNode.type != null && isArrayType(valNode.type) {
+			var arrM = cType(valNode.type)
+			var flC = cType(targetType)
+			var hName = "NryFlagsFromArr_\{arrM}_\{flC}"
+			if !emittedFlagsHelpers.has(hName) {
+				emittedFlagsHelpers[hName] = true
+				extraProtos.append("static \{flC} \{hName}(\{arrM} arr);\n")
+				extraHelpers.append("static \{flC} \{hName}(\{arrM} arr) {\n    \{flC} r = 0;\n    Nr_Int n = \{arrM}_count(arr);\n    for (Nr_Int i = 0; i < n; i++) { r |= (\{flC})(1ULL << (uint64_t)(\{arrM}_get(arr, i))); }\n    return r;\n}\n\n")
+			}
+			return "\{hName}(\{valExpr})"
+		}
 		if isInterfaceType(targetType) && valNode.type != null && !isInterfaceType(valNode.type) {
 			var im = resolveOwnerMangled(targetType)
 			var cm = resolveClassMangledFromType(valNode.type, curModulePath)
@@ -3689,6 +3726,21 @@ class _CGen {
 			}
 			return cur
 		} else if expr is ListLiteral {
+			var flInfo = getFlagsTypeInfo(expr.type)
+			if flInfo.ok {
+				var flC = cType(expr.type)
+				if expr.items.count == 0 {
+					return "((\{flC})0)"
+				}
+				var parts = ""
+				var i = 0
+				while i < expr.items.count {
+					if i > 0 { parts.append(" | ") }
+					parts.append("(1ULL << (uint64_t)(\{emitExpr(expr.items[i])}))")
+					i += 1
+				}
+				return "((\{flC})(\{parts}))"
+			}
 			var arrInfo = getArrayTypeInfo(expr.type)
 			var elemT = arrInfo.elem
 			var arrM = cType(expr.type)
@@ -3977,6 +4029,18 @@ class _CGen {
 			if isWeakRefType(tt) && expr.member == "value" {
 				return "((\{cType(expr.type)})NrxWeakLock(\{emitExpr(expr.target)}))"
 			}
+			if isFlagsType(tt) && expr.member == "count" {
+				var fl = getFlagsTypeInfo(tt)
+				var stC = cType(fl.storageType)
+				var countFn = "NrxFlagsCount64"
+				if stC == "Nr_UInt8" || stC == "Nr_Byte" { countFn = "NrxFlagsCount8" }
+				else if stC == "Nr_UInt16" { countFn = "NrxFlagsCount16" }
+				else if stC == "Nr_UInt32" { countFn = "NrxFlagsCount32" }
+				return "\{countFn}((\{stC})(\{emitExpr(expr.target)}))"
+			}
+			if isFlagsType(tt) && expr.member == "value" {
+				return "(\{emitExpr(expr.target)})"
+			}
 			if tt != null && tt is GenericType {
 				var gt = tt as GenericType
 				if gt.baseType is MemberType {
@@ -4253,6 +4317,9 @@ class _CGen {
 				if c.args.count == 0 { return "((NrxWeakRef){NULL})" }
 				return "NrxWeakCreate((void*)(\{emitExpr(c.args[0])}))"
 			}
+			if sym == "Flags" {
+				return "((\{cType(c.type)})0)"
+			}
 			if (sym == "Array" && gArgs.count == 1) || (sym == "HashTable" && gArgs.count == 2) {
 				var instM = mangleDeclType([], sym, gArgs)
 				return "((\{instM}){ .heap = NULL })"
@@ -4524,6 +4591,41 @@ class _CGen {
 					if rel.count > 0 { extraHelpers.append(rel) }
 					extraHelpers.append(" }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{kExpr})"
+				}
+			}
+
+			var flInfo = getFlagsTypeInfo(tt)
+			if flInfo.ok {
+				var flC = cType(tt)
+				if baseCallee.member == "isEmpty" && c.args.count == 0 {
+					return "((\{emitExpr(baseCallee.target)}) == 0)"
+				}
+				if baseCallee.member == "contains" && c.args.count == 1 {
+					return "(((uint64_t)(\{emitExpr(baseCallee.target)}) & (1ULL << (uint64_t)(\{emitExpr(c.args[0])}))) != 0)"
+				}
+				if baseCallee.member == "add" && c.args.count == 1 {
+					var bitExpr = "(1ULL << (uint64_t)(\{emitExpr(c.args[0])}))"
+					if isSubscriptBasedLValue(baseCallee.target) {
+						var lv = emitMutLValueExpr(baseCallee.target)
+						return "(void)(\{lv} |= (\{flC})\{bitExpr})"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						var lv = emitLValue(baseCallee.target)
+						return "(void)(\{lv} |= (\{flC})\{bitExpr})"
+					}
+					return "(void)(\{emitExpr(baseCallee.target)}, \{bitExpr})"
+				}
+				if baseCallee.member == "remove" && c.args.count == 1 {
+					var bitExpr = "(1ULL << (uint64_t)(\{emitExpr(c.args[0])}))"
+					if isSubscriptBasedLValue(baseCallee.target) {
+						var lv = emitMutLValueExpr(baseCallee.target)
+						return "(void)(\{lv} &= (\{flC})(~\{bitExpr}))"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						var lv = emitLValue(baseCallee.target)
+						return "(void)(\{lv} &= (\{flC})(~\{bitExpr}))"
+					}
+					return "(void)(\{emitExpr(baseCallee.target)}, \{bitExpr})"
 				}
 			}
 

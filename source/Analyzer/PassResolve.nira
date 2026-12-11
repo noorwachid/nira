@@ -953,7 +953,16 @@ class PassResolve {
 				var va = validateType(scope, a, range)
 				args.append(if va != null: va else: a)
 			}
-			return GenericType(if baseT != null: baseT else: t.baseType, args)
+			var updatedBase = if baseT != null: baseT else: t.baseType
+			var baseSym = ctx.resolveTypeSymbol(updatedBase, scope)
+			if baseSym != null && baseSym.name == "Flags" && baseSym.modulePath.count == 0 && args.count == 1 {
+				var enumSym = ctx.resolveTypeSymbol(args[0], scope)
+				if enumSym != null && enumSym.kind == SymbolKind.enum && enumSym.declNode is EnumDecl {
+					var en = enumSym.declNode as EnumDecl
+					args.append(ctx.autoFlagsStorageType(en.members.count))
+				}
+			}
+			return GenericType(updatedBase, args)
 		}
 		if t is OptionalType {
 			var ni = validateType(scope, t.inner, range)

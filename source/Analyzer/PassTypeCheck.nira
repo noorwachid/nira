@@ -15,6 +15,7 @@ class PassTypeCheck {
 	var materializedTopDecls [Node]
 	var checkedTopDecls [String: Bool]
 	var checkingTopDecls [String: Bool]
+	var invalidFlagsKeys [String: Bool]
 	var knownNodes [Node]
 
 	create(ctx AnalyzerContext) {
@@ -29,6 +30,7 @@ class PassTypeCheck {
 		self.materializedTopDecls = []
 		self.checkedTopDecls = [:]
 		self.checkingTopDecls = [:]
+		self.invalidFlagsKeys = [:]
 		self.knownNodes = []
 		self.ctx = ctx
 	}
@@ -1089,10 +1091,22 @@ class PassTypeCheck {
 
 	func checkListLiteral(scope Scope, list ListLiteral, orig Node, expectedType Type?) Node {
 		var exp = if expectedType != null: ctx.canonicalizeType(expectedType, scope) else: null
-		var expElem = if exp != null && ctx.isArrayType(exp): ctx.getArrayElement(exp) else: null
+		if exp != null && exp is OptionalType {
+			exp = ctx.canonicalizeType((exp as OptionalType).inner, scope)
+		}
+		var isFlagsTarget = exp != null && ctx.isFlagsType(exp)
+		var expElem Type? = null
+		if isFlagsTarget {
+			expElem = ctx.getFlagsEnumType(exp)
+		} else if exp != null && ctx.isArrayType(exp) {
+			expElem = ctx.getArrayElement(exp)
+		}
 
 		if list.items.count == 0 {
-			if expElem != null {
+			if isFlagsTarget && exp != null {
+				orig.type = exp
+				ensureMaterializedType(scope, orig.type, list.range)
+			} else if expElem != null {
 				orig.type = GenericType(UnitType("Array"), [expElem])
 				ensureMaterializedType(scope, orig.type, list.range)
 			} else {
@@ -1114,8 +1128,12 @@ class PassTypeCheck {
 			}
 			i += 1
 		}
-		var finalElem Type = if elemType != null: elemType else: ctx.typeUnknown
-		orig.type = GenericType(UnitType("Array"), [finalElem])
+		if isFlagsTarget && exp != null {
+			orig.type = exp
+		} else {
+			var finalElem Type = if elemType != null: elemType else: ctx.typeUnknown
+			orig.type = GenericType(UnitType("Array"), [finalElem])
+		}
 		ensureMaterializedType(scope, orig.type, list.range)
 		return orig
 	}
@@ -1744,6 +1762,10 @@ class PassTypeCheck {
 					ensureMaterializedType(scope, ct, argLit.range)
 					argTypes.append(if ct != null: ct else: ctx.typeUnknown)
 				}
+				if typeSym.name == "Flags" && typeSym.modulePath.count == 0 && argTypes.count == 1 {
+					var flRes = validateAndNormalizeFlags(scope, argTypes, ga.range)
+					if flRes.ok { argTypes = flRes.normArgs }
+				}
 				materializeType(scope, typeSym, argTypes, ga.range)
 				if typeParams.count == argTypes.count {
 					var i = 0
@@ -2303,7 +2325,12 @@ class PassTypeCheck {
 				(curSym.kind == SymbolKind.class || curSym.kind == SymbolKind.struct) &&
 				curSym.declNode != null {
 				var gt = curType as GenericType
-				matSym = materializeType(scope, curSym, gt.args, range)
+				var matArgs = gt.args
+				if curSym.name == "Flags" && curSym.modulePath.count == 0 && matArgs.count == 1 {
+					var flRes = validateAndNormalizeFlags(scope, matArgs, range)
+					if flRes.ok { matArgs = flRes.normArgs }
+				}
+				matSym = materializeType(scope, curSym, matArgs, range)
 
 				var tparams [String] = []
 				if curSym.declNode is ClassDecl {
@@ -2311,10 +2338,10 @@ class PassTypeCheck {
 				} else if curSym.declNode is StructDecl {
 					tparams = curSym.declNode.typeParams
 				}
-				if tparams.count == gt.args.count {
+				if tparams.count == matArgs.count {
 					var i = 0
 					while i < tparams.count {
-						bindings[tparams[i]] = gt.args[i]
+						bindings[tparams[i]] = matArgs[i]
 						i += 1
 					}
 				}
@@ -2358,6 +2385,89 @@ class PassTypeCheck {
 		return (found: r.found, memSym: r.memSym, memberType: r.memberType)
 	}
 
+	func validateAndNormalizeFlags(useScope Scope, args [Type], range Range) (ok Bool, normArgs [Type]) {
+		if args.count != 1 && args.count != 2 {
+			ctx.reportError(range, "Flags expects 1 or 2 type arguments")
+			return (ok: false, normArgs: args)
+		}
+		var eType = ctx.canonicalizeType(args[0], useScope)
+		if eType == null || eType is UnknownType || ctx.containsGenericParam(useScope, eType) {
+			return (ok: false, normArgs: args)
+		}
+		var errKey = "\{ctx.typeToKey(eType)}|\{if args.count == 2: ctx.typeToKey(args[1]) else: ""}"
+		var enumSym = ctx.resolveTypeSymbol(eType, useScope)
+		if enumSym == null || enumSym.kind != SymbolKind.enum || !(enumSym.declNode is EnumDecl) {
+			if !invalidFlagsKeys.has(errKey) {
+				invalidFlagsKeys[errKey] = true
+				ctx.reportError(range, "Flags first type argument must be an enum type")
+			}
+			return (ok: false, normArgs: args)
+		}
+		var en = enumSym.declNode as EnumDecl
+		if en.members.count > 64 {
+			if !invalidFlagsKeys.has(errKey) {
+				invalidFlagsKeys[errKey] = true
+				ctx.reportError(range, "Flags enum '\{en.name}' cannot have more than 64 members")
+			}
+			return (ok: false, normArgs: args)
+		}
+		var i = 0
+		while i < en.members.count {
+			var mem = en.members[i]
+			if mem.value != null {
+				if !(mem.value is IntLiteral) {
+					if !invalidFlagsKeys.has(errKey) {
+						invalidFlagsKeys[errKey] = true
+						ctx.reportError(range, "Flags enum '\{en.name}' member '\{mem.name}' must have a sequential integer value starting from 0")
+					}
+					return (ok: false, normArgs: args)
+				}
+				var iv = (mem.value as IntLiteral).value
+				if i == 0 && iv != 0 {
+					if !invalidFlagsKeys.has(errKey) {
+						invalidFlagsKeys[errKey] = true
+						ctx.reportError(range, "Flags enum '\{en.name}' must start with 0")
+					}
+					return (ok: false, normArgs: args)
+				}
+				if iv != i {
+					if !invalidFlagsKeys.has(errKey) {
+						invalidFlagsKeys[errKey] = true
+						ctx.reportError(range, "Flags enum '\{en.name}' members must be in sequential order starting from 0")
+					}
+					return (ok: false, normArgs: args)
+				}
+			}
+			i += 1
+		}
+		var storageT Type
+		if args.count == 2 {
+			var uType = ctx.canonicalizeType(args[1], useScope)
+			if uType == null || uType is UnknownType || ctx.containsGenericParam(useScope, uType) {
+				return (ok: false, normArgs: args)
+			}
+			var bits = ctx.unsignedIntBitWidth(uType)
+			if bits == 0 {
+				if !invalidFlagsKeys.has(errKey) {
+					invalidFlagsKeys[errKey] = true
+					ctx.reportError(range, "Flags second type argument must be an unsigned integer type (UInt8, UInt16, UInt32, UInt64)")
+				}
+				return (ok: false, normArgs: args)
+			}
+			if en.members.count > bits {
+				if !invalidFlagsKeys.has(errKey) {
+					invalidFlagsKeys[errKey] = true
+					ctx.reportError(range, "Flags enum '\{en.name}' has \{en.members.count} members, exceeding \{bits}-bit storage capacity")
+				}
+				return (ok: false, normArgs: args)
+			}
+			storageT = uType
+		} else {
+			storageT = ctx.autoFlagsStorageType(en.members.count)
+		}
+		return (ok: true, normArgs: [eType, storageT])
+	}
+
 	func materializeType(useScope Scope, baseSym SymbolInfo?, args [Type], range Range) SymbolInfo? {
 		if baseSym == null || baseSym.declNode == null { return null }
 		var declNode = baseSym.declNode
@@ -2376,6 +2486,11 @@ class PassTypeCheck {
 				ctx.reportError(range, "type is not generic")
 			}
 			return null
+		}
+		if baseSym.name == "Flags" && baseSym.modulePath.count == 0 {
+			var flRes = validateAndNormalizeFlags(useScope, args, range)
+			if !flRes.ok { return null }
+			args = flRes.normArgs
 		}
 		if args.count != typeParams.count {
 			ctx.reportError(range, "incorrect number of generic type arguments")
