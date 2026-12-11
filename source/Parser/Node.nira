@@ -480,6 +480,12 @@ class Continue: Node {
 	}
 }
 
+class YieldStmt: Node {
+	create(range Range) {
+		base(range)
+	}
+}
+
 class If: Node {
 	var condition Node
 	var thenBranch Node

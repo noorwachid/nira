@@ -74,206 +74,92 @@ func removeFile(path String) Bool {
 	return nira_disk_remove_file(C.stringToZPointer(path)) != (0 as Int32)
 }
 
-class AsyncTextFileReader: AsyncTask<String> {
-	var _content String
-	var _path String
-	var _file File
-	var _buffer ByteBuffer
-	var _offset Int
-
-	create(path String) {
-		_content = ""
-		_path = path
-		_offset = 0
-		_file = File(path, FileMode.read)
-		_buffer = ByteBuffer(16 * 1024)
-
-		if !_file.isOpen() {
-			reject("failed to open path: \{_path}")
-			return
-		}
-
-		submitRead(_file.handle, _buffer, _offset)
+func readTextFileAsync(path String) Task<String> {
+	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
+	if handle < 0 {
+		return Error("failed to open path: \{path}")
 	}
-
-	override func onComplete(result Int) {
-		if result == 0 {
-			_file.close()
-			resolve(_content)
-			return
+	var buffer = ByteBuffer(16 * 1024)
+	var content = ""
+	var offset = 0
+	var reading = true
+	while reading {
+		var readCount = await AsyncIO.read(handle, offset, buffer) or {
+			AsyncIO.close(handle)
+			return error
 		}
-		if result < 0 {
-			_file.close()
-			reject("failed to read path: \{_path}")
-			return
+		if readCount == 0 {
+			reading = false
+		} else {
+			offset += readCount
+			content.appendByteBuffer(buffer)
 		}
-		_content.appendBytes(_buffer, result)
-		_offset += result
-		submitRead(_file.handle, _buffer, _offset)
 	}
-
-	destroy {
-		_file.close()
-	}
+	AsyncIO.close(handle)
+	return content
 }
 
-class AsyncFileReader: AsyncTask<[Byte]> {
-	var _content String
-	var _path String
-	var _file File
-	var _buffer ByteBuffer
-	var _offset Int
-
-	create(path String) {
-		_content = ""
-		_path = path
-		_offset = 0
-		_file = File(path, FileMode.read)
-		_buffer = ByteBuffer(16 * 1024)
-
-		if !_file.isOpen() {
-			reject("failed to open path: \{_path}")
-			return
-		}
-
-		submitRead(_file.handle, _buffer, _offset)
+func readFileAsync(path String) Task<[Byte]> {
+	var content = await Disk.readTextFileAsync(path)!
+	var out [Byte] = []
+	var i = 0
+	while i < content.count {
+		out.append(content[i])
+		i += 1
 	}
-
-	override func onComplete(result Int) {
-		if result == 0 {
-			_file.close()
-			var out [Byte] = []
-			var i = 0
-			while i < _content.count {
-				out.append(_content[i])
-				i += 1
-			}
-			resolve(out)
-			return
-		}
-		if result < 0 {
-			_file.close()
-			reject("failed to read path: \{_path}")
-			return
-		}
-		_content.appendBytes(_buffer, result)
-		_offset += result
-		submitRead(_file.handle, _buffer, _offset)
-	}
-
-	destroy {
-		_file.close()
-	}
+	return out
 }
 
-class AsyncTextFileWriter: AsyncTask<Bool> {
-	var _buffer ByteBuffer
-	var _path String
-	var _file File
-	var _offset Int
-
-	create(path String, content String) {
-		_buffer = C.pointerToByteBuffer(C.stringToPointer(content), content.count)
-		_path = path
-		_offset = 0
-		_file = File(path, FileMode.write)
-
-		if !_file.isOpen() {
-			reject("failed to open for write: \{_path}")
-			return
-		}
-
-		if _buffer.count == 0 {
-			_file.close()
-			resolve(true)
-			return
-		}
-
-		submitWrite(_file.handle, _buffer, _buffer.count, 0, 0)
+func writeTextFileAsync(path String, content String) Task<Bool> {
+	var handle = AsyncIO.open(path, [AsyncIO.Mode.write, AsyncIO.Mode.create, AsyncIO.Mode.truncate])
+	if handle < 0 {
+		return Error("failed to open for write: \{path}")
 	}
-
-	override func onComplete(result Int) {
-		if result < 0 {
-			_file.close()
-			reject("failed to write path: \{_path}")
-			return
-		}
-		_offset += result
-		if _offset >= _buffer.count {
-			_file.close()
-			resolve(true)
-			return
-		}
-		submitWrite(_file.handle, _buffer, _buffer.count - _offset, _offset, _offset)
+	if content.count == 0 {
+		AsyncIO.close(handle)
+		return true
 	}
-
-	destroy {
-		_file.close()
+	var buffer = C.pointerToByteBuffer(C.stringToPointer(content), content.count)
+	var offset = 0
+	while offset < buffer.count {
+		var remaining = buffer.count - offset
+		var written = await AsyncIO.write(handle, offset, buffer, remaining) or {
+			AsyncIO.close(handle)
+			return error
+		}
+		if written <= 0 {
+			AsyncIO.close(handle)
+			return Error("failed to write path: \{path}")
+		}
+		offset += written
 	}
+	AsyncIO.close(handle)
+	return true
 }
 
-class AsyncFileWriter: AsyncTask<Bool> {
-	var _buffer ByteBuffer
-	var _path String
-	var _file File
-	var _offset Int
-
-	create(path String, data [Byte]) {
-		_buffer = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-		_path = path
-		_offset = 0
-		_file = File(path, FileMode.write)
-
-		if !_file.isOpen() {
-			reject("failed to open for write: \{_path}")
-			return
-		}
-
-		if _buffer.count == 0 {
-			_file.close()
-			resolve(true)
-			return
-		}
-
-		submitWrite(_file.handle, _buffer, _buffer.count, 0, 0)
+func writeFileAsync(path String, data [Byte]) Task<Bool> {
+	var handle = AsyncIO.open(path, [AsyncIO.Mode.write, AsyncIO.Mode.create, AsyncIO.Mode.truncate])
+	if handle < 0 {
+		return Error("failed to open for write: \{path}")
 	}
-
-	override func onComplete(result Int) {
-		if result < 0 {
-			_file.close()
-			reject("failed to write path: \{_path}")
-			return
-		}
-		_offset += result
-		if _offset >= _buffer.count {
-			_file.close()
-			resolve(true)
-			return
-		}
-		submitWrite(_file.handle, _buffer, _buffer.count - _offset, _offset, _offset)
+	if data.count == 0 {
+		AsyncIO.close(handle)
+		return true
 	}
-
-	destroy {
-		_file.close()
+	var buffer = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
+	var offset = 0
+	while offset < buffer.count {
+		var remaining = buffer.count - offset
+		var written = await AsyncIO.write(handle, offset, buffer, remaining) or {
+			AsyncIO.close(handle)
+			return error
+		}
+		if written <= 0 {
+			AsyncIO.close(handle)
+			return Error("failed to write path: \{path}")
+		}
+		offset += written
 	}
-}
-
-func readFileAsync(path String) Promise<[Byte]> {
-	var bytes = await AsyncFileReader(path)!
-	return bytes
-}
-
-func writeFileAsync(path String, data [Byte]) Promise<Bool> {
-	var ok = await AsyncFileWriter(path, data)!
-	return ok
-}
-
-func readTextFileAsync(path String) Promise<String> {
-	var text = await AsyncTextFileReader(path)!
-	return text
-}
-
-func writeTextFileAsync(path String, content String) Promise<Bool> {
-	var ok = await AsyncTextFileWriter(path, content)!
-	return ok
+	AsyncIO.close(handle)
+	return true
 }

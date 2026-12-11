@@ -118,22 +118,22 @@ func analyzeModuleWithDiagnostics(
 		}
 	}
 
-	# Pass 3 & 4: Lower async, closures, and insert RefAdd / RefRemove
+	# Pass 3 & 4: Lower coroutines, closures, and insert RefAdd / RefRemove
 	if ctx.errors.count == 0 {
-		var asyncPass = PassLowerAsync(ctx)
+		var coroutinePass = PassLowerCoroutine(ctx)
 		for m in ctx.loadedModules {
-			asyncPass.runFiles(m.astRoots)
+			coroutinePass.runFiles(m.astRoots)
 		}
-		asyncPass.runFiles(rootAsts)
-		if asyncPass.generatedClasses.count > 0 {
+		coroutinePass.runFiles(rootAsts)
+		if coroutinePass.generatedClasses.count > 0 {
 			if rootAsts.count > 0 && rootAsts[0] is Source {
 				var mainSrc2 = rootAsts[0] as Source
-				for gc in asyncPass.generatedClasses {
+				for gc in coroutinePass.generatedClasses {
 					mainSrc2.body.append(gc)
 				}
 			} else if ctx.loadedModules.count > 0 && ctx.loadedModules[0].astRoots.count > 0 && ctx.loadedModules[0].astRoots[0] is Source {
 				var modSrc2 = ctx.loadedModules[0].astRoots[0] as Source
-				for gc in asyncPass.generatedClasses {
+				for gc in coroutinePass.generatedClasses {
 					modSrc2.body.append(gc)
 				}
 			}

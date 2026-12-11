@@ -269,7 +269,7 @@ class _CGen {
 				if bname == "HashTable" && t.args.count == 2 {
 					return "H\{encodeTypeInner(t.args[0])}\{encodeTypeInner(t.args[1])}"
 				}
-				if bname == "AsyncTask" && t.args.count == 1 {
+				if bname == "Task" && t.args.count == 1 {
 					var a0 = t.args[0]
 					if a0 is UnitType && a0.symbol == "Void" {
 						return encodeTypeInner(GenericType(t.baseType, [UnitType("Bool")]))
@@ -351,7 +351,7 @@ class _CGen {
 		if modPath.count == 0 && name == "HashTable" && typeArgs.count == 2 {
 			return "NrH\{encodeTypeInner(typeArgs[0])}\{encodeTypeInner(typeArgs[1])}"
 		}
-		if modPath.count == 0 && name == "AsyncTask" && typeArgs.count == 1 {
+		if modPath.count == 0 && name == "Task" && typeArgs.count == 1 {
 			var a0 = typeArgs[0]
 			if a0 is UnitType && a0.symbol == "Void" {
 				return mangleDeclType(modPath, name, [UnitType("Bool")])
@@ -744,6 +744,7 @@ class _CGen {
 			if s == "String" { return "Nr_String" }
 			if s == "Error" { return "Nr_Error*" }
 			if s == "ByteBuffer" { return "Nr_ByteBuffer*" }
+			if s == "Thread" { return "Nr_Thread*" }
 			if _isCBuiltinScalar(s) { return "Nr_\{s}" }
 			if foreignTypeSyms.has(s) { return s }
 			var m = mangleSymbol([], s)
@@ -810,6 +811,11 @@ class _CGen {
 			}
 			if t.baseType is UnitType && t.baseType.symbol == "Range" {
 				return "NrxRange"
+			}
+			if t.baseType is UnitType && t.baseType.symbol == "Atomic" && t.args.count == 1 {
+				var m = "Nr\{encodeTypeInner(t)}"
+				ensureAtomicType(m, t.args[0])
+				return "\{m}*"
 			}
 			var m = "Nr\{encodeTypeInner(t)}"
 			if classTable.has(m) || (t.baseType is UnitType && t.baseType.symbol == "Box") {
@@ -917,6 +923,15 @@ class _CGen {
 		if emittedUnionSigs.has(m) { return }
 		emittedUnionSigs[m] = true
 		unionSigTypes[m] = t
+	}
+
+	func ensureAtomicType(m String, elemT Type) {
+		if emittedFlagsHelpers.has("at_\{m}") { return }
+		emittedFlagsHelpers["at_\{m}"] = true
+		var ec = cType(elemT)
+		outTypes.append("typedef struct \{m} { NrxObject _base; \{ec} Nr_value; } \{m};\n")
+		extraProtos.append("static \{m}* Nrn\{innerDeclName(m)}(\{ec} init);\n")
+		extraHelpers.append("static \{m}* Nrn\{innerDeclName(m)}(\{ec} init) {\n    \{m}* a = (\{m}*)calloc(1, sizeof(\{m}));\n    a->_base.strong_count = 1;\n    a->_base.weak_count = 1;\n    a->Nr_value = init;\n    return a;\n}\n\n")
 	}
 
 	func ensureUnionConv(srcUt UnionType, dstUt UnionType) String {
@@ -1041,7 +1056,8 @@ class _CGen {
 			}
 		}
 		knownModules["C"] = true
-		knownModules["AsyncScheduler"] = true
+		knownModules["TaskScheduler"] = true
+		knownModules["AsyncIO"] = true
 		for s in allSources {
 			var root = s.root
 			var isExt = _isExternalSource(s.filePath)
@@ -1063,6 +1079,7 @@ class _CGen {
 			}
 		} else if stmt is ClassDecl {
 			if stmt.typeParams.count > 0 { return }
+			if stmt.name == "Thread" || stmt.name == "Atomic" { return }
 			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
@@ -1152,6 +1169,12 @@ class _CGen {
 		} else if stmt is EnumDecl {
 			var mName = if isForeign: stmt.name else: mangleSymbol(modPath, stmt.name)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
+			if stmt.name == "TaskStatus" && modPath.count == 0 {
+				for mem in stmt.members {
+					enumMemberToFull["\{mName}::\{mem.name}"] = "\{mName}_\{mem.name}"
+				}
+				return
+			}
 			if !enumTable.has(mName) {
 				enumTable[mName] = _TypeRegistryEntry(stmt, modPath, mName)
 				for mem in stmt.members {
@@ -3978,6 +4001,13 @@ class _CGen {
 			}
 			return "(\{emitExpr(expr.left)} \{opStr} \{emitExpr(expr.right)})"
 		} else if expr is MemberAccess {
+			if expr.target is MemberAccess && expr.target.target is ID && expr.target.target.symbol == "AsyncIO" && expr.target.member == "Mode" {
+				if expr.member == "read" { return "0" }
+				if expr.member == "write" { return "1" }
+				if expr.member == "create" { return "2" }
+				if expr.member == "append" { return "3" }
+				if expr.member == "truncate" { return "4" }
+			}
 			var mc = tryExtractModuleChain(expr.target)
 			if mc.ok {
 				return mangleSymbol(mc.items, expr.member)
@@ -4010,6 +4040,16 @@ class _CGen {
 					if enumMemberToFull.has(emKey) { return enumMemberToFull[emKey] }
 					var sKey = "\{tName}::\{expr.member}"
 					if enumMemberToFull.has(sKey) { return enumMemberToFull[sKey] }
+					if tName == "TaskStatus" {
+						return "Nr_TaskStatus_\{expr.member}"
+					}
+					if tName == "AsyncIO" {
+						if expr.member == "Read" { return "0" }
+						if expr.member == "Write" { return "1" }
+						if expr.member == "Create" { return "2" }
+						if expr.member == "Append" { return "3" }
+						if expr.member == "Truncate" { return "4" }
+					}
 				}
 			}
 			var tt = expr.target.type
@@ -4040,6 +4080,10 @@ class _CGen {
 			}
 			if isFlagsType(tt) && expr.member == "value" {
 				return "(\{emitExpr(expr.target)})"
+			}
+			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Atomic" && expr.member == "value" {
+				cType(tt)
+				return "NrxAtomicLoad(&((\{emitExpr(expr.target)})->Nr_value))"
 			}
 			if tt != null && tt is GenericType {
 				var gt = tt as GenericType
@@ -4320,6 +4364,22 @@ class _CGen {
 			if sym == "Flags" {
 				return "((\{cType(c.type)})0)"
 			}
+			if sym == "Thread" && c.args.count == 1 {
+				var fnT = c.args[0].type
+				var clC = cType(fnT)
+				var hName = "NryThreadTramp_\{encodeTypeInner(fnT)}"
+				if !emittedFlagsHelpers.has(hName) {
+					emittedFlagsHelpers[hName] = true
+					extraProtos.append("static void \{hName}(void* cls);\n")
+					extraHelpers.append("static void \{hName}(void* cls) {\n    \{clC} _cl = (\{clC})cls;\n    _cl->_call((void*)_cl);\n}\n\n")
+				}
+				return "Nrn_Thread_fn(\{hName}, (void*)(\{emitExpr(c.args[0])}))"
+			}
+			if sym == "Atomic" && c.args.count == 1 {
+				var atC = cType(c.type)
+				var atM = if atC.endsWith("*"): atC.slice(0, atC.count - 1) else: atC
+				return "Nrn\{innerDeclName(atM)}(\{emitExpr(c.args[0])})"
+			}
 			if (sym == "Array" && gArgs.count == 1) || (sym == "HashTable" && gArgs.count == 2) {
 				var instM = mangleDeclType([], sym, gArgs)
 				return "((\{instM}){ .heap = NULL })"
@@ -4422,6 +4482,91 @@ class _CGen {
 
 		# 5. MemberAccess calls
 		if baseCallee is MemberAccess {
+			if baseCallee.target is ID && baseCallee.target.symbol == "AsyncIO" {
+				if baseCallee.member == "read" && c.args.count == 3 {
+					var taskPtrC = cType(c.type)
+					var taskM = if taskPtrC.endsWith("*"): taskPtrC.slice(0, taskPtrC.count - 1) else: taskPtrC
+					var inner = innerDeclName(taskM)
+					var hName = "NryAsyncIORead"
+					if !emittedFlagsHelpers.has(hName) {
+						emittedFlagsHelpers[hName] = true
+						extraProtos.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf);\n")
+						extraHelpers.append("static void NryAsyncIO_onComplete(void* selfPtr, Nr_Int res) {\n    \{taskPtrC} t = (\{taskPtrC})selfPtr;\n    if (res >= 0) Nrm\{inner}_resolve(t, res);\n    else Nrm\{inner}_reject(t, NrxString(strerror((int)(-res))));\n}\n")
+						extraHelpers.append("static const NryVt_\{taskM} NryAsyncIO_vt = {\n    (void(*)(void*))Nrm\{inner}_onReady,\n    NryAsyncIO_onComplete,\n    (void(*)(void*))Nrm\{inner}_cancel,\n};\n")
+						extraHelpers.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->_vtable = &NryAsyncIO_vt;\n    Nrm\{inner}_submitRead(t, fd, buf, offset);\n    return t;\n}\n\n")
+					}
+					return "\{hName}(\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}, \{emitExpr(c.args[2])})"
+				}
+				if baseCallee.member == "write" && c.args.count == 4 {
+					var taskPtrC = cType(c.type)
+					var taskM = if taskPtrC.endsWith("*"): taskPtrC.slice(0, taskPtrC.count - 1) else: taskPtrC
+					var inner = innerDeclName(taskM)
+					var hName = "NryAsyncIOWrite"
+					if !emittedFlagsHelpers.has(hName) {
+						emittedFlagsHelpers[hName] = true
+						if !emittedFlagsHelpers.has("NryAsyncIORead") {
+							emittedFlagsHelpers["NryAsyncIORead"] = true
+							extraHelpers.append("static void NryAsyncIO_onComplete(void* selfPtr, Nr_Int res) {\n    \{taskPtrC} t = (\{taskPtrC})selfPtr;\n    if (res >= 0) Nrm\{inner}_resolve(t, res);\n    else Nrm\{inner}_reject(t, NrxString(strerror((int)(-res))));\n}\n")
+							extraHelpers.append("static const NryVt_\{taskM} NryAsyncIO_vt = {\n    (void(*)(void*))Nrm\{inner}_onReady,\n    NryAsyncIO_onComplete,\n    (void(*)(void*))Nrm\{inner}_cancel,\n};\n")
+						}
+						extraProtos.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf, Nr_Int count);\n")
+						extraHelpers.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf, Nr_Int count) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->_vtable = &NryAsyncIO_vt;\n    Nrm\{inner}_submitWrite(t, fd, buf, count, offset, 0);\n    return t;\n}\n\n")
+					}
+					return "\{hName}(\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}, \{emitExpr(c.args[2])}, \{emitExpr(c.args[3])})"
+				}
+			}
+			var isTaskStatic = (baseCallee.target is ID && baseCallee.target.symbol == "Task") ||
+				(baseCallee.target is GenericArgs && (baseCallee.target as GenericArgs).target is ID && ((baseCallee.target as GenericArgs).target as ID).symbol == "Task")
+			if isTaskStatic {
+				if baseCallee.member == "sleep" && c.args.count == 1 {
+					return "NrM1x13TaskScheduler5sleep(\{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "detach" && c.args.count == 1 {
+					var taskPtrC = cType(c.type)
+					var taskM = if taskPtrC.endsWith("*"): taskPtrC.slice(0, taskPtrC.count - 1) else: taskPtrC
+					var inner = innerDeclName(taskM)
+					var fnT = c.args[0].type
+					var clC = cType(fnT)
+					var ct = fnT as ClosureType
+					var isVoidCl = ct.returnType is UnitType && ct.returnType.symbol == "Void"
+					var hName = "NryTaskDetach_\{taskM}_\{encodeTypeInner(fnT)}"
+					if !emittedFlagsHelpers.has(hName) {
+						emittedFlagsHelpers[hName] = true
+						var tramp = "NryDetachTramp_\{taskM}_\{encodeTypeInner(fnT)}"
+						extraProtos.append("static void \{tramp}(void* cls, void* taskPtr);\n")
+						extraProtos.append("static \{taskPtrC} \{hName}(\{clC} fn);\n")
+						var callBody = if isVoidCl: "    _cl->_call((void*)_cl);\n    Nrm\{inner}_resolve(t, true);\n" else: "    \{cType(ct.returnType)} _res = _cl->_call((void*)_cl);\n    Nrm\{inner}_resolve(t, _res);\n"
+						extraHelpers.append("static void \{tramp}(void* cls, void* taskPtr) {\n    \{clC} _cl = (\{clC})cls;\n    \{taskPtrC} t = (\{taskPtrC})taskPtr;\n\{callBody}}\n")
+						extraHelpers.append("static \{taskPtrC} \{hName}(\{clC} fn) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->Nr_status = Nr_TaskStatus_started;\n    NrxThreadPoolSubmit(\{tramp}, (void*)fn, (void*)t);\n    return t;\n}\n\n")
+					}
+					return "\{hName}(\{emitExpr(c.args[0])})"
+				}
+				if (baseCallee.member == "race" || baseCallee.member == "all") && c.args.count == 1 {
+					var arrT = c.args[0].type
+					var arrM = cType(arrT)
+					var elT = getArrayTypeInfo(arrT).elem
+					var taskPtrC = cType(elT)
+					var taskM = if taskPtrC.endsWith("*"): taskPtrC.slice(0, taskPtrC.count - 1) else: taskPtrC
+					var inner = innerDeclName(taskM)
+					if baseCallee.member == "race" {
+						var hName = "NryTaskRace_\{arrM}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{taskPtrC} \{hName}(\{arrM} arr);\n")
+							extraHelpers.append("static \{taskPtrC} \{hName}(\{arrM} arr) {\n    Nr_Int n = \{arrM}_count(arr);\n    if (n <= 0) return NULL;\n    void** ptrs = (void**)malloc((size_t)n * sizeof(void*));\n    for (Nr_Int i = 0; i < n; i++) ptrs[i] = (void*)\{arrM}_get(arr, i);\n    Nr_Int win = NrxTaskRunUntilAnySettled(ptrs, n);\n    for (Nr_Int i = 0; i < n; i++) { if (i != win && ptrs[i]) Nrm\{inner}_cancel((\{taskPtrC})ptrs[i]); }\n    \{taskPtrC} res = (win >= 0 && win < n) ? (\{taskPtrC})NrxRetain(ptrs[win]) : NULL;\n    free(ptrs);\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(c.args[0])})"
+					} else {
+						var hName = "NryTaskAll_\{arrM}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{arrM} \{hName}(\{arrM} arr);\n")
+							extraHelpers.append("static \{arrM} \{hName}(\{arrM} arr) {\n    Nr_Int n = \{arrM}_count(arr);\n    if (n > 0) {\n        void** ptrs = (void**)malloc((size_t)n * sizeof(void*));\n        for (Nr_Int i = 0; i < n; i++) ptrs[i] = (void*)\{arrM}_get(arr, i);\n        NrxTaskRunUntilAllSettled(ptrs, n);\n        free(ptrs);\n    }\n    if (arr.heap) NrxRetain(arr.heap);\n    return arr;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(c.args[0])})"
+					}
+				}
+			}
 			var mc = tryExtractModuleChain(baseCallee.target)
 			if mc.ok {
 				var fnM = mangleDeclType(mc.items, baseCallee.member, gArgs)
@@ -4515,6 +4660,18 @@ class _CGen {
 					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
+				if baseCallee.member == "appendByteBuffer" && c.args.count == 1 {
+					if isSubscriptBasedLValue(baseCallee.target) {
+						return "NrxStringAppendByteBuffer(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])})"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						return "NrxStringAppendByteBuffer(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])})"
+					}
+					var hName = "NryStrappbb_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf) { NrxStringAppendByteBuffer(&s, buf); Nrrr6String(s); }\n\n")
+					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "NrxStringSlice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
@@ -4529,6 +4686,42 @@ class _CGen {
 				}
 			}
 
+			if tt != null && tt is UnitType && tt.symbol == "Thread" && baseCallee.member == "join" && c.args.count == 0 {
+				return "Nrm_Thread_join(\{emitExpr(baseCallee.target)})"
+			}
+			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Atomic" {
+				cType(tt)
+				if baseCallee.member == "add" && c.args.count == 1 {
+					return "NrxAtomicAdd(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "sub" && c.args.count == 1 {
+					return "NrxAtomicSub(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "load" && c.args.count == 0 {
+					return "NrxAtomicLoad(&((\{emitExpr(baseCallee.target)})->Nr_value))"
+				}
+				if baseCallee.member == "store" && c.args.count == 1 {
+					return "NrxAtomicStore(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				}
+			}
+			if tt != null && tt is UnitType && tt.symbol == "Thread" && baseCallee.member == "join" && c.args.count == 0 {
+				return "Nrm_Thread_join(\{emitExpr(baseCallee.target)})"
+			}
+			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Atomic" {
+				cType(tt)
+				if baseCallee.member == "add" && c.args.count == 1 {
+					return "NrxAtomicAdd(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "sub" && c.args.count == 1 {
+					return "NrxAtomicSub(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "load" && c.args.count == 0 {
+					return "NrxAtomicLoad(&((\{emitExpr(baseCallee.target)})->Nr_value))"
+				}
+				if baseCallee.member == "store" && c.args.count == 1 {
+					return "NrxAtomicStore(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				}
+			}
 			var arrInfo = getArrayTypeInfo(tt)
 			if arrInfo.ok {
 				var elT = arrInfo.elem
@@ -4555,6 +4748,18 @@ class _CGen {
 					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt);\n")
 					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+				}
+				if baseCallee.member == "appendByteBuffer" && c.args.count == 1 {
+					if isSubscriptBasedLValue(baseCallee.target) {
+						return "NrxStringAppendByteBuffer(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])})"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						return "NrxStringAppendByteBuffer(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])})"
+					}
+					var hName = "NryStrappbb_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf);\n")
+					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf) { NrxStringAppendByteBuffer(&s, buf); Nrrr6String(s); }\n\n")
+					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"

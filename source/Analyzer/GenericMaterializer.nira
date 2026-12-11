@@ -153,7 +153,7 @@ class GenericCloner {
 			return Assign(r, cloneAndSubNode(node.target, bindings), cloneAndSubNode(node.value, bindings))
 		} else if node is AssignSelf {
 			return AssignSelf(r, node.op, cloneAndSubNode(node.target, bindings), cloneAndSubNode(node.value, bindings))
-		} else if node is Return { return Return(r, cloneAndSubOptNode(node.value, bindings)) } else if node is Break { return Break(r, cloneAndSubOptNode(node.depth, bindings)) } else if node is Continue { return Continue(r, cloneAndSubOptNode(node.depth, bindings)) } else if node is If {
+		} else if node is Return { return Return(r, cloneAndSubOptNode(node.value, bindings)) } else if node is Break { return Break(r, cloneAndSubOptNode(node.depth, bindings)) } else if node is Continue { return Continue(r, cloneAndSubOptNode(node.depth, bindings)) } else if node is YieldStmt { return YieldStmt(r) } else if node is If {
 			return If(r, cloneAndSubNode(node.condition, bindings), cloneAndSubNode(node.thenBranch, bindings), cloneAndSubOptNode(node.elseBranch, bindings))
 		} else if node is Switch {
 			var cases [SwitchCase] = []

@@ -20,11 +20,11 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 		var end = idx + batchSize
 		if end > specs.count { end = specs.count }
 
-		var loaders [Disk.AsyncFileReader] = []
+		var loaders [Task<[Byte]>] = []
 		var j = idx
 		while j < end {
 			var sp = specs[j]
-			loaders.append(Disk.AsyncFileReader(sp.filePath))
+			loaders.append(Disk.readFileAsync(sp.filePath))
 			j += 1
 		}
 

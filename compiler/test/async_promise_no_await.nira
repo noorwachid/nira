@@ -1,6 +1,6 @@
 import Process
 
-func immediateValue(x Int) Promise<Int> {
+func immediateValue(x Int) Task<Int> {
 	return x + 1
 }
 

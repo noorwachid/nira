@@ -113,6 +113,7 @@ class Parser {
 			if isSym("return") { return parseReturn() }
 			if isSym("break") { return parseBreak() }
 			if isSym("continue") { return parseContinue() }
+			if isSym("yield") { return parseYield() }
 		}
 
 		var expr = parseExpr()
@@ -308,6 +309,12 @@ class Parser {
 		var val = parseExpr()
 		if val == null { return null }
 		return Return(mergeRange(startR, val.range), val)
+	}
+
+	func parseYield() Node? {
+		var r = get().range
+		advance()
+		return YieldStmt(r)
 	}
 
 	func parseBreak() Node? {

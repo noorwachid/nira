@@ -1,7 +1,7 @@
 import Disk
 import Process
 
-class FileWriter: AsyncTask<Bool> {
+class FileWriter: Task<Bool> {
 	var _buffer ByteBuffer
 	var _path String
 	var _file Disk.File
@@ -47,7 +47,7 @@ class FileWriter: AsyncTask<Bool> {
 	}
 }
 
-class FileReader: AsyncTask<String> {
+class FileReader: Task<String> {
 	var _content String
 	var _path String
 	var _file Disk.File
@@ -90,17 +90,17 @@ class FileReader: AsyncTask<String> {
 	}
 }
 
-func writeFileAsync(path String, content String) Promise<Bool> {
+func writeFileAsync(path String, content String) Task<Bool> {
 	var ok = await FileWriter(path, content)!
 	return ok
 }
 
-func readFileAsync(path String) Promise<String> {
+func readFileAsync(path String) Task<String> {
 	var content = await FileReader(path)!
 	return content
 }
 
-func roundTrip(path String, payload String) Promise<String> {
+func roundTrip(path String, payload String) Task<String> {
 	var ok = await writeFileAsync(path, payload)!
 	if !ok {
 		return Error("write returned false")

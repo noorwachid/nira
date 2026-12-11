@@ -1,10 +1,10 @@
 import Process
 
-func stepOne() Promise<Void> {
+func stepOne() Task<Void> {
 	print("step 1")
 }
 
-func stepTwo(shouldFail Bool) Promise<Void> {
+func stepTwo(shouldFail Bool) Task<Void> {
 	await stepOne()!
 	if shouldFail {
 		return Error("void async error")

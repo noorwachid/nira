@@ -247,6 +247,9 @@ class NodeWriter {
 			beginNode(node)
 			fieldNode("depth", node.depth)
 			endNode()
+		} else if node is YieldStmt {
+			beginNode(node)
+			endNode()
 		} else if node is If {
 			beginNode(node)
 			fieldNode("condition", node.condition)
@@ -632,6 +635,7 @@ class NodeWriter {
 		if node is Return { return "Return" }
 		if node is Break { return "Break" }
 		if node is Continue { return "Continue" }
+		if node is YieldStmt { return "YieldStmt" }
 		if node is If { return "If" }
 		if node is Switch { return "Switch" }
 		if node is While { return "While" }

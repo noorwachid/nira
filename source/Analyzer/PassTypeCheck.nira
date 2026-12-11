@@ -7,6 +7,7 @@ class PassTypeCheck {
 	var currentReturnType Type?
 	var currentCanThrow Bool
 	var inFunction Bool
+	var inTaskFunction Bool
 	var narrowStack [NarrowFact]
 	var collectedReturnTypes [Type]
 
@@ -23,6 +24,7 @@ class PassTypeCheck {
 		self.currentReturnType = null
 		self.currentCanThrow = true
 		self.inFunction = false
+		self.inTaskFunction = false
 		self.narrowStack = []
 		self.collectedReturnTypes = []
 		self.materializedTypes = [:]
@@ -268,7 +270,12 @@ class PassTypeCheck {
 	func checkStmt(scope Scope, stmt Node?) Node? {
 		if stmt == null { return null }
 
-		if stmt is Import || stmt is Break || stmt is Continue { return stmt } else if stmt is TypeAliasDecl {
+		if stmt is Import || stmt is Break || stmt is Continue { return stmt } else if stmt is YieldStmt {
+			if !inTaskFunction {
+				ctx.reportError(stmt.range, "'yield' can only be used inside a function returning Task<T>")
+			}
+			return stmt
+		} else if stmt is TypeAliasDecl {
 			if stmt.typeParams.count > 0 { return stmt }
 			ensureMaterializedType(scope, stmt.typeLiteral.type, stmt.typeLiteral.range)
 			checkTypeDefaults(scope, stmt.typeLiteral.type)
@@ -631,16 +638,19 @@ class PassTypeCheck {
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
 		var savedInFn = inFunction
+		var savedInTaskFn = inTaskFunction
 
 		currentReturnType = (fnType as ClosureType).returnType
 		currentCanThrow = fn.canThrow
-		var promInner = unwrapPromiseInnerType(fnScope, currentReturnType)
-		if promInner != null {
-			var isVoidProm = promInner is UnitType && promInner.symbol == "Void"
-			currentReturnType = ErrorType(if isVoidProm: null else: promInner)
+		inTaskFunction = false
+		var taskInner = unwrapTaskInnerType(fnScope, currentReturnType)
+		if taskInner != null {
+			inTaskFunction = true
+			var isVoidTask = taskInner is UnitType && taskInner.symbol == "Void"
+			currentReturnType = ErrorType(if isVoidTask: null else: taskInner)
 			currentCanThrow = true
-			if isVoidProm {
-				ensureMaterializedType(fnScope, GenericType(UnitType("AsyncTask"), [ctx.typeBool]), fn.range)
+			if isVoidTask {
+				ensureMaterializedType(fnScope, GenericType(UnitType("Task"), [ctx.typeBool]), fn.range)
 			}
 		}
 		inFunction = true
@@ -650,6 +660,7 @@ class PassTypeCheck {
 		currentReturnType = savedRet
 		currentCanThrow = savedThrow
 		inFunction = savedInFn
+		inTaskFunction = savedInTaskFn
 		return node
 	}
 
@@ -1038,14 +1049,14 @@ class PassTypeCheck {
 		} else if expr is AwaitExpr {
 			var ae = expr as AwaitExpr
 			ae.expr = checkExpr(scope, ae.expr, null)
-			var inner = unwrapPromiseInnerType(scope, ae.expr.type)
+			var inner = unwrapTaskInnerType(scope, ae.expr.type)
 			if inner == null {
-				ctx.reportError(ae.range, "cannot await non-promise type '\{typeToString(ae.expr.type)}'")
+				ctx.reportError(ae.range, "cannot await non-task type '\{typeToString(ae.expr.type)}'")
 				expr.type = ctx.typeUnknown
 			} else {
 				var isVoidInner = inner is UnitType && inner.symbol == "Void"
 				var matInner = if isVoidInner: ctx.typeBool else: inner
-				ensureMaterializedType(scope, GenericType(UnitType("AsyncTask"), [matInner]), ae.range)
+				ensureMaterializedType(scope, GenericType(UnitType("Task"), [matInner]), ae.range)
 				expr.type = ErrorType(if isVoidInner: null else: inner)
 			}
 			return expr
@@ -1064,14 +1075,14 @@ class PassTypeCheck {
 		checkBlockWithScope(hScope, handler)
 	}
 
-	func unwrapPromiseInnerType(scope Scope, t Type?) Type? {
+	func unwrapTaskInnerType(scope Scope, t Type?) Type? {
 		var curT = ctx.canonicalizeType(t, scope)
 		var curScope = scope
 		var guard = 0
 		while curT != null && guard < 32 {
 			guard += 1
 			if curT is GenericType && curT.baseType is UnitType &&
-				curT.baseType.symbol == "AsyncTask" && curT.args.count == 1 {
+				curT.baseType.symbol == "Task" && curT.args.count == 1 {
 				return curT.args[0]
 			}
 			var sym = ctx.resolveTypeSymbol(curT, curScope)
@@ -1710,6 +1721,85 @@ class PassTypeCheck {
 					orig.type = ctx.typeUnknown
 				}
 				return orig
+			}
+		}
+
+		# 3b. Task static methods: Task.sleep, Task<T>.detach, Task.race, Task.all
+		if call.callee is MemberAccess {
+			var ma = call.callee
+			var isTaskTarget = ma.target is ID && ma.target.symbol == "Task"
+			var taskTargetArgs [Type] = []
+			if ma.target is GenericArgs {
+				var gaT = ma.target as GenericArgs
+				if gaT.target is ID && gaT.target.symbol == "Task" {
+					isTaskTarget = true
+					for al in gaT.args {
+						var ct = ctx.canonicalizeType(al.type, scope)
+						if ct != null { taskTargetArgs.append(ct) }
+					}
+				}
+			}
+			if isTaskTarget {
+				if ma.member == "sleep" {
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "Task.sleep expects 1 Int argument")
+					} else {
+						call.args[0] = checkExpr(scope, call.args[0], ctx.typeInt)
+						if !ctx.isAssignable(ctx.typeInt, call.args[0].type, call.args[0]) {
+							reportTypeMismatch(call.args[0].range, ctx.typeInt, call.args[0].type)
+						}
+					}
+					orig.type = ctx.typeVoid
+					return orig
+				}
+				if ma.member == "detach" {
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "Task.detach expects 1 closure argument")
+						orig.type = ctx.typeUnknown
+						return orig
+					}
+					var expInner Type? = if taskTargetArgs.count == 1: taskTargetArgs[0] else: null
+					var expFn Type? = if expInner != null: ClosureType([], expInner) else: null
+					call.args[0] = checkExpr(scope, call.args[0], expFn)
+					var argT = ctx.canonicalizeType(call.args[0].type, scope)
+					if argT is ClosureType && (argT as ClosureType).params.count == 0 {
+						var retT = (argT as ClosureType).returnType
+						var finalInner Type = if expInner != null: (expInner as Type) else: retT
+						var isVoidIn = finalInner is UnitType && finalInner.symbol == "Void"
+						var matIn = if isVoidIn: ctx.typeBool else: finalInner
+						var resTask = GenericType(UnitType("Task"), [finalInner])
+						ensureMaterializedType(scope, GenericType(UnitType("Task"), [matIn]), call.range)
+						orig.type = resTask
+						return orig
+					} else {
+						ctx.reportError(call.args[0].range, "Task.detach argument must be a zero-parameter function")
+						orig.type = ctx.typeUnknown
+						return orig
+					}
+				}
+				if ma.member == "race" || ma.member == "all" {
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "Task.\{ma.member} expects 1 array of Task argument")
+						orig.type = ctx.typeUnknown
+						return orig
+					}
+					call.args[0] = checkExpr(scope, call.args[0], null)
+					var arrT = ctx.canonicalizeType(call.args[0].type, scope)
+					if ctx.isArrayType(arrT) {
+						var elT = ctx.getArrayElement(arrT)
+						var innerT = unwrapTaskInnerType(scope, elT)
+						if innerT != null && elT != null {
+							var isVoidIn = innerT is UnitType && innerT.symbol == "Void"
+							var matIn = if isVoidIn: ctx.typeBool else: innerT
+							ensureMaterializedType(scope, GenericType(UnitType("Task"), [matIn]), call.range)
+							orig.type = if ma.member == "race": (elT as Type) else: (arrT as Type)
+							return orig
+						}
+					}
+					ctx.reportError(call.args[0].range, "Task.\{ma.member} expects [Task<T>]")
+					orig.type = ctx.typeUnknown
+					return orig
+				}
 			}
 		}
 
@@ -2507,7 +2597,7 @@ class PassTypeCheck {
 			}
 		}
 
-		if baseSym.name == "AsyncTask" && baseSym.modulePath.count == 0 && args.count == 1 {
+		if baseSym.name == "Task" && baseSym.modulePath.count == 0 && args.count == 1 {
 			var a0 = args[0]
 			if a0 is UnitType && a0.symbol == "Void" {
 				args = [ctx.typeBool]

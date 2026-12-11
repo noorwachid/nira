@@ -351,6 +351,8 @@ class PassResolve {
 				stmt.value = visitExpr(scope, stmt.value)
 			}
 			return stmt
+		} else if stmt is YieldStmt {
+			return stmt
 		} else if stmt is Break {
 			if loopDepth == 0 {
 				ctx.reportError(stmt.range, "'break' used outside of loop")

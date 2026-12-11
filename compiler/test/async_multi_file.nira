@@ -13,7 +13,7 @@ class CompletionLog {
 	}
 }
 
-class LoggingFileReader: AsyncTask<String> {
+class LoggingFileReader: Task<String> {
 	var _label String
 	var _log CompletionLog
 	var _content String
