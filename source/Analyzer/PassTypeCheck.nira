@@ -2276,6 +2276,10 @@ class PassTypeCheck {
 				ensureMaterializedType(scope, p, range)
 			}
 			ensureMaterializedType(scope, t.returnType, range)
+		} else if t is UnionType {
+			for m in t.members {
+				ensureMaterializedType(scope, m, range)
+			}
 		}
 	}
 

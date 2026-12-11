@@ -70,6 +70,14 @@ class TypeSystem {
 			var nr = substituteType(t.returnType, bindings)
 			return ClosureType(ps, if nr != null: nr else: t.returnType)
 		}
+		if t is UnionType {
+			var ms [Type] = []
+			for m in t.members {
+				var sm = substituteType(m, bindings)
+				ms.append(if sm != null: sm else: m)
+			}
+			return UnionType(ms)
+		}
 		return t
 	}
 
@@ -105,6 +113,12 @@ class TypeSystem {
 				if containsGenericParam(scope, p) { return true }
 			}
 			return containsGenericParam(scope, t.returnType)
+		}
+		if t is UnionType {
+			for m in t.members {
+				if containsGenericParam(scope, m) { return true }
+			}
+			return false
 		}
 		return false
 	}
@@ -308,6 +322,50 @@ class TypeSystem {
 			var nr = canonicalizeType(t.returnType, scope)
 			return ClosureType(ps, if nr != null: nr else: t.returnType)
 		}
+		if t is UnionType {
+			var flat [Type] = []
+			for m in t.members {
+				var cm = canonicalizeType(m, scope)
+				var mem = if cm != null: cm else: m
+				if mem is UnionType {
+					for sub in mem.members {
+						flat.append(sub)
+					}
+				} else {
+					flat.append(mem)
+				}
+			}
+			var dedup [Type] = []
+			for m in flat {
+				var dup = false
+				for existing in dedup {
+					if typeEquals(m, existing) {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					dedup.append(m)
+				}
+			}
+			if dedup.count == 1 {
+				return dedup[0]
+			}
+			var i = 0
+			while i < dedup.count {
+				var j = i + 1
+				while j < dedup.count {
+					if typeToString(dedup[j]).compare(typeToString(dedup[i])) < 0 {
+						var tmp = dedup[i]
+						dedup[i] = dedup[j]
+						dedup[j] = tmp
+					}
+					j += 1
+				}
+				i += 1
+			}
+			return UnionType(dedup)
+		}
 		return t
 	}
 
@@ -366,6 +424,15 @@ class TypeSystem {
 		}
 		if ca is ConstIntType && cb is ConstIntType {
 			return ca.value == cb.value
+		}
+		if ca is UnionType && cb is UnionType {
+			if ca.members.count != cb.members.count { return false }
+			var i = 0
+			while i < ca.members.count {
+				if !typeEquals(ca.members[i], cb.members[i]) { return false }
+				i += 1
+			}
+			return true
 		}
 		if ca is UnknownType || cb is UnknownType { return true }
 		return false
@@ -530,6 +597,11 @@ class TypeSystem {
 		return c != null && c is UnitType && c.symbol == "Any"
 	}
 
+	func isUnionType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		return c != null && c is UnionType
+	}
+
 	func isInterfaceType(t Type?, scope Scope? = null) Bool {
 		var sym = resolveTypeSymbol(t, scope)
 		return sym != null && sym.kind == SymbolKind.interface
@@ -582,6 +654,12 @@ class TypeSystem {
 		if c is TupleType {
 			for el in c.elements {
 				if isManagedTypeImpl(el.elemType, scope, visited) { return true }
+			}
+			return false
+		}
+		if c is UnionType {
+			for m in c.members {
+				if isManagedTypeImpl(m, scope, visited) { return true }
 			}
 			return false
 		}
@@ -716,6 +794,23 @@ class TypeSystem {
 		if isCPointerType(ct) && typeEquals(cv, ctx.typeNull) { return true }
 		if isAnyType(ct) {
 			return !isVoidType(cv) && !isErrorType(cv)
+		}
+
+		if ct is UnionType {
+			if cv is UnionType {
+				for vm in cv.members {
+					if !isAssignable(ct, vm, null) {
+						return false
+					}
+				}
+				return true
+			}
+			for m in ct.members {
+				if isAssignable(m, cv, valueNode) {
+					return true
+				}
+			}
+			return false
 		}
 
 		if ct is OptionalType {

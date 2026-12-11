@@ -218,6 +218,7 @@ class AnalyzerContext {
 	func getHashTableKey(t Type?) Type? { return (typeSystem as TypeSystem).getHashTableKey(t) }
 	func getHashTableValue(t Type?) Type? { return (typeSystem as TypeSystem).getHashTableValue(t) }
 	func isAnyType(t Type?) Bool { return (typeSystem as TypeSystem).isAnyType(t) }
+	func isUnionType(t Type?) Bool { return (typeSystem as TypeSystem).isUnionType(t) }
 	func isInterfaceType(t Type?, scope Scope? = null) Bool { return (typeSystem as TypeSystem).isInterfaceType(t, scope) }
 	func classImplementsInterface(clSym SymbolInfo?, ifaceSym SymbolInfo?) Bool { return (typeSystem as TypeSystem).classImplementsInterface(clSym, ifaceSym) }
 	func isManagedType(t Type?, scope Scope? = null) Bool { return (typeSystem as TypeSystem).isManagedType(t, scope) }

@@ -1,0 +1,101 @@
+open class UnionBase {
+	var x Int
+	create(x Int) {
+		self.x = x
+	}
+}
+
+class UnionDerived: UnionBase {
+	var y Int
+	create(x Int, y Int) {
+		base(x)
+		self.y = y
+	}
+}
+
+struct UnionPair {
+	var a Int
+	var b Int
+	var c Int
+	create(a Int, b Int, c Int) {
+		self.a = a
+		self.b = b
+		self.c = c
+	}
+}
+
+func formatUnion(v Int|String|Float) String {
+	if v is Int {
+		return "int:\{v + 1}"
+	}
+	if v is Float {
+		return "float"
+	}
+	return "str:\{v}"
+}
+
+func makeUnion(flag Bool) String|Int {
+	if flag {
+		return "ok"
+	}
+	return 99
+}
+
+func main() {
+	var v Int|String = 0
+	if v is Int {
+		print("value is Int: \{v + 1}")
+	}
+	v = "hello"
+	if v is String {
+		print("value is String: \{v}")
+	}
+	if !(v is Int) {
+		print("not Int: \{v}")
+	}
+
+	# Order-independent equivalence
+	var v2 String|Int = v
+	if v2 is String && v2 == "hello" {
+		print("eq ok")
+	}
+
+	# Function param & return + early-return narrowing
+	print(formatUnion(10))
+	print(formatUnion(2.5))
+	print(formatUnion("abc"))
+	var r Int|String = makeUnion(true)
+	if r is String {
+		print("ret: \{r}")
+	}
+
+	# Struct in union
+	var sp Int|UnionPair = UnionPair(1, 2, 3)
+	if sp is UnionPair {
+		print("pair: \{sp.a + sp.b + sp.c}")
+	}
+
+	# Class & subclass narrowing in union
+	var bc UnionBase|Int = UnionDerived(10, 20)
+	if bc is UnionDerived {
+		print("derived: \{bc.x + bc.y}")
+	}
+
+	# Widening sub-union
+	var wide Int|String|Float = v2
+	print(formatUnion(wide))
+
+	# Array of unions
+	var arr [Int|String] = [1, "two", 3]
+	if arr[1] is String {
+		print("arr1: \{arr[1] as String}")
+	}
+
+	# Equality
+	var eqv Int|String = 42
+	if eqv == 42 && eqv != "42" {
+		print("union eq ok")
+	}
+}
+
+main()

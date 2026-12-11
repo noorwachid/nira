@@ -127,3 +127,12 @@ class ConstIntType: Type {
 		self.value = value
 	}
 }
+
+class UnionType: Type {
+	var members [Type]
+
+	create(members [Type]) {
+		base()
+		self.members = members
+	}
+}

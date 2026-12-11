@@ -1594,7 +1594,7 @@ class Parser {
 
 	# TYPE LITERALS
 
-	func parseTypeLiteral() TypeLiteral? {
+	func parseSingleTypeLiteral() TypeLiteral? {
 		if !bound() {
 			reportError(lastTokenRange(), "unexpected end of input in type")
 			return null
@@ -1615,6 +1615,28 @@ class Parser {
 			}
 			r = mergeRange(r, get().range)
 			advance()
+		}
+
+		return TypeLiteral(r, t)
+	}
+
+	func parseTypeLiteral() TypeLiteral? {
+		var firstLit = parseSingleTypeLiteral()
+		if firstLit == null || firstLit.type == null { return null }
+
+		var t Type = firstLit.type
+		var r = firstLit.range
+
+		if bound() && isKind(TokenKind.pipe) {
+			var members [Type] = [t]
+			while bound() && isKind(TokenKind.pipe) {
+				if !advanceSkipNLBound("unexpected end of line") { return null }
+				var nextLit = parseSingleTypeLiteral()
+				if nextLit == null || nextLit.type == null { return null }
+				members.append(nextLit.type)
+				r = mergeRange(r, nextLit.range)
+			}
+			t = UnionType(members)
 		}
 
 		if bound() && isKind(TokenKind.arrow) {

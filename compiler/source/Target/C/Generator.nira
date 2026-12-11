@@ -92,18 +92,21 @@ class _CGen {
 	var emittedOptionalSigs [String: Bool]
 	var emittedErrorSigs [String: Bool]
 	var emittedTupleSigs [String: Bool]
+	var emittedUnionSigs [String: Bool]
 	var emittedArraySigs [String: Bool]
 	var emittedHashTableSigs [String: Bool]
 	var closureSigTypes [String: Type]
 	var optionalSigTypes [String: Type]
 	var errorSigTypes [String: Type]
 	var tupleSigTypes [String: Type]
+	var unionSigTypes [String: Type]
 	var arrayElemTypes [String: Type]
 	var hashTableKeyTypes [String: Type]
 	var hashTableValTypes [String: Type]
 	var classOrder [String]
 	var interfaceOrder [String]
 	var emittedAnyTypes [String: Bool]
+	var emittedUnionHelpers [String: Bool]
 
 	var typeProtos _StringBuf
 	var typeHelpers _StringBuf
@@ -153,18 +156,21 @@ class _CGen {
 		self.emittedOptionalSigs = [:]
 		self.emittedErrorSigs = [:]
 		self.emittedTupleSigs = [:]
+		self.emittedUnionSigs = [:]
 		self.emittedArraySigs = [:]
 		self.emittedHashTableSigs = [:]
 		self.closureSigTypes = [:]
 		self.optionalSigTypes = [:]
 		self.errorSigTypes = [:]
 		self.tupleSigTypes = [:]
+		self.unionSigTypes = [:]
 		self.arrayElemTypes = [:]
 		self.hashTableKeyTypes = [:]
 		self.hashTableValTypes = [:]
 		self.classOrder = []
 		self.interfaceOrder = []
 		self.emittedAnyTypes = [:]
+		self.emittedUnionHelpers = [:]
 		self.typeProtos = _StringBuf()
 		self.typeHelpers = _StringBuf()
 		self.extraProtos = _StringBuf()
@@ -295,6 +301,13 @@ class _CGen {
 					r.append("N\{encodeLenName(el.name)}")
 				}
 				r.append(encodeTypeInner(el.elemType))
+			}
+			return r
+		}
+		if t is UnionType {
+			var r = "U\{t.members.count}x"
+			for m in t.members {
+				r.append(encodeTypeInner(m))
 			}
 			return r
 		}
@@ -469,6 +482,121 @@ class _CGen {
 		return t is UnitType && t.symbol == "Any"
 	}
 
+	func unwrapUnionType(t Type?) UnionType? {
+		if t == null { return null }
+		if t is ParenType { return unwrapUnionType(t.inner) }
+		if t is UnionType { return t as UnionType }
+		return null
+	}
+
+	func isUnionType(t Type?) Bool {
+		return unwrapUnionType(t) != null
+	}
+
+	func isClassSubclassMangled(childM String, baseM String) Bool {
+		var cur = childM
+		var guard = 0
+		while cur.count > 0 && guard < 64 {
+			guard += 1
+			if cur == baseM { return true }
+			if !classTable.has(cur) { break }
+			cur = classTable[cur].baseMangledName
+		}
+		return false
+	}
+
+	func isNumericCType(ct String) Bool {
+		return ct == "Nr_Int" || ct == "Nr_Int8" || ct == "Nr_Int16" || ct == "Nr_Int32" || ct == "Nr_Int64" ||
+			ct == "Nr_UInt8" || ct == "Nr_UInt16" || ct == "Nr_UInt32" || ct == "Nr_UInt64" || ct == "Nr_Byte" ||
+			ct == "Nr_Float" || ct == "Nr_Float32" || ct == "Nr_Float64" ||
+			ct == "int" || ct == "long" || ct == "long long" || ct == "short" || ct == "signed char" ||
+			ct == "unsigned int" || ct == "unsigned long" || ct == "unsigned long long" || ct == "unsigned short" || ct == "unsigned char" ||
+			ct == "size_t" || ct == "ptrdiff_t" || ct == "double" || ct == "float" || ct == "long double"
+	}
+
+	func isFloatCType(ct String) Bool {
+		return ct == "Nr_Float" || ct == "Nr_Float32" || ct == "Nr_Float64" || ct == "double" || ct == "float" || ct == "long double"
+	}
+
+	func findUnionMemberIndex(ut UnionType, valType Type?, valNode Node?) Int {
+		if valType != null {
+			var valKey = encodeTypeInner(valType)
+			var i = 0
+			while i < ut.members.count {
+				if encodeTypeInner(ut.members[i]) == valKey {
+					return i
+				}
+				i += 1
+			}
+		}
+		if valType != null && isStrongRefType(valType) {
+			var valM = resolveClassMangledFromType(valType, curModulePath)
+			var i = 0
+			while i < ut.members.count {
+				if isStrongRefType(ut.members[i]) {
+					var memM = resolveClassMangledFromType(ut.members[i], curModulePath)
+					if isClassSubclassMangled(valM, memM) {
+						return i
+					}
+				}
+				i += 1
+			}
+		}
+		if valType != null {
+			var valKey = encodeTypeInner(valType)
+			var i = 0
+			while i < ut.members.count {
+				var mem = ut.members[i]
+				if mem is OptionalType {
+					var optInner = (mem as OptionalType).inner
+					if valNode != null && valNode is NullLiteral {
+						return i
+					}
+					if encodeTypeInner(optInner) == valKey {
+						return i
+					}
+					if isStrongRefType(valType) && isStrongRefType(optInner) {
+						var valM = resolveClassMangledFromType(valType, curModulePath)
+						var memM = resolveClassMangledFromType(optInner, curModulePath)
+						if isClassSubclassMangled(valM, memM) {
+							return i
+						}
+					}
+				}
+				i += 1
+			}
+		}
+		if valNode != null && valNode is IntLiteral {
+			var i = 0
+			while i < ut.members.count {
+				if isNumericCType(cType(ut.members[i])) { return i }
+				i += 1
+			}
+		}
+		if valNode != null && valNode is FloatLiteral {
+			var i = 0
+			while i < ut.members.count {
+				if isFloatCType(cType(ut.members[i])) { return i }
+				i += 1
+			}
+		}
+		if valNode != null && valNode is ByteLiteral {
+			var i = 0
+			while i < ut.members.count {
+				if isNumericCType(cType(ut.members[i])) && !isFloatCType(cType(ut.members[i])) { return i }
+				i += 1
+			}
+		}
+		if valType != null && isNumericCType(cType(valType)) {
+			var i = 0
+			while i < ut.members.count {
+				if isNumericCType(cType(ut.members[i])) { return i }
+				i += 1
+			}
+		}
+		return -1
+	}
+
 	func isInterfaceType(t Type?) Bool {
 		if t == null { return false }
 		var m = resolveOwnerMangled(t)
@@ -534,6 +662,12 @@ class _CGen {
 		if t is TupleType {
 			for el in t.elements {
 				if isManagedTypeImpl(el.elemType, visited) { return true }
+			}
+			return false
+		}
+		if t is UnionType {
+			for m in t.members {
+				if isManagedTypeImpl(m, visited) { return true }
 			}
 			return false
 		}
@@ -686,6 +820,11 @@ class _CGen {
 			ensureTupleStruct(m, t)
 			return m
 		}
+		if t is UnionType {
+			var m = "Nr\{encodeTypeInner(t)}"
+			ensureUnionStruct(m, t)
+			return m
+		}
 		if t is ClosureType {
 			var m = "Nr\{encodeTypeInner(t)}"
 			ensureClosureSigStruct(m, t)
@@ -747,6 +886,95 @@ class _CGen {
 		if emittedTupleSigs.has(m) { return }
 		emittedTupleSigs[m] = true
 		tupleSigTypes[m] = t
+	}
+
+	func ensureUnionStruct(m String, t Type) {
+		if emittedUnionSigs.has(m) { return }
+		emittedUnionSigs[m] = true
+		unionSigTypes[m] = t
+	}
+
+	func ensureUnionConv(srcUt UnionType, dstUt UnionType) String {
+		var srcM = cType(srcUt)
+		var dstM = cType(dstUt)
+		var fn = "NryUnionConv_\{innerDeclName(srcM)}_\{innerDeclName(dstM)}"
+		if emittedUnionHelpers.has(fn) { return fn }
+		emittedUnionHelpers[fn] = true
+		extraHelpers.append("static inline \{dstM} \{fn}(\{srcM} src) {\n    \{dstM} dst;\n    switch (src.tag) {\n")
+		var i = 0
+		while i < srcUt.members.count {
+			var dstIdx = findUnionMemberIndex(dstUt, srcUt.members[i], null)
+			if dstIdx >= 0 {
+				var srcMem = srcUt.members[i]
+				var dstMem = dstUt.members[dstIdx]
+				var valExpr = "src.v\{i}"
+				if isStrongRefType(srcMem) && isStrongRefType(dstMem) && cType(srcMem) != cType(dstMem) {
+					valExpr = "((\{cType(dstMem)})\{valExpr})"
+				}
+				extraHelpers.append("        case \{i}: dst.tag = \{dstIdx}; dst.v\{dstIdx} = \{valExpr}; break;\n")
+			}
+			i += 1
+		}
+		extraHelpers.append("        default: dst.tag = 0; break;\n    }\n    return dst;\n}\n")
+		return fn
+	}
+
+	func ensureUnionIsSubclass(ut UnionType, idx Int, targetM String) String {
+		var uM = cType(ut)
+		var fn = "NryUnionIs_\{innerDeclName(uM)}_\{idx}_\{innerDeclName(targetM)}"
+		if emittedUnionHelpers.has(fn) { return fn }
+		emittedUnionHelpers[fn] = true
+		extraHelpers.append("static inline Nr_Bool \{fn}(\{uM} u) {\n")
+		extraHelpers.append("    return u.tag == \{idx} && u.v\{idx} != NULL && NrxIsSubclass(((NrxObject*)u.v\{idx})->type_info, &Nrti_\{targetM});\n")
+		extraHelpers.append("}\n")
+		return fn
+	}
+
+	func ensureUnionIsSubUnion(srcUt UnionType, dstUt UnionType) String {
+		var srcM = cType(srcUt)
+		var dstM = cType(dstUt)
+		var fn = "NryUnionIsSub_\{innerDeclName(srcM)}_\{innerDeclName(dstM)}"
+		if emittedUnionHelpers.has(fn) { return fn }
+		emittedUnionHelpers[fn] = true
+		extraHelpers.append("static inline Nr_Bool \{fn}(\{srcM} u) {\n    switch (u.tag) {\n")
+		var i = 0
+		while i < srcUt.members.count {
+			var idx = findUnionMemberIndex(dstUt, srcUt.members[i], null)
+			if idx >= 0 {
+				extraHelpers.append("        case \{i}: return true;\n")
+			}
+			i += 1
+		}
+		extraHelpers.append("        default: return false;\n    }\n}\n")
+		return fn
+	}
+
+	func ensureUnionEq(ut UnionType) String {
+		var uM = cType(ut)
+		var fn = "NryUnionEq_\{innerDeclName(uM)}"
+		if emittedUnionHelpers.has(fn) { return fn }
+		emittedUnionHelpers[fn] = true
+		extraHelpers.append("static inline Nr_Bool \{fn}(\{uM} a, \{uM} b) {\n")
+		extraHelpers.append("    if (a.tag != b.tag) return false;\n    switch (a.tag) {\n")
+		var i = 0
+		while i < ut.members.count {
+			var mem = ut.members[i]
+			if isStringType(mem) {
+				extraHelpers.append("        case \{i}: return NrxStringEq(a.v\{i}, b.v\{i});\n")
+			} else if isStrongRefType(mem) {
+				extraHelpers.append("        case \{i}: return (void*)a.v\{i} == (void*)b.v\{i};\n")
+			} else {
+				var ct = cType(mem)
+				if isNumericCType(ct) || ct == "Nr_Bool" || ct == "bool" {
+					extraHelpers.append("        case \{i}: return a.v\{i} == b.v\{i};\n")
+				} else {
+					extraHelpers.append("        case \{i}: return memcmp(&a.v\{i}, &b.v\{i}, sizeof(\{ct})) == 0;\n")
+				}
+			}
+			i += 1
+		}
+		extraHelpers.append("        default: return false;\n    }\n}\n")
+		return fn
 	}
 
 	func ensureArrayType(m String, elemType Type?) {
@@ -1218,7 +1446,7 @@ class _CGen {
 
 	func emitValueTypeTopo(m String, visited _BoolSet) {
 		if m.count == 0 || visited.has(m) { return }
-		if !structTable.has(m) && !unionTable.has(m) && !tupleSigTypes.has(m) && !optionalSigTypes.has(m) && !errorSigTypes.has(m) {
+		if !structTable.has(m) && !unionTable.has(m) && !tupleSigTypes.has(m) && !unionSigTypes.has(m) && !optionalSigTypes.has(m) && !errorSigTypes.has(m) {
 			return
 		}
 		visited.add(m)
@@ -1295,6 +1523,22 @@ class _CGen {
 			return
 		}
 
+		if unionSigTypes.has(m) {
+			var ut = unionSigTypes[m] as UnionType
+			for mem in ut.members {
+				emitValueTypeTopo(cType(mem), visited)
+			}
+			outTypes.append("struct \{m} {\n    uint32_t tag;\n    union {\n")
+			var i = 0
+			while i < ut.members.count {
+				outTypes.append("        \{cDeclVar(ut.members[i], "v\{i}")};\n")
+				i += 1
+			}
+			if ut.members.count == 0 { outTypes.append("        char _dummy;\n") }
+			outTypes.append("    };\n};\n\n")
+			return
+		}
+
 		if optionalSigTypes.has(m) {
 			var ot = optionalSigTypes[m] as OptionalType
 			emitValueTypeTopo(cType(ot.inner), visited)
@@ -1344,6 +1588,7 @@ class _CGen {
 			var prevA = arrayElemTypes.count
 			var prevH = hashTableKeyTypes.count
 			var prevT = tupleSigTypes.count
+			var prevU = unionSigTypes.count
 			var prevO = optionalSigTypes.count
 			var prevE = errorSigTypes.count
 			var prevC = closureSigTypes.count
@@ -1368,6 +1613,10 @@ class _CGen {
 				var tt = tupleSigTypes[tk] as TupleType
 				for el in tt.elements { cType(el.elemType) }
 			}
+			for uk in unionSigTypes.keys() {
+				var ut = unionSigTypes[uk] as UnionType
+				for mem in ut.members { cType(mem) }
+			}
 			for ok in optionalSigTypes.keys() {
 				cType((optionalSigTypes[ok] as OptionalType).inner)
 			}
@@ -1384,7 +1633,8 @@ class _CGen {
 			}
 
 			if arrayElemTypes.count != prevA || hashTableKeyTypes.count != prevH ||
-				tupleSigTypes.count != prevT || optionalSigTypes.count != prevO ||
+				tupleSigTypes.count != prevT || unionSigTypes.count != prevU ||
+				optionalSigTypes.count != prevO ||
 				errorSigTypes.count != prevE || closureSigTypes.count != prevC {
 				changed = true
 			}
@@ -1414,6 +1664,9 @@ class _CGen {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		for m in tupleSigTypes.keys() {
+			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in unionSigTypes.keys() {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		for m in optionalSigTypes.keys() {
@@ -1558,6 +1811,7 @@ class _CGen {
 		for m in structTable.keys() { emitValueTypeTopo(m, topoVisited) }
 		for m in unionTable.keys() { emitValueTypeTopo(m, topoVisited) }
 		for m in tupleSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
+		for m in unionSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
 		for m in optionalSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
 		for m in errorSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
 
@@ -1671,6 +1925,37 @@ class _CGen {
 			typeHelpers.append("    return _v;\n}\n\n")
 
 			typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
+		}
+
+		# 2b. Managed Union retain/release
+		for m in unionSigTypes.keys() {
+			var ut = unionSigTypes[m] as UnionType
+			if !isManagedType(ut) { continue }
+			var inner = innerDeclName(m)
+			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+			var rrSig = "void Nrrr\{inner}(\{m} _v)"
+			typeProtos.append("static \{raSig};\n")
+			typeProtos.append("static \{rrSig};\n")
+
+			typeHelpers.append("static \{raSig} {\n    switch (_v.tag) {\n")
+			var i = 0
+			while i < ut.members.count {
+				if isManagedType(ut.members[i]) {
+					typeHelpers.append("        case \{i}: _v.v\{i} = \{emitRetainExpr(ut.members[i], "_v.v\{i}")}; break;\n")
+				}
+				i += 1
+			}
+			typeHelpers.append("        default: break;\n    }\n    return _v;\n}\n\n")
+
+			typeHelpers.append("static \{rrSig} {\n    switch (_v.tag) {\n")
+			i = 0
+			while i < ut.members.count {
+				if isManagedType(ut.members[i]) {
+					typeHelpers.append("        case \{i}: { \{emitReleaseStmt(ut.members[i], "_v.v\{i}")} } break;\n")
+				}
+				i += 1
+			}
+			typeHelpers.append("        default: break;\n    }\n}\n\n")
 		}
 
 		# 3. Managed Optional<ValueType>
@@ -2683,7 +2968,8 @@ class _CGen {
 					appendIndent(buf, indent)
 					buf.append("Nrc\{inner}(&\{stkVar}\{argStr});\n")
 					appendIndent(buf, indent)
-					buf.append("\{cDeclVar(dt, cVar)} = (\{cType(dt)})&\{stkVar};\n")
+					var ptrExpr = if isStrongRefType(dt): "(\{cType(dt)})&\{stkVar}" else: wrapAssignValue(dt, dv, "(\{clsM}*)&\{stkVar}")
+					buf.append("\{cDeclVar(dt, cVar)} = \{ptrExpr};\n")
 					return
 				}
 			}
@@ -3100,6 +3386,30 @@ class _CGen {
 			var am = ensureAnyType(exprT)
 			return "NryAnyUnbox_\{am}(\{rawExpr})"
 		}
+		var declU = unwrapUnionType(declT)
+		if declU != null {
+			var exprU = unwrapUnionType(exprT)
+			if exprU != null {
+				if encodeTypeInner(declU) != encodeTypeInner(exprU) {
+					var convFn = ensureUnionConv(declU, exprU)
+					return "\{convFn}(\{rawExpr})"
+				}
+				return rawExpr
+			}
+			var idx = findUnionMemberIndex(declU, exprT, null)
+			if idx >= 0 {
+				var memT = declU.members[idx]
+				var fieldExpr = "((\{rawExpr}).v\{idx})"
+				if isStrongRefType(memT) && isStrongRefType(exprT) {
+					var mc = cType(memT)
+					var ec = cType(exprT)
+					if mc != ec {
+						return "((\{ec})\{fieldExpr})"
+					}
+				}
+				return fieldExpr
+			}
+		}
 		if isStrongRefType(declT) && isStrongRefType(exprT) {
 			var dc = cType(declT)
 			var ec = cType(exprT)
@@ -3248,6 +3558,23 @@ class _CGen {
 		if isAnyType(targetType) && valNode.type != null && !isAnyType(valNode.type) {
 			var am = ensureAnyType(valNode.type)
 			return "NryAnyBox_\{am}(\{valExpr})"
+		}
+		var targetU = unwrapUnionType(targetType)
+		if targetU != null && valNode.type != null {
+			var valU = unwrapUnionType(valNode.type)
+			if valU != null {
+				if encodeTypeInner(targetU) != encodeTypeInner(valU) {
+					var convFn = ensureUnionConv(valU, targetU)
+					return "\{convFn}(\{valExpr})"
+				}
+				return valExpr
+			}
+			var idx = findUnionMemberIndex(targetU, valNode.type, valNode)
+			if idx >= 0 {
+				var um = cType(targetU)
+				var wrappedInner = wrapAssignValue(targetU.members[idx], valNode, valExpr)
+				return "((\{um}){ .tag = \{idx}, .v\{idx} = \{wrappedInner} })"
+			}
 		}
 		if isInterfaceType(targetType) && valNode.type != null && !isInterfaceType(valNode.type) {
 			var im = resolveOwnerMangled(targetType)
@@ -3476,6 +3803,23 @@ class _CGen {
 				}
 				return "((\{emitExpr(expr.expr)}).tag == &NryAnyT_\{am})"
 			}
+			var srcU = unwrapUnionType(expr.expr.type)
+			if srcU != null && targetT != null {
+				if isAnyType(targetT) { return "1" }
+				var dstU = unwrapUnionType(targetT)
+				if dstU != null {
+					var subFn = ensureUnionIsSubUnion(srcU, dstU)
+					return "\{subFn}(\{emitExpr(expr.expr)})"
+				}
+				var idx = findUnionMemberIndex(srcU, targetT, null)
+				if idx < 0 { return "0" }
+				var memT = srcU.members[idx]
+				if encodeTypeInner(memT) != encodeTypeInner(targetT) && isStrongRefType(memT) && isStrongRefType(targetT) && (classTable.has(targetM) || targetM == "Nr_Error") {
+					var isFn = ensureUnionIsSubclass(srcU, idx, targetM)
+					return "\{isFn}(\{emitExpr(expr.expr)})"
+				}
+				return "((\{emitExpr(expr.expr)}).tag == \{idx})"
+			}
 			var hasTypeInfo = classTable.has(targetM) || targetM == "Nr_Error"
 			if !hasTypeInfo || !isStrongRefType(expr.expr.type) {
 				var lhsK = if expr.expr.type != null: encodeTypeInner(expr.expr.type) else: ""
@@ -3493,6 +3837,14 @@ class _CGen {
 				var am = ensureAnyType(expr.expr.type)
 				return "NryAnyBox_\{am}(\{emitExpr(expr.expr)})"
 			}
+			var srcU = unwrapUnionType(expr.expr.type)
+			var dstU = unwrapUnionType(expr.type)
+			if srcU != null && expr.type != null {
+				return emitNarrowedValue(srcU, expr.type, emitExpr(expr.expr))
+			}
+			if dstU != null && expr.expr.type != null {
+				return wrapAssignValue(dstU, expr.expr, emitExpr(expr.expr))
+			}
 			return "((\{cType(expr.type)})\{emitExpr(expr.expr)})"
 		} else if expr is UnOp {
 			var opStr = "-"
@@ -3509,6 +3861,26 @@ class _CGen {
 				return if expr.op == Op.notEqual: "(!\{eq})" else: eq
 			}
 			if expr.op == Op.equal || expr.op == Op.notEqual {
+				var lu = unwrapUnionType(expr.left.type)
+				var ru = unwrapUnionType(expr.right.type)
+				if lu != null || ru != null {
+					var targetU UnionType = if lu != null: lu else: (ru as UnionType)
+					var lExpr = emitExpr(expr.left)
+					var rExpr = emitExpr(expr.right)
+					if lu == null {
+						lExpr = wrapAssignValue(targetU, expr.left, lExpr)
+					} else if encodeTypeInner(lu) != encodeTypeInner(targetU) {
+						lExpr = wrapAssignValue(targetU, expr.left, lExpr)
+					}
+					if ru == null {
+						rExpr = wrapAssignValue(targetU, expr.right, rExpr)
+					} else if encodeTypeInner(ru) != encodeTypeInner(targetU) {
+						rExpr = wrapAssignValue(targetU, expr.right, rExpr)
+					}
+					var eqFn = ensureUnionEq(targetU)
+					var eqCall = "\{eqFn}(\{lExpr}, \{rExpr})"
+					return if expr.op == Op.notEqual: "(!\{eqCall})" else: eqCall
+				}
 				var optNode Node? = null
 				if expr.right is NullLiteral && expr.left.type != null &&
 					expr.left.type is OptionalType && !isStrongRefType((expr.left.type as OptionalType).inner) {

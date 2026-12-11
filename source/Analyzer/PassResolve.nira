@@ -995,6 +995,14 @@ class PassResolve {
 			var nr = validateType(scope, t.returnType, range)
 			return ClosureType(ps, if nr != null: nr else: t.returnType)
 		}
+		if t is UnionType {
+			var ms [Type] = []
+			for m in t.members {
+				var nm = validateType(scope, m, range)
+				ms.append(if nm != null: nm else: m)
+			}
+			return UnionType(ms)
+		}
 		return t
 	}
 

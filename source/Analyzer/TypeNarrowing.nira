@@ -66,6 +66,22 @@ func narrowExtractFacts(ctx AnalyzerContext, cond Node?) (thenFacts [NarrowFact]
 		var path = narrowAccessPath(cond.expr)
 		if path.count > 0 && cond.typeLiteral.type != null {
 			thenFacts.append(NarrowFact(path, cond.typeLiteral.type))
+			if cond.expr.type != null {
+				var srcC = ctx.canonicalizeType(cond.expr.type)
+				if srcC != null && srcC is UnionType {
+					var remaining [Type] = []
+					for m in srcC.members {
+						if !ctx.isAssignable(cond.typeLiteral.type, m, null) {
+							remaining.append(m)
+						}
+					}
+					if remaining.count == 1 {
+						elseFacts.append(NarrowFact(path, remaining[0]))
+					} else if remaining.count > 1 && remaining.count < srcC.members.count {
+						elseFacts.append(NarrowFact(path, UnionType(remaining)))
+					}
+				}
+			}
 		}
 		return (thenFacts: thenFacts, elseFacts: elseFacts)
 	}

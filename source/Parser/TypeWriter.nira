@@ -98,6 +98,15 @@ class TypeWriter {
 			buffer.append("\{t.value}")
 			return
 		}
+		if t is UnionType {
+			var i = 0
+			while i < t.members.count {
+				if i > 0 { buffer.append("|") }
+				build(t.members[i])
+				i += 1
+			}
+			return
+		}
 		buffer.append("<Unknown>")
 	}
 }

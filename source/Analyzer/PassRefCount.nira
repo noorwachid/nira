@@ -74,6 +74,12 @@ class PassRefCount {
 		return t is UnitType && t.symbol == "Any"
 	}
 
+	func _isUnionType(t Type?) Bool {
+		if t == null { return false }
+		if t is ParenType { return _isUnionType(t.inner) }
+		return t is UnionType
+	}
+
 	func _inFuncScope() Bool {
 		var i = scopeStack.count - 1
 		while i >= 0 {
@@ -94,6 +100,9 @@ class PassRefCount {
 			var dstAny = _isAnyType(expr.type)
 			if srcAny && !dstAny { return false }
 			if !srcAny && dstAny { return true }
+			var srcUnion = _isUnionType(expr.expr.type)
+			var dstUnion = _isUnionType(expr.type)
+			if srcUnion && !dstUnion { return false }
 			return isOwnedExpr(expr.expr)
 		} else if expr is MemberAccess {
 			return isPropertyMemberAccess(expr)
@@ -483,6 +492,13 @@ class PassRefCount {
 				if ne != null { tc.expr = ne }
 				return makeRetain(tc)
 			}
+			var srcUnion = _isUnionType(tc.expr.type)
+			var dstUnion = _isUnionType(tc.type)
+			if srcUnion && !dstUnion {
+				var ne = hoistOwnedSubexpr(tc.expr, state)
+				if ne != null { tc.expr = ne }
+				return makeRetain(tc)
+			}
 			var ne = makeOwnedValue(tc.expr, state)
 			if ne != null { tc.expr = ne }
 			return expr
@@ -534,6 +550,11 @@ class PassRefCount {
 			var srcAny = _isAnyType(branch.expr.type)
 			var dstAny = _isAnyType(branch.type)
 			if srcAny && !dstAny {
+				return makeRetain(branch)
+			}
+			var srcUnion = _isUnionType(branch.expr.type)
+			var dstUnion = _isUnionType(branch.type)
+			if srcUnion && !dstUnion {
 				return makeRetain(branch)
 			}
 			var ne = makeOwnedBranch(branch.expr)
