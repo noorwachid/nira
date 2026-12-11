@@ -17,7 +17,6 @@ if permissionFlags.count == 0 {
 # it accept array of the underlying enum
 permissionFlags = [.read, .write, .execute]
 
-permissionFlags.clear()
 permissionFlags.add(.read)
 permissionFlags.add(.write)
 permissionFlags.remove(.read)
