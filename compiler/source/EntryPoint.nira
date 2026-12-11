@@ -1,6 +1,7 @@
 import Disk
 import IO
 import Process
+import Marshall.Wk
 import Nira.Platform
 import Nira.Parser
 import Nira.Analyzer
@@ -132,7 +133,7 @@ func _compileCSourceWithFlags(
 	return Process.executeWithStdin(compiler, args, cCode) == 0
 }
 
-func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool) Bool {
+func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool, cCfg PackageCConfig? = null) Bool {
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
@@ -143,11 +144,20 @@ func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], rele
 		}
 		return false
 	}
-	var cFlags [String] = if release: ["-O2"] else: ["-O0"]
-	if debug {
-		cFlags.append("-g")
+	var args [String] = ["-x", "c", "-", "-o", outBinPath]
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	if cCfg != null {
+		for fl in cCfg.flags { args.append(fl) }
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+		for cs in cCfg.sources { args.append(cs) }
 	}
-	return _compileCSourceWithFlags(compiler, cCode, outBinPath, linkLibs, cFlags)
+	args.append("-lm")
+	for lib in linkLibs { args.append("-l\{lib}") }
+	if cCfg != null {
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
+	return Process.executeWithStdin(compiler, args, cCode) == 0
 }
 
 func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
@@ -166,7 +176,8 @@ func _emitOutput(
 	opts _BuildOptions,
 	files [ModuleSourceInput],
 	importedFiles [ModuleSourceInput],
-	singleFile Bool
+	singleFile Bool,
+	cCfg PackageCConfig? = null
 ) Int {
 	if opts.flags.contains(.emitC) {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
@@ -182,7 +193,7 @@ func _emitOutput(
 	if compileBinary {
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles) else: generateCCode(files, importedFiles)
 		var binOut = if opts.outPath.count == 0: "a.out" else: opts.outPath
-		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.flags.contains(.release), opts.flags.contains(.debug)): 0 else: 1
+		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.flags.contains(.release), opts.flags.contains(.debug), cCfg): 0 else: 1
 	}
 	return 0
 }
@@ -201,16 +212,22 @@ class _PkgResolveCtx {
 	var visited [String: Bool]
 	var externalRoots [String]
 	var profile String
+	var cacheDir String
 	var objDirBase String
 	var libDir String
 	var release Bool
 	var debug Bool
 	var allowPrebuilt Bool
+	var rebuiltPackages [String: Bool]
+	var prevDepGraph [String: [String]]
+	var nextDepGraph [String: [String]]
+	var pkgLatestCache [String: Int]
 
 	create(
 		vendorCache [String: String],
 		cCfg PackageCConfig,
 		profile String,
+		cacheDir String,
 		objDirBase String,
 		libDir String,
 		release Bool,
@@ -224,11 +241,16 @@ class _PkgResolveCtx {
 		self.visited = [:]
 		self.externalRoots = []
 		self.profile = profile
+		self.cacheDir = cacheDir
 		self.objDirBase = objDirBase
 		self.libDir = libDir
 		self.release = release
 		self.debug = debug
 		self.allowPrebuilt = allowPrebuilt
+		self.rebuiltPackages = [:]
+		self.prevDepGraph = [:]
+		self.nextDepGraph = [:]
+		self.pkgLatestCache = [:]
 	}
 
 	func addSourceSpec(spec SourceFileSpec) {
@@ -301,6 +323,345 @@ func _mergeUniqueRepos(parentRepos [String], baseDir String, extraRepos [String]
 	return out
 }
 
+func _sanitizeCacheName(name String) String {
+	var out = ""
+	var i = 0
+	while i < name.count {
+		var b = name[i]
+		if b == '/' || b == '\\' || b == ' ' || b == ':' {
+			out.appendByte('_')
+		} else {
+			out.appendByte(b)
+		}
+		i += 1
+	}
+	if out.count == 0 { return "default" }
+	return out
+}
+
+func _ensureDirRecursive(path String) {
+	if path.count == 0 || Disk.isDirectory(path) { return }
+	var parent = Disk.getParentDirectoryPath(path)
+	if parent.count > 0 && parent != path {
+		_ensureDirRecursive(parent)
+	}
+	Disk.createDirectory(path)
+}
+
+func _relativeModuleFolderKey(pkgDir String, filePath String) String {
+	var absDir = _normalizeAbsPath(Disk.getParentDirectoryPath(filePath))
+	var absPkg = _normalizeAbsPath(pkgDir)
+	if absDir == absPkg { return "." }
+	var prefix = if absPkg == "/": "/" else: "\{absPkg}/"
+	if absDir.startsWith(prefix) {
+		return absDir.slice(prefix.count, absDir.count - prefix.count)
+	}
+	return absDir
+}
+
+class _FolderGroupInfo {
+	var folders [String]
+	var folderSpecs [String: [SourceFileSpec]]
+	var folderTimestamps [String: Int]
+	var latestModule String
+	var latestTimestamp Int
+
+	create() {
+		self.folders = []
+		self.folderSpecs = [:]
+		self.folderTimestamps = [:]
+		self.latestModule = ""
+		self.latestTimestamp = 0
+	}
+}
+
+func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo {
+	var info = _FolderGroupInfo()
+	for sp in specs {
+		var folder = _relativeModuleFolderKey(pkgDir, sp.filePath)
+		if !info.folderSpecs.has(folder) {
+			info.folders.append(folder)
+			info.folderSpecs[folder] = []
+			info.folderTimestamps[folder] = 0
+		}
+		var list = info.folderSpecs[folder]
+		list.append(sp)
+		info.folderSpecs[folder] = list
+
+		var mt = Disk.getModifiedTime(sp.filePath)
+		if mt > info.folderTimestamps[folder] {
+			info.folderTimestamps[folder] = mt
+		}
+		if mt >= info.latestTimestamp {
+			info.latestTimestamp = mt
+			info.latestModule = folder
+		}
+	}
+	var n = info.folders.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if info.folders[j].compare(info.folders[i]) < 0 {
+				var tmp = info.folders[i]
+				info.folders[i] = info.folders[j]
+				info.folders[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return info
+}
+
+func _loadModuleCache(cacheDir String, pkgId String) [String: Int] {
+	var out [String: Int] = [:]
+	var cachePath = "\{cacheDir}/module/\{_sanitizeCacheName(pkgId)}.wk"
+	var text = Disk.readTextFile(cachePath)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or { return out }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys() {
+			var v = m[k]
+			if v is Int {
+				out[k] = v as Int
+			}
+		}
+	}
+	return out
+}
+
+func _composeWkIntHashtable(m [String: Int]) String {
+	var out = "{\n"
+	var keys = m.keys()
+	var i = 0
+	while i < keys.count {
+		if i > 0 { out.append(",\n") }
+		var k = keys[i]
+		out.append("  \"\{k}\": \{m[k]}")
+		i += 1
+	}
+	if keys.count > 0 { out.append("\n") }
+	out.append("}\n")
+	return out
+}
+
+func _saveModuleCache(cacheDir String, pkgId String, timestamps [String: Int]) {
+	var modCacheDir = "\{cacheDir}/module"
+	_ensureDirRecursive(modCacheDir)
+	var cachePath = "\{modCacheDir}/\{_sanitizeCacheName(pkgId)}.wk"
+	Disk.writeTextFile(cachePath, _composeWkIntHashtable(timestamps))
+}
+
+func _loadDependencyGraph(path String) [String: [String]] {
+	var out [String: [String]] = [:]
+	var text = Disk.readTextFile(path)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or { return out }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys() {
+			var v = m[k]
+			if v is [Any] {
+				var deps [String] = []
+				for item in (v as [Any]) {
+					if item is String { deps.append(item as String) }
+				}
+				out[k] = deps
+			}
+		}
+	}
+	return out
+}
+
+func _saveDependencyGraph(path String, graph [String: [String]]) {
+	_ensureDirRecursive(Disk.getParentDirectoryPath(path))
+	var m [String: Any] = [:]
+	for k in graph.keys() {
+		var list [Any] = []
+		for d in graph[k] { list.append(d) }
+		m[k] = list
+	}
+	var text = Marshall.Wk.compose(m, true) or { return }
+	Disk.writeTextFile(path, text)
+}
+
+func _stringListsEqual(a [String], b [String]) Bool {
+	if a.count != b.count { return false }
+	var i = 0
+	while i < a.count {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	return true
+}
+
+func _loadPackageLatestCache(path String) [String: Int] {
+	var out [String: Int] = [:]
+	var text = Disk.readTextFile(path)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or { return out }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys() {
+			var v = m[k]
+			if v is Int {
+				out[k] = v as Int
+			}
+		}
+	}
+	return out
+}
+
+func _savePackageLatestCache(path String, cache [String: Int]) {
+	_ensureDirRecursive(Disk.getParentDirectoryPath(path))
+	Disk.writeTextFile(path, _composeWkIntHashtable(cache))
+}
+
+func _updatePackageLatestEntry(cache [String: Int], pkgId String, info _FolderGroupInfo) [String: Int] {
+	var out = cache
+	out[pkgId] = info.latestTimestamp
+	return out
+}
+
+func _compileCFileToPicObj(
+	cFilePath String,
+	objPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		IO.writeStderr("error: no C compiler found\n")
+		return false
+	}
+	var args [String] = ["-fPIC", "-c", cFilePath, "-o", objPath]
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags {
+		if fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,") { continue }
+		args.append(fl)
+	}
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	return Process.execute(compiler, args) == 0
+}
+
+func _linkSharedLibFromObjs(
+	objPaths [String],
+	outSoPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		IO.writeStderr("error: no C compiler found\n")
+		return false
+	}
+	var args [String] = ["-fPIC", "-shared"]
+	for obj in objPaths { args.append(obj) }
+	for cs in cCfg.sources { args.append(cs) }
+	args.append("-o")
+	args.append(outSoPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags { args.append(fl) }
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	args.append("-lm")
+	for lib in cCfg.libraries { args.append("-l\{lib}") }
+	return Process.execute(compiler, args) == 0
+}
+
+func _buildSharedLibraryPackageIncremental(
+	manifest PackageManifest,
+	ownSpecs [SourceFileSpec],
+	allSpecs [SourceFileSpec],
+	cacheDir String,
+	objDir String,
+	soOut String,
+	externalRoots [String],
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	depRebuilt Bool
+) (ok Bool, rebuilt Bool, info _FolderGroupInfo) {
+	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
+	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
+	var dirtyFolders [String: Bool] = [:]
+	var anyDirty = false
+	var objPaths [String] = []
+	var cPaths [String] = []
+
+	for folder in info.folders {
+		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
+		var objPath = "\{objDir}/\{modName}.o"
+		var cPath = "\{objDir}/\{modName}.c"
+		objPaths.append(objPath)
+		cPaths.append(cPath)
+		var isDirty = depRebuilt || !Disk.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		dirtyFolders[folder] = isDirty
+		if isDirty { anyDirty = true }
+	}
+
+	var needRelink = anyDirty || !Disk.isFile(soOut)
+	if anyDirty {
+		_ensureDirRecursive(objDir)
+		var parsed = loadAndParseSourcesAsync(allSpecs)
+		if parsed.count == 0 {
+			IO.writeStderr("error: no source files parsed for library\n")
+			return (ok: false, rebuilt: false, info: info)
+		}
+		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
+		for p in parsed { withRoot.append(p) }
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return (ok: false, rebuilt: false, info: info)
+		}
+		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+
+		var fIdx = 0
+		while fIdx < info.folders.count {
+			var folder = info.folders[fIdx]
+			if dirtyFolders[folder] {
+				var folderExtRoots [String] = []
+				for er in externalRoots { folderExtRoots.append(er) }
+				for otherFolder in info.folders {
+					if otherFolder == folder { continue }
+					for sp in info.folderSpecs[otherFolder] {
+						folderExtRoots.append(sp.filePath)
+					}
+				}
+				if fIdx > 0 {
+					folderExtRoots.append("__pkg_root__")
+				}
+				var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
+				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
+				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
+					return (ok: false, rebuilt: false, info: info)
+				}
+				if !_compileCFileToPicObj(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug) {
+					return (ok: false, rebuilt: false, info: info)
+				}
+			}
+			fIdx += 1
+		}
+	}
+
+	if needRelink {
+		if !_linkSharedLibFromObjs(objPaths, soOut, cCfg, release, debug) {
+			return (ok: false, rebuilt: false, info: info)
+		}
+	}
+
+	_saveModuleCache(cacheDir, manifest.id, info.folderTimestamps)
+	return (ok: true, rebuilt: needRelink, info: info)
+}
+
 func _resolvePackageDeps(
 	manifest PackageManifest,
 	searchRepos [String],
@@ -365,6 +726,7 @@ func _resolvePackageDeps(
 				for o in cObjs { arArgs.append(o) }
 				if Process.execute("ar", arArgs) != 0 { return false }
 				print("Built C library: \{cArchiveOut}")
+				rctx.rebuiltPackages[depId] = true
 			}
 			var absLibDir = _normalizeAbsPath(rctx.libDir)
 			rctx.cCfg.flags.append("-L\{absLibDir}")
@@ -377,6 +739,17 @@ func _resolvePackageDeps(
 			return false
 		}
 
+		rctx.nextDepGraph[depId] = depManifest.dependencies
+		var anyChildRebuilt = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies)
+		if !anyChildRebuilt {
+			for childDep in depManifest.dependencies {
+				if rctx.rebuiltPackages.has(childDep) && rctx.rebuiltPackages[childDep] {
+					anyChildRebuilt = true
+					break
+				}
+			}
+		}
+
 		var depPkgFiles = collectPackageSourceFiles(depManifest)
 		var depSpecs = _toSourceFileSpecs(depPkgFiles)
 		for sp in depSpecs {
@@ -385,21 +758,26 @@ func _resolvePackageDeps(
 
 		if rctx.allowPrebuilt && depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
 			var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
-			var depCOut = "\{depObjDir}/\{depManifest.output}.c"
 			var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}.so"
-			if !Disk.isFile(depSoOut) {
-				Disk.createDirectory(depObjDir)
-				if !_buildSharedLibraryPackage(
-					rctx.depSourceSpecs,
-					depCOut,
-					depSoOut,
-					rctx.externalRoots,
-					rctx.cCfg,
-					rctx.release,
-					rctx.debug
-				) {
-					return false
-				}
+			var buildRes = _buildSharedLibraryPackageIncremental(
+				depManifest,
+				depSpecs,
+				rctx.depSourceSpecs,
+				rctx.cacheDir,
+				depObjDir,
+				depSoOut,
+				rctx.externalRoots,
+				rctx.cCfg,
+				rctx.release,
+				rctx.debug,
+				anyChildRebuilt
+			)
+			if !buildRes.ok {
+				return false
+			}
+			rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, depManifest.id, buildRes.info)
+			if buildRes.rebuilt {
+				rctx.rebuiltPackages[depId] = true
 				print("Built dependency library: \{depSoOut}")
 			}
 			var absLibDir = _normalizeAbsPath(rctx.libDir)
@@ -442,10 +820,12 @@ func _compileCFileToTarget(
 	args.append(outPath)
 	if release { args.append("-O2") } else { args.append("-O0") }
 	if debug { args.append("-g") }
-	for fl in cCfg.flags { args.append(fl) }
+	for fl in cCfg.flags {
+		if compileObjOnly && (fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,")) { continue }
+		args.append(fl)
+	}
 	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	if !compileObjOnly {
-		args.append("-rdynamic")
 		args.append("-lm")
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}
@@ -701,7 +1081,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		searchRepos.append(dr)
 	}
 
-	var vendorCachePath = "\{cacheDir}/vendors.wk"
+	var vendorCachePath = "\{cacheDir}/repository.wk"
 	var vendorCache = loadVendorCache(vendorCachePath)
 	vendorCache = scanRepositoriesForVendors(searchRepos, vendorCache)
 
@@ -712,9 +1092,21 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	for cs in manifest.c.sources { mergedC.sources.append(cs) }
 	for fl in manifest.c.flags { mergedC.flags.append(fl) }
 
-	var rctx = _PkgResolveCtx(vendorCache, mergedC, profile, "\{profileDir}/obj", libDir, opts.flags.contains(.release), opts.flags.contains(.debug), !opts.flags.contains(.emitC) && opts.command != "test")
+	var rctx = _PkgResolveCtx(vendorCache, mergedC, profile, cacheDir, "\{profileDir}/obj", libDir, opts.flags.contains(.release), opts.flags.contains(.debug), !opts.flags.contains(.emitC) && opts.command != "test")
+	rctx.prevDepGraph = _loadDependencyGraph("\{cacheDir}/dependency.wk")
+	rctx.pkgLatestCache = _loadPackageLatestCache("\{cacheDir}/package.wk")
 	if !_resolvePackageDeps(manifest, searchRepos, rctx) {
 		return 1
+	}
+	rctx.nextDepGraph[manifest.id] = manifest.dependencies
+	var anyDepRebuilt = !rctx.prevDepGraph.has(manifest.id) || !_stringListsEqual(rctx.prevDepGraph[manifest.id], manifest.dependencies)
+	if !anyDepRebuilt {
+		for depId in manifest.dependencies {
+			if rctx.rebuiltPackages.has(depId) && rctx.rebuiltPackages[depId] {
+				anyDepRebuilt = true
+				break
+			}
+		}
 	}
 	var externalRoots = rctx.externalRoots
 	saveVendorCache(vendorCachePath, rctx.vendorCache)
@@ -736,7 +1128,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			var binPath = "\{objDir}/test_\{idx}"
 			var content = Disk.readFile(tf)
 			if content.count == 0 { idx += 1; continue }
-			var node = parse(content, false)
+			var node = Nira.Parser.parse(content, false)
 			var depModules [ModuleSourceInput] = []
 			if _astHasImports(node) && rctx.depSourceSpecs.count > 0 {
 				depModules = loadAndParseSourcesAsync(rctx.depSourceSpecs)
@@ -815,11 +1207,26 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			print("Built static library: \{aOut}")
 			return 0
 		}
-		var cOut = "\{objDir}/\{outName}.c"
 		var soOut = "\{libDir}/lib\{outName}.so"
-		if !_buildSharedLibraryPackage(allSpecs, cOut, soOut, externalRoots, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug)) {
+		var libBuildRes = _buildSharedLibraryPackageIncremental(
+			manifest,
+			ownSpecs,
+			allSpecs,
+			cacheDir,
+			objDir,
+			soOut,
+			externalRoots,
+			mergedC,
+			opts.flags.contains(.release),
+			opts.flags.contains(.debug),
+			anyDepRebuilt
+		)
+		if !libBuildRes.ok {
 			return 1
 		}
+		rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, manifest.id, libBuildRes.info)
+		_saveDependencyGraph("\{cacheDir}/dependency.wk", rctx.nextDepGraph)
+		_savePackageLatestCache("\{cacheDir}/package.wk", rctx.pkgLatestCache)
 		print("Built shared library: \{soOut}")
 		return 0
 	}
@@ -850,9 +1257,26 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		return 0
 	}
 	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
-	if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity)) {
-		return 1
+	var ownInfo = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
+	var cachedOwnTs = _loadModuleCache(cacheDir, manifest.id)
+	var ownDirty = anyDepRebuilt || !Disk.isFile(binOut) || opts.flags.contains(.unity)
+	if !ownDirty {
+		for folder in ownInfo.folders {
+			if !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder] {
+				ownDirty = true
+				break
+			}
+		}
 	}
+	if ownDirty {
+		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity)) {
+			return 1
+		}
+		_saveModuleCache(cacheDir, manifest.id, ownInfo.folderTimestamps)
+	}
+	rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, manifest.id, ownInfo)
+	_saveDependencyGraph("\{cacheDir}/dependency.wk", rctx.nextDepGraph)
+	_savePackageLatestCache("\{cacheDir}/package.wk", rctx.pkgLatestCache)
 
 	if opts.command == "run" {
 		return Process.execute(binOut, opts.runArgs)
@@ -868,6 +1292,37 @@ func _hasGlobInPath(s String) Bool {
 		i += 1
 	}
 	return false
+}
+
+func _collectImportCandidates(inputs [ModuleSourceInput]) [String] {
+	var out [String] = []
+	var seen [String: Bool] = [:]
+	for inp in inputs {
+		if inp.root == null || !(inp.root is Source) { continue }
+		var src = inp.root as Source
+		for stmt in src.body {
+			if stmt is Import {
+				var imp = stmt as Import
+				if imp.path.count == 0 { continue }
+				var full = ""
+				var i = 0
+				while i < imp.path.count {
+					if i > 0 { full.append(".") }
+					full.append(imp.path[i])
+					i += 1
+				}
+				if !seen.has(full) {
+					seen[full] = true
+					out.append(full)
+				}
+				if !seen.has(imp.path[0]) {
+					seen[imp.path[0]] = true
+					out.append(imp.path[0])
+				}
+			}
+		}
+	}
+	return out
 }
 
 func _runBuild(opts _BuildOptions) Int {
@@ -913,13 +1368,50 @@ func _runBuild(opts _BuildOptions) Int {
 	if inputs.count == 0 { return 1 }
 
 	var baseDir = Disk.getParentDirectoryPath(specs[0].filePath)
-	var res = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb)
+	var depModules [ModuleSourceInput] = []
+	var standaloneCCfg = PackageCConfig()
+	var importCands = _collectImportCandidates(inputs)
+	if importCands.count > 0 {
+		var searchRepos [String] = []
+		for r in opts.repositoryDirs { searchRepos.append(r) }
+		if Disk.isFile("package.wk") {
+			var localManifest = parsePackageWkFile("package.wk", ".") or { PackageManifest() }
+			for r in localManifest.repositories { searchRepos.append(r) }
+			if localManifest.repositories.count == 0 && Disk.isDirectory("vendor") {
+				searchRepos.append("vendor")
+			}
+		} else if Disk.isDirectory("vendor") {
+			searchRepos.append("vendor")
+		}
+		var platform = createPlatform()
+		for dr in platform.getDefaultRuntimeRepositories() {
+			searchRepos.append(dr)
+		}
+		var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
+		var dummyManifest = PackageManifest()
+		for cand in importCands {
+			if vendorCache.has(cand) {
+				dummyManifest.dependencies.append(cand)
+			}
+		}
+		if dummyManifest.dependencies.count > 0 {
+			var rctx = _PkgResolveCtx(vendorCache, standaloneCCfg, _profileName(opts), "", "", "", opts.flags.contains(.release), opts.flags.contains(.debug), false)
+			if !_resolvePackageDeps(dummyManifest, searchRepos, rctx) {
+				return 1
+			}
+			if rctx.depSourceSpecs.count > 0 {
+				depModules = loadAndParseSourcesAsync(rctx.depSourceSpecs)
+			}
+		}
+	}
+
+	var res = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, depModules)
 	if res.errors.count > 0 {
 		var singlePath = if inputs.count == 1: inputs[0].filePath else: ""
 		_printSemanticErrors(res.errors, singlePath)
 		return 1
 	}
-	return _emitOutput(opts, res.files, res.importedFiles, res.files.count == 1)
+	return _emitOutput(opts, res.files, res.importedFiles, res.files.count == 1, standaloneCCfg)
 }
 
 func _printUsage() {
@@ -930,7 +1422,7 @@ func _printUsage() {
 	print("  test                      Build and run tests from package.wk")
 	print("  clean                     Remove build directory")
 	print("Options:")
-	print("  -o <path>                 Output binary (default: a.out) or C file with --c")
+	print("  -o <path>                 Output binary (default: a.out) or C file if ending in .c / with --c")
 	print("  -g, --debug               Include debug symbols (-g)")
 	print("  -r, --release             Build with optimizing C compiler (gcc/clang) and -O2")
 	print("  --release-with-debug-symbol  Build with -O2 and debug symbols (-g)")
@@ -1024,6 +1516,10 @@ func _mainEntry() Int {
 			opts.paths.append(arg)
 		}
 		i += 1
+	}
+
+	if opts.outPath.endsWith(".c") {
+		opts.flags.add(.emitC)
 	}
 
 	if opts.workingDirectory.count > 0 {

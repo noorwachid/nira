@@ -7,10 +7,14 @@ import Nira.Package
 class LspPkgContext {
 	var pkgDir String
 	var sourceSpecs [SourceFileSpec]
+	var searchRepos [String]
+	var vendorCache [String: String]
 
 	create() {
 		self.pkgDir = ""
 		self.sourceSpecs = []
+		self.searchRepos = []
+		self.vendorCache = [:]
 	}
 }
 
@@ -96,20 +100,55 @@ func _resolveDepsRecursive(
 	return cache
 }
 
+func _collectAstImportNames(root Node?) [String] {
+	var out [String] = []
+	if root == null || !(root is Source) { return out }
+	var src = root as Source
+	for stmt in src.body {
+		if stmt is Import {
+			var imp = stmt as Import
+			if imp.path.count > 0 {
+				var full = ""
+				var i = 0
+				while i < imp.path.count {
+					if i > 0 { full.append(".") }
+					full.append(imp.path[i])
+					i += 1
+				}
+				out.append(full)
+				out.append(imp.path[0])
+			}
+		}
+	}
+	return out
+}
+
 func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
 	var out = LspPkgContext()
 	var startDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: rootDir
 	if startDir.count == 0 { startDir = rootDir }
-	if startDir.count == 0 { return out }
 
-	var found = _findNearestPackageWk(startDir)
+	var found = if startDir.count > 0: _findNearestPackageWk(startDir) else: (pkgDir: "", wkPath: "")
 	if found.wkPath.count == 0 && rootDir.count > 0 && rootDir != startDir {
 		found = _findNearestPackageWk(rootDir)
 	}
-	if found.wkPath.count == 0 { return out }
+
+	var platform = createPlatform()
+	if found.wkPath.count == 0 {
+		out.pkgDir = startDir
+		for dr in platform.getDefaultRuntimeRepositories() {
+			out.searchRepos.append(dr)
+		}
+		out.vendorCache = scanRepositoriesForVendors(out.searchRepos, [:])
+		return out
+	}
 
 	out.pkgDir = found.pkgDir
 	var manifest = parsePackageWkFile(found.wkPath, found.pkgDir) or {
+		for dr in platform.getDefaultRuntimeRepositories() {
+			out.searchRepos.append(dr)
+		}
+		out.vendorCache = scanRepositoriesForVendors(out.searchRepos, [:])
 		return out
 	}
 
@@ -117,14 +156,21 @@ func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
 	for r in manifest.repositories {
 		searchRepos.append(joinPackagePath(found.pkgDir, r))
 	}
-	var platform = createPlatform()
+	if manifest.repositories.count == 0 {
+		var vendorDir = joinPackagePath(found.pkgDir, "vendor")
+		if Disk.isDirectory(vendorDir) {
+			searchRepos.append(vendorDir)
+		}
+	}
 	for dr in platform.getDefaultRuntimeRepositories() {
 		searchRepos.append(dr)
 	}
+	out.searchRepos = searchRepos
 
 	var visited [String: Bool] = [:]
 	var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
-	_resolveDepsRecursive(manifest, searchRepos, visited, vendorCache, out)
+	vendorCache = _resolveDepsRecursive(manifest, searchRepos, visited, vendorCache, out)
+	out.vendorCache = vendorCache
 	for pf in collectPackageSourceFiles(manifest) {
 		out.sourceSpecs.append(SourceFileSpec(pf.filePath, pf.modulePath))
 	}
@@ -187,11 +233,39 @@ func lspAnalyzeDocument(
 	var baseDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: pkgCtx.pkgDir
 	var activeModPath [String] = []
 	var otherSpecs [SourceFileSpec] = []
+	var seenSpec [String: Bool] = [:]
+	var knownTopMods [String: Bool] = [:]
 	for sp in pkgCtx.sourceSpecs {
+		seenSpec[sp.filePath] = true
+		if sp.modulePath.count > 0 {
+			knownTopMods[sp.modulePath[0]] = true
+		}
 		if sp.filePath == filePath {
 			activeModPath = sp.modulePath
 		} else {
 			otherSpecs.append(sp)
+		}
+	}
+
+	# Fallback: resolve any imported packages from system/repo cache if not already loaded
+	var importNames = _collectAstImportNames(node)
+	if importNames.count > 0 && pkgCtx.vendorCache.count > 0 {
+		var extraCtx = LspPkgContext()
+		var visitedExtra [String: Bool] = [:]
+		var dummyManifest = PackageManifest()
+		for impName in importNames {
+			if !knownTopMods.has(impName) && pkgCtx.vendorCache.has(impName) {
+				dummyManifest.dependencies.append(impName)
+			}
+		}
+		if dummyManifest.dependencies.count > 0 {
+			_resolveDepsRecursive(dummyManifest, pkgCtx.searchRepos, visitedExtra, pkgCtx.vendorCache, extraCtx)
+			for sp in extraCtx.sourceSpecs {
+				if sp.filePath != filePath && !seenSpec.has(sp.filePath) {
+					seenSpec[sp.filePath] = true
+					otherSpecs.append(sp)
+				}
+			}
 		}
 	}
 
