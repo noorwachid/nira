@@ -94,37 +94,63 @@ func lspUnwrapTypeName(raw String) String {
 	return s
 }
 
-func lspFindTypeDecl(sources [Source], name String) Node? {
-	var clean = lspUnwrapTypeName(name)
-	for src in sources {
-		for st in src.body {
-			if st is StructDecl && st.name == clean { return st }
-			if st is ClassDecl && st.name == clean { return st }
-			if st is InterfaceDecl && st.name == clean { return st }
-			if st is EnumDecl && st.name == clean { return st }
-		}
+class LspMemberWithSource {
+	var node Node
+	var sourceIndex Int
+
+	create(node Node, sourceIndex Int) {
+		self.node = node
+		self.sourceIndex = sourceIndex
 	}
-	return null
 }
 
-func lspCollectTypeMembers(sources [Source], typeName String) [Node] {
-	var out [Node] = []
-	var decl = lspFindTypeDecl(sources, typeName)
+func _lspFindTypeDeclWithSource(sources [Source], name String) (node Node?, sourceIndex Int) {
+	var clean = lspUnwrapTypeName(name)
+	var si = 0
+	while si < sources.count {
+		for st in sources[si].body {
+			if st is StructDecl && st.name == clean { return (node: st as Node, sourceIndex: si) }
+			if st is ClassDecl && st.name == clean { return (node: st as Node, sourceIndex: si) }
+			if st is InterfaceDecl && st.name == clean { return (node: st as Node, sourceIndex: si) }
+			if st is EnumDecl && st.name == clean { return (node: st as Node, sourceIndex: si) }
+		}
+		si += 1
+	}
+	return (node: null, sourceIndex: -1)
+}
+
+func lspFindTypeDecl(sources [Source], name String) Node? {
+	return _lspFindTypeDeclWithSource(sources, name).node
+}
+
+func _lspCollectTypeMembersWithSource(sources [Source], typeName String) [LspMemberWithSource] {
+	var out [LspMemberWithSource] = []
+	var found = _lspFindTypeDeclWithSource(sources, typeName)
+	var decl = found.node
+	var si = found.sourceIndex
 	if decl == null { return out }
 	if decl is StructDecl {
-		for m in decl.members { out.append(m) }
+		for m in decl.members { out.append(LspMemberWithSource(m, si)) }
 	} else if decl is ClassDecl {
-		for m in decl.members { out.append(m) }
+		for m in decl.members { out.append(LspMemberWithSource(m, si)) }
 		if decl.baseType != null {
 			var baseName = lspTypeLiteralToString(decl.baseType)
 			if baseName.count > 0 && baseName != typeName {
-				for bm in lspCollectTypeMembers(sources, baseName) {
+				for bm in _lspCollectTypeMembersWithSource(sources, baseName) {
 					out.append(bm)
 				}
 			}
 		}
 	} else if decl is InterfaceDecl {
-		for m in decl.members { out.append(m) }
+		for m in decl.members { out.append(LspMemberWithSource(m, si)) }
+	}
+	return out
+}
+
+func lspCollectTypeMembers(sources [Source], typeName String) [Node] {
+	var out [Node] = []
+	for mw in _lspCollectTypeMembersWithSource(sources, typeName) {
+		out.append(mw.node)
 	}
 	return out
 }
@@ -737,66 +763,74 @@ func lspBuildSignatureHelp(sources [Source], text String, line Int, ch Int) Any 
 	return res
 }
 
-func lspFindHoverInfo(sources [Source], text String, line Int, ch Int) (found Bool, detail String, range Range) {
+func lspFindSymbolInfo(sources [Source], text String, line Int, ch Int) (found Bool, detail String, range Range, sourceIndex Int) {
 	if sources.count == 0 {
-		return (found: false, detail: "", range: Range())
+		return (found: false, detail: "", range: Range(), sourceIndex: -1)
 	}
 	var ctx = lspCursorContextAt(text, line, ch)
 	if ctx.token.count == 0 {
-		return (found: false, detail: "", range: Range())
+		return (found: false, detail: "", range: Range(), sourceIndex: -1)
 	}
 	var scope = lspCollectScopeAt(sources[0], line, ch)
 
 	if ctx.isDotCompletion && ctx.receiverChain.count > 0 {
 		var recvType = lspResolveChainType(sources, ctx.receiverChain, scope)
 		if recvType.count > 0 {
-			var td = lspFindTypeDecl(sources, recvType)
+			var tdFound = _lspFindTypeDeclWithSource(sources, recvType)
+			var td = tdFound.node
 			if td != null && td is EnumDecl {
 				for em in td.members {
 					if em.name == ctx.token {
-						return (found: true, detail: "enum case \{td.name}.\{em.name}", range: em.range)
+						return (found: true, detail: "enum case \{td.name}.\{em.name}", range: em.range, sourceIndex: tdFound.sourceIndex)
 					}
 				}
 			}
-			for m in lspCollectTypeMembers(sources, recvType) {
+			for mw in _lspCollectTypeMembersWithSource(sources, recvType) {
+				var m = mw.node
 				if m is Decl && m.symbol == ctx.token {
-					return (found: true, detail: "var \{m.symbol} \{lspDeclTypeString(m)}", range: m.range)
+					return (found: true, detail: "var \{m.symbol} \{lspDeclTypeString(m)}", range: m.range, sourceIndex: mw.sourceIndex)
 				} else if m is PropertyDecl && m.symbol == ctx.token {
-					return (found: true, detail: "property \{m.symbol} \{lspTypeLiteralToString(m.typeLiteral)}", range: m.range)
+					return (found: true, detail: "property \{m.symbol} \{lspTypeLiteralToString(m.typeLiteral)}", range: m.range, sourceIndex: mw.sourceIndex)
 				} else if m is FuncDecl && m.name == ctx.token {
-					return (found: true, detail: lspFormatFuncSig(m), range: m.range)
+					return (found: true, detail: lspFormatFuncSig(m), range: m.range, sourceIndex: mw.sourceIndex)
+				}
+			}
+			return (found: false, detail: "", range: Range(), sourceIndex: -1)
+		}
+	}
+
+	if !ctx.isDotCompletion {
+		if scope.vars.has(ctx.token) {
+			var vr = if scope.varRanges.has(ctx.token): scope.varRanges[ctx.token] else: Range()
+			return (found: true, detail: "var \{ctx.token} \{scope.vars[ctx.token]}", range: vr, sourceIndex: 0)
+		}
+
+		if scope.enclosingType.count > 0 {
+			for mw in _lspCollectTypeMembersWithSource(sources, scope.enclosingType) {
+				var m = mw.node
+				if m is Decl && m.symbol == ctx.token {
+					return (found: true, detail: "var \{m.symbol} \{lspDeclTypeString(m)}", range: m.range, sourceIndex: mw.sourceIndex)
+				} else if m is PropertyDecl && m.symbol == ctx.token {
+					return (found: true, detail: "property \{m.symbol} \{lspTypeLiteralToString(m.typeLiteral)}", range: m.range, sourceIndex: mw.sourceIndex)
+				} else if m is FuncDecl && m.name == ctx.token {
+					return (found: true, detail: lspFormatFuncSig(m), range: m.range, sourceIndex: mw.sourceIndex)
 				}
 			}
 		}
 	}
 
-	if scope.vars.has(ctx.token) {
-		var vr = if scope.varRanges.has(ctx.token): scope.varRanges[ctx.token] else: Range()
-		return (found: true, detail: "var \{ctx.token} \{scope.vars[ctx.token]}", range: vr)
-	}
-
-	if scope.enclosingType.count > 0 {
-		for m in lspCollectTypeMembers(sources, scope.enclosingType) {
-			if m is Decl && m.symbol == ctx.token {
-				return (found: true, detail: "var \{m.symbol} \{lspDeclTypeString(m)}", range: m.range)
-			} else if m is PropertyDecl && m.symbol == ctx.token {
-				return (found: true, detail: "property \{m.symbol} \{lspTypeLiteralToString(m.typeLiteral)}", range: m.range)
-			} else if m is FuncDecl && m.name == ctx.token {
-				return (found: true, detail: lspFormatFuncSig(m), range: m.range)
-			}
-		}
-	}
-
-	for src in sources {
+	var si = 0
+	while si < sources.count {
+		var src = sources[si]
 		for st in src.body {
 			if st is FuncDecl && st.name == ctx.token {
-				return (found: true, detail: lspFormatFuncSig(st), range: st.range)
+				return (found: true, detail: lspFormatFuncSig(st), range: st.range, sourceIndex: si)
 			} else if st is ClassDecl && st.name == ctx.token {
-				return (found: true, detail: "class \{st.name}", range: st.range)
+				return (found: true, detail: "class \{st.name}", range: st.range, sourceIndex: si)
 			} else if st is StructDecl && st.name == ctx.token {
-				return (found: true, detail: "struct \{st.name}", range: st.range)
+				return (found: true, detail: "struct \{st.name}", range: st.range, sourceIndex: si)
 			} else if st is InterfaceDecl && st.name == ctx.token {
-				return (found: true, detail: "interface \{st.name}", range: st.range)
+				return (found: true, detail: "interface \{st.name}", range: st.range, sourceIndex: si)
 			} else if st is EnumDecl && st.name == ctx.token {
 				var caseNames = ""
 				var i = 0
@@ -805,15 +839,21 @@ func lspFindHoverInfo(sources [Source], text String, line Int, ch Int) (found Bo
 					caseNames.append(st.members[i].name)
 					i += 1
 				}
-				return (found: true, detail: "enum \{st.name} { \{caseNames} }", range: st.range)
+				return (found: true, detail: "enum \{st.name} { \{caseNames} }", range: st.range, sourceIndex: si)
 			} else if st is TypeAliasDecl && st.name == ctx.token {
-				return (found: true, detail: "typealias \{st.name} = \{lspTypeLiteralToString(st.typeLiteral)}", range: st.range)
+				return (found: true, detail: "typealias \{st.name} = \{lspTypeLiteralToString(st.typeLiteral)}", range: st.range, sourceIndex: si)
 			} else if st is Decl && st.symbol == ctx.token {
-				return (found: true, detail: "var \{st.symbol} \{lspDeclTypeString(st)}", range: st.range)
+				return (found: true, detail: "var \{st.symbol} \{lspDeclTypeString(st)}", range: st.range, sourceIndex: si)
 			}
 		}
+		si += 1
 	}
-	return (found: false, detail: "", range: Range())
+	return (found: false, detail: "", range: Range(), sourceIndex: -1)
+}
+
+func lspFindHoverInfo(sources [Source], text String, line Int, ch Int) (found Bool, detail String, range Range) {
+	var info = lspFindSymbolInfo(sources, text, line, ch)
+	return (found: info.found, detail: info.detail, range: info.range)
 }
 
 func lspCollectDocumentSymbols(text String) [Any] {

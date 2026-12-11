@@ -1,6 +1,7 @@
 interface Runtime {
 	func emitPlatformIncludes() String
 	func emitPlatformAsyncHelpers() String
+	func emitPlatformMainInit() String
 }
 
 func emitCPreamble() String {
@@ -564,4 +565,9 @@ func emitAsyncProtos() String {
 func emitAsyncHelpers() String {
 	var rt = createRuntime()
 	return rt.emitPlatformAsyncHelpers()
+}
+
+func emitRuntimeMainInit() String {
+	var rt = createRuntime()
+	return rt.emitPlatformMainInit()
 }

@@ -16,10 +16,12 @@ class LspPkgContext {
 
 class LspAnalyzedDoc {
 	var sources [Source]
+	var sourcePaths [String]
 	var errors [SemanticError]
 
-	create(sources [Source], errors [SemanticError]) {
+	create(sources [Source], sourcePaths [String], errors [SemanticError]) {
 		self.sources = sources
+		self.sourcePaths = sourcePaths
 		self.errors = errors
 	}
 }
@@ -179,7 +181,7 @@ func lspAnalyzeDocument(
 		node = Nira.Parser.parse(lspStringToBytes(sanitized), false)
 	}
 	if node == null || !(node is Source) {
-		return LspAnalyzedDoc([], [])
+		return LspAnalyzedDoc([], [], [])
 	}
 
 	var baseDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: pkgCtx.pkgDir
@@ -207,18 +209,41 @@ func lspAnalyzeDocument(
 	)
 
 	var srcs [Source] = []
+	var srcPaths [String] = []
+	var activeAdded = false
 	for f in modRes.files {
-		if f.root != null && f.root is Source {
+		if f.filePath == filePath && f.root != null && f.root is Source {
 			srcs.append(f.root as Source)
+			srcPaths.append(f.filePath)
+			activeAdded = true
+			break
+		}
+	}
+	if !activeAdded {
+		for imp in modRes.importedFiles {
+			if imp.filePath == filePath && imp.root != null && imp.root is Source {
+				srcs.append(imp.root as Source)
+				srcPaths.append(imp.filePath)
+				activeAdded = true
+				break
+			}
+		}
+	}
+	if !activeAdded {
+		srcs.append(node as Source)
+		srcPaths.append(filePath)
+	}
+	for f in modRes.files {
+		if f.filePath != filePath && f.root != null && f.root is Source {
+			srcs.append(f.root as Source)
+			srcPaths.append(f.filePath)
 		}
 	}
 	for imp in modRes.importedFiles {
-		if imp.root != null && imp.root is Source {
+		if imp.filePath != filePath && imp.root != null && imp.root is Source {
 			srcs.append(imp.root as Source)
+			srcPaths.append(imp.filePath)
 		}
 	}
-	if srcs.count == 0 {
-		srcs.append(node as Source)
-	}
-	return LspAnalyzedDoc(srcs, modRes.errors)
+	return LspAnalyzedDoc(srcs, srcPaths, modRes.errors)
 }

@@ -14,9 +14,15 @@ func _uriToPath(uri String) String {
 	return uri
 }
 
+func _pathToUri(path String) String {
+	if path.count == 0 { return "" }
+	if path.startsWith("file://") { return path }
+	return "file://\{path}"
+}
+
 class _LspServer {
 	var _docs [String: String]
-	var _sourcesCache [String: [Source]]
+	var _sourcesCache [String: LspAnalyzedDoc]
 	var _pkgCache [String: LspPkgContext]
 	var _rootDir String
 	var _shutdownRequested Bool
@@ -118,21 +124,25 @@ class _LspServer {
 		return ctx
 	}
 
-	func _getSources(uri String) [Source] {
+	func _getAnalyzedDoc(uri String) LspAnalyzedDoc {
 		if _docs.has(uri) {
 			var text = _docs[uri]
 			var filePath = _uriToPath(uri)
 			var pkgCtx = _getPkgContext(filePath)
 			var analyzed = lspAnalyzeDocument(filePath, text, pkgCtx, true)
 			if analyzed.sources.count > 0 {
-				_sourcesCache[uri] = analyzed.sources
-				return analyzed.sources
+				_sourcesCache[uri] = analyzed
+				return analyzed
 			}
 		}
 		if _sourcesCache.has(uri) {
 			return _sourcesCache[uri]
 		}
-		return []
+		return LspAnalyzedDoc([], [], [])
+	}
+
+	func _getSources(uri String) [Source] {
+		return _getAnalyzedDoc(uri).sources
 	}
 
 	func _publishDiagnostics(uri String, text String) {
@@ -141,7 +151,7 @@ class _LspServer {
 		var pkgCtx = _getPkgContext(filePath)
 		var analyzed = lspAnalyzeDocument(filePath, text, pkgCtx, false)
 		if analyzed.sources.count > 0 {
-			_sourcesCache[uri] = analyzed.sources
+			_sourcesCache[uri] = analyzed
 		}
 		for e in analyzed.errors {
 			if e.filePath.count > 0 && e.filePath != filePath { continue }
@@ -259,18 +269,25 @@ class _LspServer {
 			_sendResponse(id, null)
 			return
 		}
-		var srcs = _getSources(req.uri)
-		if srcs.count == 0 {
+		var doc = _getAnalyzedDoc(req.uri)
+		if doc.sources.count == 0 {
 			_sendResponse(id, null)
 			return
 		}
-		var info = lspFindHoverInfo(srcs, _docs[req.uri], req.line, req.ch)
+		var info = lspFindSymbolInfo(doc.sources, _docs[req.uri], req.line, req.ch)
 		if !info.found {
 			_sendResponse(id, null)
 			return
 		}
+		var targetUri = req.uri
+		if info.sourceIndex >= 0 && info.sourceIndex < doc.sourcePaths.count {
+			var targetPath = doc.sourcePaths[info.sourceIndex]
+			if targetPath.count > 0 && targetPath != _uriToPath(req.uri) {
+				targetUri = _pathToUri(targetPath)
+			}
+		}
 		var loc [String: Any] = [
-			"uri": req.uri,
+			"uri": targetUri,
 			"range": lspRange(info.range),
 		]
 		_sendResponse(id, loc)

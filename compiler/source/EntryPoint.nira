@@ -445,6 +445,7 @@ func _compileCFileToTarget(
 	for fl in cCfg.flags { args.append(fl) }
 	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	if !compileObjOnly {
+		args.append("-rdynamic")
 		args.append("-lm")
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}

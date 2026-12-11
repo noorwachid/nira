@@ -4993,6 +4993,7 @@ class _CGen {
 			}
 		} else {
 			full.append("int main(int argc, char** argv) {\n    NrxCliArgc = argc; NrxCliArgv = argv;\n")
+			full.append(emitRuntimeMainInit())
 			full.append(outMain.s)
 			full.append("    return 0;\n}\n")
 		}
