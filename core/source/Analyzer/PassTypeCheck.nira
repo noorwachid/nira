@@ -1713,9 +1713,30 @@ class PassTypeCheck {
 			}
 		}
 
-		# 3b. Task static methods: Task.sleep, Task<T>.detach, Task.race, Task.all
+		# 3b. Thread & Task static methods: Thread.sleep, Thread.yield, Task.sleep, Task<T>.detach, Task.race, Task.all
 		if call.callee is MemberAccess {
 			var ma = call.callee
+			if ma.target is ID && ma.target.symbol == "Thread" {
+				if ma.member == "sleep" {
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "Thread.sleep expects 1 Int argument")
+					} else {
+						call.args[0] = checkExpr(scope, call.args[0], ctx.typeInt)
+						if !ctx.isAssignable(ctx.typeInt, call.args[0].type, call.args[0]) {
+							reportTypeMismatch(call.args[0].range, ctx.typeInt, call.args[0].type)
+						}
+					}
+					orig.type = ctx.typeVoid
+					return orig
+				}
+				if ma.member == "yield" {
+					if call.args.count != 0 {
+						ctx.reportError(call.range, "Thread.yield expects 0 arguments")
+					}
+					orig.type = ctx.typeVoid
+					return orig
+				}
+			}
 			var isTaskTarget = ma.target is ID && ma.target.symbol == "Task"
 			var taskTargetArgs [Type] = []
 			if ma.target is GenericArgs {

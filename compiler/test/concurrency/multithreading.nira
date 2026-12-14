@@ -1,0 +1,146 @@
+import TestSuite
+
+func testMutexAndWaitGroup() {
+	var mu = Mutex()
+	var wg = WaitGroup()
+	var sum = 0
+
+	for i in 0 ..< 4 {
+		wg.add(1)
+		var t = Thread(() -> {
+			for j in 0 ..< 1000 {
+				mu.lock()
+				sum += 1
+				mu.unlock()
+			}
+			wg.done()
+		})
+		t.detach()
+	}
+
+	wg.wait()
+	assertEqInt(sum, 4000, "mutex + waitgroup sum")
+
+	assertTrue(mu.tryLock(), "tryLock succeeds when unlocked")
+	assertFalse(mu.tryLock(), "tryLock fails when locked")
+	mu.unlock()
+
+	mu.withLock(() -> {
+		sum += 10
+	})
+	assertEqInt(sum, 4010, "withLock updates sum")
+}
+
+func testConditionVariable() {
+	var mu = Mutex()
+	var cv = ConditionVariable()
+	var ready = false
+	var value = 0
+
+	var consumer = Thread(() -> {
+		mu.lock()
+		while !ready {
+			cv.wait(mu)
+		}
+		value += 1
+		mu.unlock()
+	})
+
+	var producer = Thread(() -> {
+		Thread.sleep(5)
+		mu.lock()
+		value = 41
+		ready = true
+		cv.signal()
+		mu.unlock()
+	})
+
+	producer.join()
+	consumer.join()
+	assertEqInt(value, 42, "condvar producer-consumer")
+
+	mu.lock()
+	var timedOk = cv.waitTimeout(mu, 5)
+	mu.unlock()
+	assertFalse(timedOk, "waitTimeout returns false on timeout")
+}
+
+func testRwLock() {
+	var rw = RwLock()
+	var shared = 0
+
+	rw.writeLock()
+	shared = 100
+	assertFalse(rw.tryReadLock(), "tryReadLock fails while write-locked")
+	assertFalse(rw.tryWriteLock(), "tryWriteLock fails while write-locked")
+	rw.unlock()
+
+	assertTrue(rw.tryReadLock(), "tryReadLock succeeds when unlocked")
+	assertTrue(rw.tryReadLock(), "multiple read locks allowed")
+	assertEqInt(shared, 100, "read under readLock")
+	rw.unlock()
+	rw.unlock()
+}
+
+func testSemaphore() {
+	var sem = Semaphore(2)
+	assertTrue(sem.tryAcquire(), "sem acquire 1")
+	assertTrue(sem.tryAcquire(), "sem acquire 2")
+	assertFalse(sem.tryAcquire(), "sem acquire 3 fails when empty")
+	sem.release()
+	assertTrue(sem.tryAcquire(), "sem acquire after release")
+	sem.release()
+	sem.release()
+}
+
+func testBarrier() {
+	var bar = Barrier(3)
+	var leaders = Atomic<Int32>(0 as Int32)
+	var arrived = Atomic<Int32>(0 as Int32)
+
+	var t1 = Thread(() -> {
+		arrived.add(1 as Int32)
+		if bar.wait() { leaders.add(1 as Int32) }
+	})
+	var t2 = Thread(() -> {
+		arrived.add(1 as Int32)
+		if bar.wait() { leaders.add(1 as Int32) }
+	})
+	var t3 = Thread(() -> {
+		arrived.add(1 as Int32)
+		if bar.wait() { leaders.add(1 as Int32) }
+	})
+
+	t1.join()
+	t2.join()
+	t3.join()
+
+	assertEqInt(arrived.load() as Int, 3, "all threads arrived at barrier")
+	assertEqInt(leaders.load() as Int, 1, "exactly one barrier leader")
+}
+
+func testAtomicExtended() {
+	var a = Atomic<Int32>(10 as Int32)
+	var prev = a.swap(25 as Int32)
+	assertEqInt(prev as Int, 10, "atomic swap returns previous value")
+	assertEqInt(a.load() as Int, 25, "atomic swap updates value")
+
+	assertFalse(a.compareExchange(10 as Int32, 99 as Int32), "CAS fails when expected mismatches")
+	assertEqInt(a.load() as Int, 25, "value unchanged after failed CAS")
+
+	assertTrue(a.compareExchange(25 as Int32, 99 as Int32), "CAS succeeds when expected matches")
+	assertEqInt(a.load() as Int, 99, "value updated after successful CAS")
+
+	Thread.yield()
+}
+
+func main() {
+	testMutexAndWaitGroup()
+	testConditionVariable()
+	testRwLock()
+	testSemaphore()
+	testBarrier()
+	testAtomicExtended()
+}
+
+main()

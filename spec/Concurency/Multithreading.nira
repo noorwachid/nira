@@ -1,0 +1,90 @@
+# Multithreading primitives in Nira:
+# - Thread: OS thread with join(), detach(), Thread.sleep(ms), Thread.yield()
+# - Atomic<T>: lock-free atomic operations (value, load, store, add, sub, swap, compareExchange)
+# - Mutex: mutual exclusion lock (lock, tryLock, unlock, withLock)
+# - ConditionVariable: thread signaling (wait, waitTimeout, signal, broadcast)
+# - RwLock: multiple-reader / single-writer lock (readLock, tryReadLock, writeLock, tryWriteLock, unlock)
+# - Semaphore: counting semaphore (acquire, tryAcquire, release)
+# - WaitGroup: wait for a group of threads to finish (add, done, wait)
+# - Barrier: synchronize N threads at a rendezvous point (wait)
+
+# 1. Mutex + WaitGroup
+var mu = Mutex()
+var wg = WaitGroup()
+var sharedList [Int] = []
+
+for i in 0 ..< 4 {
+	wg.add(1)
+	var idx = i
+	var t = Thread(() -> {
+		mu.withLock(() -> {
+			sharedList.append(idx)
+		})
+		wg.done()
+	})
+	t.detach()
+}
+wg.wait()
+print("collected \{sharedList.count} items")
+
+# 2. ConditionVariable (producer / consumer)
+var qMu = Mutex()
+var qCv = ConditionVariable()
+var ready = false
+var payload = 0
+
+var consumer = Thread(() -> {
+	qMu.lock()
+	while !ready {
+		qCv.wait(qMu)
+	}
+	print("received payload: \{payload}")
+	qMu.unlock()
+})
+
+var producer = Thread(() -> {
+	Thread.sleep(10)
+	qMu.lock()
+	payload = 42
+	ready = true
+	qCv.signal()
+	qMu.unlock()
+})
+
+producer.join()
+consumer.join()
+
+# 3. Atomic<T> swap and compareExchange
+var atom = Atomic<Int32>(10 as Int32)
+var prev = atom.swap(20 as Int32)
+var swapped = atom.compareExchange(20 as Int32, 30 as Int32)
+print("prev=\{prev}, swapped=\{swapped}, current=\{atom.load()}")
+
+# 4. RwLock
+var rw = RwLock()
+rw.writeLock()
+# mutate shared state
+rw.unlock()
+
+rw.readLock()
+# concurrent read access
+rw.unlock()
+
+# 5. Semaphore (limit concurrency)
+var sem = Semaphore(2)
+sem.acquire()
+# critical section with at most 2 concurrent holders
+sem.release()
+
+# 6. Barrier
+var bar = Barrier(2)
+var b1 = Thread(() -> {
+	var isLeader = bar.wait()
+	if isLeader { print("thread 1 was barrier leader") }
+})
+var b2 = Thread(() -> {
+	var isLeader = bar.wait()
+	if isLeader { print("thread 2 was barrier leader") }
+})
+b1.join()
+b2.join()

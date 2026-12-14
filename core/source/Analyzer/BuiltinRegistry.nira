@@ -529,7 +529,8 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var thFnType = ClosureType([], ctx.typeVoid)
 	var thCtor = CreateDecl(br, [FuncParam(br, "fn", TypeLiteral(br, thFnType), null)], false, Block(br, []))
 	var thJoin = FuncDecl(br, "join", [], [], voidLit, false, false, false, Block(br, []))
-	var thClass = ClassDecl(br, "Thread", [], false, null, [thCtor, thJoin])
+	var thDetach = FuncDecl(br, "detach", [], [], voidLit, false, false, false, Block(br, []))
+	var thClass = ClassDecl(br, "Thread", [], false, null, [thCtor, thJoin, thDetach])
 	var thSym = SymbolInfo("Thread", SymbolKind.class, br)
 	thSym.type = UnitType("Thread")
 	thSym.declNode = thClass
@@ -538,6 +539,7 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	thMScope.setOwnerType(thSym)
 	thSym.memberScope = thMScope
 	_registerStructMethodSym(ctx, thSym, thMScope, thJoin, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, thSym, thMScope, thDetach, [], ctx.typeVoid)
 	ctx.builtinScope.define(thSym)
 	ctx.globalTypes["Thread"] = thSym
 
@@ -548,7 +550,9 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var atSub = FuncDecl(br, "sub", [], [FuncParam(br, "delta", tLit, null)], tLit, false, false, false, Block(br, []))
 	var atLoad = FuncDecl(br, "load", [], [], tLit, false, false, false, Block(br, []))
 	var atStore = FuncDecl(br, "store", [], [FuncParam(br, "val", tLit, null)], voidLit, false, false, false, Block(br, []))
-	var atClass = ClassDecl(br, "Atomic", ["T"], false, null, [atValDecl, atCtor, atAdd, atSub, atLoad, atStore])
+	var atSwap = FuncDecl(br, "swap", [], [FuncParam(br, "val", tLit, null)], tLit, false, false, false, Block(br, []))
+	var atCas = FuncDecl(br, "compareExchange", [], [FuncParam(br, "expected", tLit, null), FuncParam(br, "desired", tLit, null)], boolLit, false, false, false, Block(br, []))
+	var atClass = ClassDecl(br, "Atomic", ["T"], false, null, [atValDecl, atCtor, atAdd, atSub, atLoad, atStore, atSwap, atCas])
 	var atSym = SymbolInfo("Atomic", SymbolKind.class, br)
 	atSym.type = UnitType("Atomic")
 	atSym.declNode = atClass
@@ -561,8 +565,90 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	_registerStructMethodSym(ctx, atSym, atMScope, atSub, [tParam], tParam)
 	_registerStructMethodSym(ctx, atSym, atMScope, atLoad, [], tParam)
 	_registerStructMethodSym(ctx, atSym, atMScope, atStore, [tParam], ctx.typeVoid)
+	_registerStructMethodSym(ctx, atSym, atMScope, atSwap, [tParam], tParam)
+	_registerStructMethodSym(ctx, atSym, atMScope, atCas, [tParam, tParam], ctx.typeBool)
 	ctx.builtinScope.define(atSym)
 	ctx.globalTypes["Atomic"] = atSym
+
+	# Mutex
+	var muCtor = CreateDecl(br, [], false, Block(br, []))
+	var muLock = FuncDecl(br, "lock", [], [], voidLit, false, false, false, Block(br, []))
+	var muTryLock = FuncDecl(br, "tryLock", [], [], boolLit, false, false, false, Block(br, []))
+	var muUnlock = FuncDecl(br, "unlock", [], [], voidLit, false, false, false, Block(br, []))
+	var muWithLock = FuncDecl(br, "withLock", [], [FuncParam(br, "fn", TypeLiteral(br, thFnType), null)], voidLit, false, false, false, Block(br, []))
+	var muPair = _registerBuiltinClass(ctx, "Mutex", [muCtor, muLock, muTryLock, muUnlock, muWithLock])
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muLock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muTryLock, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muUnlock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muWithLock, [thFnType], ctx.typeVoid)
+
+	# ConditionVariable
+	var muLit = TypeLiteral(br, UnitType("Mutex"))
+	var cvCtor = CreateDecl(br, [], false, Block(br, []))
+	var cvWait = FuncDecl(br, "wait", [], [FuncParam(br, "mutex", muLit, null)], voidLit, false, false, false, Block(br, []))
+	var cvWaitTimeout = FuncDecl(br, "waitTimeout", [], [FuncParam(br, "mutex", muLit, null), FuncParam(br, "timeoutMs", intLit, null)], boolLit, false, false, false, Block(br, []))
+	var cvSignal = FuncDecl(br, "signal", [], [], voidLit, false, false, false, Block(br, []))
+	var cvBroadcast = FuncDecl(br, "broadcast", [], [], voidLit, false, false, false, Block(br, []))
+	var cvPair = _registerBuiltinClass(ctx, "ConditionVariable", [cvCtor, cvWait, cvWaitTimeout, cvSignal, cvBroadcast])
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvWait, [UnitType("Mutex")], ctx.typeVoid)
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvWaitTimeout, [UnitType("Mutex"), ctx.typeInt], ctx.typeBool)
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvSignal, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvBroadcast, [], ctx.typeVoid)
+
+	# RwLock
+	var rwCtor = CreateDecl(br, [], false, Block(br, []))
+	var rwRLock = FuncDecl(br, "readLock", [], [], voidLit, false, false, false, Block(br, []))
+	var rwTryRLock = FuncDecl(br, "tryReadLock", [], [], boolLit, false, false, false, Block(br, []))
+	var rwWLock = FuncDecl(br, "writeLock", [], [], voidLit, false, false, false, Block(br, []))
+	var rwTryWLock = FuncDecl(br, "tryWriteLock", [], [], boolLit, false, false, false, Block(br, []))
+	var rwUnlock = FuncDecl(br, "unlock", [], [], voidLit, false, false, false, Block(br, []))
+	var rwPair = _registerBuiltinClass(ctx, "RwLock", [rwCtor, rwRLock, rwTryRLock, rwWLock, rwTryWLock, rwUnlock])
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwRLock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwTryRLock, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwWLock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwTryWLock, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwUnlock, [], ctx.typeVoid)
+
+	# Semaphore
+	var semCtor = CreateDecl(br, [FuncParam(br, "initial", intLit, null)], false, Block(br, []))
+	var semAcq = FuncDecl(br, "acquire", [], [], voidLit, false, false, false, Block(br, []))
+	var semTryAcq = FuncDecl(br, "tryAcquire", [], [], boolLit, false, false, false, Block(br, []))
+	var semRel = FuncDecl(br, "release", [], [], voidLit, false, false, false, Block(br, []))
+	var semPair = _registerBuiltinClass(ctx, "Semaphore", [semCtor, semAcq, semTryAcq, semRel])
+	_registerStructMethodSym(ctx, semPair.sym, semPair.scope, semAcq, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, semPair.sym, semPair.scope, semTryAcq, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, semPair.sym, semPair.scope, semRel, [], ctx.typeVoid)
+
+	# WaitGroup
+	var wgCtor = CreateDecl(br, [], false, Block(br, []))
+	var wgAdd = FuncDecl(br, "add", [], [FuncParam(br, "delta", intLit, null)], voidLit, false, false, false, Block(br, []))
+	var wgDone = FuncDecl(br, "done", [], [], voidLit, false, false, false, Block(br, []))
+	var wgWait = FuncDecl(br, "wait", [], [], voidLit, false, false, false, Block(br, []))
+	var wgPair = _registerBuiltinClass(ctx, "WaitGroup", [wgCtor, wgAdd, wgDone, wgWait])
+	_registerStructMethodSym(ctx, wgPair.sym, wgPair.scope, wgAdd, [ctx.typeInt], ctx.typeVoid)
+	_registerStructMethodSym(ctx, wgPair.sym, wgPair.scope, wgDone, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, wgPair.sym, wgPair.scope, wgWait, [], ctx.typeVoid)
+
+	# Barrier
+	var barCtor = CreateDecl(br, [FuncParam(br, "count", intLit, null)], false, Block(br, []))
+	var barWait = FuncDecl(br, "wait", [], [], boolLit, false, false, false, Block(br, []))
+	var barPair = _registerBuiltinClass(ctx, "Barrier", [barCtor, barWait])
+	_registerStructMethodSym(ctx, barPair.sym, barPair.scope, barWait, [], ctx.typeBool)
+}
+
+func _registerBuiltinClass(ctx AnalyzerContext, name String, members [Node]) (sym SymbolInfo, scope Scope) {
+	var br = Range()
+	var cls = ClassDecl(br, name, [], false, null, members)
+	var sym = SymbolInfo(name, SymbolKind.class, br)
+	sym.type = UnitType(name)
+	sym.declNode = cls
+	sym.setDeclScope(ctx.builtinScope)
+	var mScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	mScope.setOwnerType(sym)
+	sym.memberScope = mScope
+	ctx.builtinScope.define(sym)
+	ctx.globalTypes[name] = sym
+	return (sym: sym, scope: mScope)
 }
 
 func _registerStructMethodSym(ctx AnalyzerContext, owner SymbolInfo, mScope Scope, fn FuncDecl, ps [Type], retT Type) {

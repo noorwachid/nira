@@ -457,7 +457,7 @@ class _CGen {
 		if t is ParenType { return isStrongRefType(t.inner) }
 		if t is UnitType {
 			var s = t.symbol
-			if s == "Error" || s == "ByteBuffer" { return true }
+			if s == "Error" || s == "ByteBuffer" || s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" { return true }
 			if s == "String" { return false }
 			var m = mangleSymbol([], s)
 			return classTable.has(m)
@@ -469,7 +469,7 @@ class _CGen {
 		if t is GenericType {
 			var m = "Nr\{encodeTypeInner(t)}"
 			if classTable.has(m) { return true }
-			if t.baseType is UnitType && t.baseType.symbol == "Box" {
+			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic") {
 				return true
 			}
 			return false
@@ -696,7 +696,7 @@ class _CGen {
 		}
 		if t is UnitType {
 			var s = t.symbol
-			if s == "String" || s == "Error" || s == "ByteBuffer" || s == "Any" { return true }
+			if s == "String" || s == "Error" || s == "ByteBuffer" || s == "Any" || s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" { return true }
 			var m = mangleSymbol([], s)
 			if classTable.has(m) || interfaceTable.has(m) { return true }
 			if structTable.has(m) { return isManagedStructImpl(m, visited) }
@@ -712,7 +712,7 @@ class _CGen {
 			if isWeakRefType(t) || isArrayType(t) || isHashTableType(t) { return true }
 			var m = "Nr\{encodeTypeInner(t)}"
 			if classTable.has(m) { return true }
-			if t.baseType is UnitType && t.baseType.symbol == "Box" {
+			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic") {
 				return true
 			}
 			if structTable.has(m) { return isManagedStructImpl(m, visited) }
@@ -745,6 +745,12 @@ class _CGen {
 			if s == "Error" { return "Nr_Error*" }
 			if s == "ByteBuffer" { return "Nr_ByteBuffer*" }
 			if s == "Thread" { return "Nr_Thread*" }
+			if s == "Mutex" { return "Nr_Mutex*" }
+			if s == "ConditionVariable" { return "Nr_ConditionVariable*" }
+			if s == "RwLock" { return "Nr_RwLock*" }
+			if s == "Semaphore" { return "Nr_Semaphore*" }
+			if s == "WaitGroup" { return "Nr_WaitGroup*" }
+			if s == "Barrier" { return "Nr_Barrier*" }
 			if _isCBuiltinScalar(s) { return "Nr_\{s}" }
 			if foreignTypeSyms.has(s) { return s }
 			var m = mangleSymbol([], s)
@@ -1079,7 +1085,7 @@ class _CGen {
 			}
 		} else if stmt is ClassDecl {
 			if stmt.typeParams.count > 0 { return }
-			if stmt.name == "Thread" || stmt.name == "Atomic" { return }
+			if stmt.name == "Thread" || stmt.name == "Atomic" || stmt.name == "Mutex" || stmt.name == "ConditionVariable" || stmt.name == "RwLock" || stmt.name == "Semaphore" || stmt.name == "WaitGroup" || stmt.name == "Barrier" { return }
 			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
@@ -4476,6 +4482,24 @@ class _CGen {
 				var atM = if atC.endsWith("*"): atC.slice(0, atC.count - 1) else: atC
 				return "Nrn\{innerDeclName(atM)}(\{emitExpr(c.args[0])})"
 			}
+			if sym == "Mutex" && c.args.count == 0 {
+				return "Nrn_Mutex()"
+			}
+			if sym == "ConditionVariable" && c.args.count == 0 {
+				return "Nrn_ConditionVariable()"
+			}
+			if sym == "RwLock" && c.args.count == 0 {
+				return "Nrn_RwLock()"
+			}
+			if sym == "Semaphore" && c.args.count == 1 {
+				return "Nrn_Semaphore(\{emitExpr(c.args[0])})"
+			}
+			if sym == "WaitGroup" && c.args.count == 0 {
+				return "Nrn_WaitGroup()"
+			}
+			if sym == "Barrier" && c.args.count == 1 {
+				return "Nrn_Barrier(\{emitExpr(c.args[0])})"
+			}
 			if (sym == "Array" && gArgs.count == 1) || (sym == "HashTable" && gArgs.count == 2) {
 				var instM = mangleDeclType([], sym, gArgs)
 				return "((\{instM}){ .heap = NULL })"
@@ -4612,6 +4636,14 @@ class _CGen {
 						extraHelpers.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf, Nr_Int count) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->_vtable = &NryAsyncIO_vt;\n    Nrm\{inner}_submitWrite(t, fd, buf, count, offset, 0);\n    return t;\n}\n\n")
 					}
 					return "\{hName}(\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}, \{emitExpr(c.args[2])}, \{emitExpr(c.args[3])})"
+				}
+			}
+			if baseCallee.target is ID && baseCallee.target.symbol == "Thread" {
+				if baseCallee.member == "sleep" && c.args.count == 1 {
+					return "NrM1x13TaskScheduler5sleep(\{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "yield" && c.args.count == 0 {
+					return "Nrm_Thread_yield()"
 				}
 			}
 			var isTaskStatic = (baseCallee.target is ID && baseCallee.target.symbol == "Task") ||
@@ -4807,8 +4839,95 @@ class _CGen {
 				}
 			}
 
-			if tt != null && tt is UnitType && tt.symbol == "Thread" && baseCallee.member == "join" && c.args.count == 0 {
-				return "Nrm_Thread_join(\{emitExpr(baseCallee.target)})"
+			if tt != null && tt is UnitType {
+				if tt.symbol == "Thread" {
+					if baseCallee.member == "join" && c.args.count == 0 {
+						return "Nrm_Thread_join(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "detach" && c.args.count == 0 {
+						return "Nrm_Thread_detach(\{emitExpr(baseCallee.target)})"
+					}
+				}
+				if tt.symbol == "Mutex" {
+					if baseCallee.member == "lock" && c.args.count == 0 {
+						return "Nrm_Mutex_lock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "tryLock" && c.args.count == 0 {
+						return "Nrm_Mutex_tryLock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "unlock" && c.args.count == 0 {
+						return "Nrm_Mutex_unlock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "withLock" && c.args.count == 1 {
+						var fnT = c.args[0].type
+						var clC = cType(fnT)
+						var hName = "NryMutexWithLock_\{encodeTypeInner(fnT)}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static void \{hName}(Nr_Mutex* m, \{clC} cls);\n")
+							extraHelpers.append("static void \{hName}(Nr_Mutex* m, \{clC} cls) {\n    Nrm_Mutex_lock(m);\n    cls->_call((void*)cls);\n    Nrm_Mutex_unlock(m);\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+					}
+				}
+				if tt.symbol == "ConditionVariable" {
+					if baseCallee.member == "wait" && c.args.count == 1 {
+						return "Nrm_ConditionVariable_wait(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+					}
+					if baseCallee.member == "waitTimeout" && c.args.count == 2 {
+						return "Nrm_ConditionVariable_waitTimeout(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+					}
+					if baseCallee.member == "signal" && c.args.count == 0 {
+						return "Nrm_ConditionVariable_signal(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "broadcast" && c.args.count == 0 {
+						return "Nrm_ConditionVariable_broadcast(\{emitExpr(baseCallee.target)})"
+					}
+				}
+				if tt.symbol == "RwLock" {
+					if baseCallee.member == "readLock" && c.args.count == 0 {
+						return "Nrm_RwLock_readLock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "tryReadLock" && c.args.count == 0 {
+						return "Nrm_RwLock_tryReadLock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "writeLock" && c.args.count == 0 {
+						return "Nrm_RwLock_writeLock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "tryWriteLock" && c.args.count == 0 {
+						return "Nrm_RwLock_tryWriteLock(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "unlock" && c.args.count == 0 {
+						return "Nrm_RwLock_unlock(\{emitExpr(baseCallee.target)})"
+					}
+				}
+				if tt.symbol == "Semaphore" {
+					if baseCallee.member == "acquire" && c.args.count == 0 {
+						return "Nrm_Semaphore_acquire(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "tryAcquire" && c.args.count == 0 {
+						return "Nrm_Semaphore_tryAcquire(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "release" && c.args.count == 0 {
+						return "Nrm_Semaphore_release(\{emitExpr(baseCallee.target)})"
+					}
+				}
+				if tt.symbol == "WaitGroup" {
+					if baseCallee.member == "add" && c.args.count == 1 {
+						return "Nrm_WaitGroup_add(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+					}
+					if baseCallee.member == "done" && c.args.count == 0 {
+						return "Nrm_WaitGroup_done(\{emitExpr(baseCallee.target)})"
+					}
+					if baseCallee.member == "wait" && c.args.count == 0 {
+						return "Nrm_WaitGroup_wait(\{emitExpr(baseCallee.target)})"
+					}
+				}
+				if tt.symbol == "Barrier" {
+					if baseCallee.member == "wait" && c.args.count == 0 {
+						return "Nrm_Barrier_wait(\{emitExpr(baseCallee.target)})"
+					}
+				}
 			}
 			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Atomic" {
 				cType(tt)
@@ -4824,23 +4943,11 @@ class _CGen {
 				if baseCallee.member == "store" && c.args.count == 1 {
 					return "NrxAtomicStore(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
 				}
-			}
-			if tt != null && tt is UnitType && tt.symbol == "Thread" && baseCallee.member == "join" && c.args.count == 0 {
-				return "Nrm_Thread_join(\{emitExpr(baseCallee.target)})"
-			}
-			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Atomic" {
-				cType(tt)
-				if baseCallee.member == "add" && c.args.count == 1 {
-					return "NrxAtomicAdd(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				if baseCallee.member == "swap" && c.args.count == 1 {
+					return "NrxAtomicSwap(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
 				}
-				if baseCallee.member == "sub" && c.args.count == 1 {
-					return "NrxAtomicSub(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
-				}
-				if baseCallee.member == "load" && c.args.count == 0 {
-					return "NrxAtomicLoad(&((\{emitExpr(baseCallee.target)})->Nr_value))"
-				}
-				if baseCallee.member == "store" && c.args.count == 1 {
-					return "NrxAtomicStore(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])})"
+				if baseCallee.member == "compareExchange" && c.args.count == 2 {
+					return "NrxAtomicCompareExchange(&((\{emitExpr(baseCallee.target)})->Nr_value), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 			}
 			var arrInfo = getArrayTypeInfo(tt)
