@@ -640,7 +640,7 @@ class Lexer {
 	func advance() {
 		if getByte() == '\n' {
 			column += 1
-			if tokens.count == 0 || tokens.last.kind != TokenKind.newline {
+			if tokens.count == 0 || tokens[tokens.count - 1].kind != TokenKind.newline {
 				add(TokenKind.newline)
 			}
 			line += 1

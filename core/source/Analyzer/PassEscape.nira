@@ -308,7 +308,7 @@ class PassEscape {
 			uniqueLive = beforeIf
 			scanStmt(stmt.elseBranch)
 			var merged [String: Bool] = [:]
-			for k in afterThen.keys() {
+			for k in afterThen.keys {
 				if uniqueLive.has(k) { merged[k] = true }
 			}
 			uniqueLive = merged
@@ -331,7 +331,7 @@ class PassEscape {
 				uniqueLive = beforeSw
 				scanStmt(sc.body)
 				var nextMerged [String: Bool] = [:]
-				for k in merged.keys() {
+				for k in merged.keys {
 					if uniqueLive.has(k) { nextMerged[k] = true }
 				}
 				merged = nextMerged
@@ -356,19 +356,19 @@ class PassEscape {
 		}
 		scanStmt(body)
 
-		for sym in stackCandidates.keys() {
+		for sym in stackCandidates.keys {
 			if !escaped.has(sym) && !reassigned.has(sym) {
 				stackCandidates[sym].isStackAlloc = true
 			}
 		}
-		for sym in uniqueCandidates.keys() {
+		for sym in uniqueCandidates.keys {
 			if !escaped.has(sym) && !reassigned.has(sym) && mutatedArrNodes.has(sym) {
 				for n in mutatedArrNodes[sym] {
 					n.isUniqueTarget = true
 				}
 			}
 		}
-		for sym in constStrCandidates.keys() {
+		for sym in constStrCandidates.keys {
 			if !reassigned.has(sym) && !constStrMutated.has(sym) && constStrReleases.has(sym) {
 				for rr in constStrReleases[sym] {
 					rr.isUniqueTarget = true

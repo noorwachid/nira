@@ -9,20 +9,20 @@ class LinuxPlatform: Platform {
 		var xdg = Process.getEnv("XDG_DATA_HOME")
 		if xdg.count > 0 {
 			var xdgRuntime = Disk.joinPath(xdg, "nira/runtime")
-			if Disk.isDirectory(xdgRuntime) {
+			if Disk.isDirectorySync(xdgRuntime) {
 				repos.append(xdgRuntime)
 			}
 		}
 		var home = Process.getEnv("HOME")
 		if home.count > 0 {
 			var localRuntime = Disk.joinPath(home, ".local/share/nira/runtime")
-			if Disk.isDirectory(localRuntime) {
+			if Disk.isDirectorySync(localRuntime) {
 				repos.append(localRuntime)
 			}
 		}
 		var sysPaths = ["/usr/local/share/nira/runtime", "/usr/share/nira/runtime"]
 		for sp in sysPaths {
-			if Disk.isDirectory(sp) {
+			if Disk.isDirectorySync(sp) {
 				repos.append(sp)
 			}
 		}

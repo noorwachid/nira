@@ -655,7 +655,7 @@ class PassLowerCoroutine {
 			ctorStmts.append(Assign(r, fMem, pVal))
 		}
 
-		for lk in fieldTypes.keys() {
+		for lk in fieldTypes.keys {
 			var isParam = false
 			for p in fn.params {
 				if p.name == lk { isParam = true; break }

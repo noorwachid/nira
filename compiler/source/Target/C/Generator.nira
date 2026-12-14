@@ -1080,7 +1080,7 @@ class _CGen {
 		} else if stmt is ClassDecl {
 			if stmt.typeParams.count > 0 { return }
 			if stmt.name == "Thread" || stmt.name == "Atomic" { return }
-			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
+			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
 				var e = _TypeRegistryEntry(stmt, mp, mName, isExternal)
@@ -1116,7 +1116,7 @@ class _CGen {
 			}
 		} else if stmt is InterfaceDecl {
 			if stmt.typeParams.count > 0 { return }
-			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
+			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
 			var mName = mangleSymbol(mp, stmt.name)
 			if !interfaceTable.has(mName) {
 				interfaceOrder.append(mName)
@@ -1136,7 +1136,7 @@ class _CGen {
 				ensureHashTableType(htM, stmt.materializedTypeArgs[0], stmt.materializedTypeArgs[1])
 				return
 			}
-			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
+			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
 			var mName = if isForeign: stmt.name else: mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
 			if !structTable.has(mName) {
@@ -1160,7 +1160,7 @@ class _CGen {
 				}
 			}
 		} else if stmt is UnionDecl {
-			var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
+			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
 			var mName = if isForeign: stmt.name else: mangleSymbol(mp, stmt.name)
 			if isForeign { foreignTypeSyms[stmt.name] = true }
 			if !unionTable.has(mName) {
@@ -1187,7 +1187,7 @@ class _CGen {
 			if isForeign {
 				foreignSyms[stmt.name] = true
 			} else if stmt.typeParams.count == 0 {
-				var mp = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
+				var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
 				var fnM = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 				topLevelFuncNames[fnM] = true
 				funcDeclMap[fnM] = stmt
@@ -1201,7 +1201,7 @@ class _CGen {
 
 	func buildClassOrder() {
 		var visited = _BoolSet()
-		for k in classTable.keys() {
+		for k in classTable.keys {
 			visitClassTopo(k, visited)
 		}
 	}
@@ -1613,7 +1613,7 @@ class _CGen {
 	}
 
 	func emitEnums() {
-		for ek in enumTable.keys() {
+		for ek in enumTable.keys {
 			var e = enumTable[ek]
 			var en = e.decl as EnumDecl
 			outTypes.append("typedef enum \{e.mangledName} {\n")
@@ -1642,7 +1642,7 @@ class _CGen {
 			var prevE = errorSigTypes.count
 			var prevC = closureSigTypes.count
 
-			for k in structTable.keys() {
+			for k in structTable.keys {
 				var st = structTable[k].decl as StructDecl
 				for mem in st.members {
 					if mem is Decl {
@@ -1658,25 +1658,26 @@ class _CGen {
 					}
 				}
 			}
-			for tk in tupleSigTypes.keys() {
+			for tk in tupleSigTypes.keys {
 				var tt = tupleSigTypes[tk] as TupleType
 				for el in tt.elements { cType(el.elemType) }
 			}
-			for uk in unionSigTypes.keys() {
+			for uk in unionSigTypes.keys {
 				var ut = unionSigTypes[uk] as UnionType
 				for mem in ut.members { cType(mem) }
 			}
-			for ok in optionalSigTypes.keys() {
+			for ok in optionalSigTypes.keys {
 				cType((optionalSigTypes[ok] as OptionalType).inner)
 			}
-			for ek in errorSigTypes.keys() {
+			for ek in errorSigTypes.keys {
 				var et = errorSigTypes[ek] as ErrorType
 				if et.inner != null { cType(et.inner) }
 			}
-			for ak in arrayElemTypes.keys() {
+			for ak in arrayElemTypes.keys {
 				cType(arrayElemTypes[ak])
+				cType(OptionalType(arrayElemTypes[ak]))
 			}
-			for hk in hashTableKeyTypes.keys() {
+			for hk in hashTableKeyTypes.keys {
 				cType(hashTableKeyTypes[hk])
 				cType(hashTableValTypes[hk])
 			}
@@ -1693,18 +1694,18 @@ class _CGen {
 		for m in classOrder {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in structTable.keys() {
+		for m in structTable.keys {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in unionTable.keys() {
+		for m in unionTable.keys {
 			outTypes.append("typedef union \{m} \{m};\n")
 		}
-		for m in arrayElemTypes.keys() {
+		for m in arrayElemTypes.keys {
 			var heapM = "NrxHeap\{innerDeclName(m)}"
 			outTypes.append("typedef struct \{heapM} \{heapM};\n")
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in hashTableKeyTypes.keys() {
+		for m in hashTableKeyTypes.keys {
 			var inner = innerDeclName(m)
 			var bucketM = "NrxBucket\{inner}"
 			var heapM = "NrxHeap\{inner}"
@@ -1712,19 +1713,19 @@ class _CGen {
 			outTypes.append("typedef struct \{heapM} \{heapM};\n")
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in tupleSigTypes.keys() {
+		for m in tupleSigTypes.keys {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in unionSigTypes.keys() {
+		for m in unionSigTypes.keys {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in optionalSigTypes.keys() {
+		for m in optionalSigTypes.keys {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in errorSigTypes.keys() {
+		for m in errorSigTypes.keys {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
-		for m in closureSigTypes.keys() {
+		for m in closureSigTypes.keys {
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		outTypes.append("\n")
@@ -1830,14 +1831,14 @@ class _CGen {
 		}
 
 		# 4. Generic Array<T> and HashTable<K, V> structs
-		for m in arrayElemTypes.keys() {
+		for m in arrayElemTypes.keys {
 			var inner = innerDeclName(m)
 			var heapM = "NrxHeap\{inner}"
 			var elemC = cType(arrayElemTypes[m])
 			outTypes.append("struct \{heapM} {\n    uint64_t ref_count;\n    uint64_t count;\n    uint64_t capacity;\n    \{elemC}* items;\n};\n\n")
 			outTypes.append("struct \{m} {\n    \{heapM}* heap;\n};\n\n")
 		}
-		for m in hashTableKeyTypes.keys() {
+		for m in hashTableKeyTypes.keys {
 			var inner = innerDeclName(m)
 			var bucketM = "NrxBucket\{inner}"
 			var heapM = "NrxHeap\{inner}"
@@ -1846,7 +1847,7 @@ class _CGen {
 		}
 
 		# 5. Closure base structs
-		for m in closureSigTypes.keys() {
+		for m in closureSigTypes.keys {
 			var ct = closureSigTypes[m] as ClosureType
 			outTypes.append("struct \{m} {\n    NrxObject _base;\n    \{cType(ct.returnType)} (*_call)(void*")
 			for p in ct.params {
@@ -1857,12 +1858,12 @@ class _CGen {
 
 		# 6. Topological value structs
 		var topoVisited = _BoolSet()
-		for m in structTable.keys() { emitValueTypeTopo(m, topoVisited) }
-		for m in unionTable.keys() { emitValueTypeTopo(m, topoVisited) }
-		for m in tupleSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
-		for m in unionSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
-		for m in optionalSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
-		for m in errorSigTypes.keys() { emitValueTypeTopo(m, topoVisited) }
+		for m in structTable.keys { emitValueTypeTopo(m, topoVisited) }
+		for m in unionTable.keys { emitValueTypeTopo(m, topoVisited) }
+		for m in tupleSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
+		for m in unionSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
+		for m in optionalSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
+		for m in errorSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
 
 		# 7. Class definitions
 		for m in classOrder {
@@ -1898,7 +1899,7 @@ class _CGen {
 		}
 
 		# 8. HashTable bucket definitions (after all value types are defined)
-		for m in hashTableKeyTypes.keys() {
+		for m in hashTableKeyTypes.keys {
 			var inner = innerDeclName(m)
 			var bucketM = "NrxBucket\{inner}"
 			var keyC = cType(hashTableKeyTypes[m])
@@ -1909,7 +1910,7 @@ class _CGen {
 
 	func emitSpecializedTypesAndHelpers() {
 		# 1. Managed Struct retain/release
-		for m in structTable.keys() {
+		for m in structTable.keys {
 			if !isManagedStruct(m) { continue }
 			var inner = innerDeclName(m)
 			var st = structTable[m].decl as StructDecl
@@ -1934,7 +1935,7 @@ class _CGen {
 		}
 
 		# 2. Managed Tuple retain/destroy/release
-		for m in tupleSigTypes.keys() {
+		for m in tupleSigTypes.keys {
 			var tRef = tupleSigTypes[m]
 			var tt = tRef as TupleType
 			if !isManagedType(tRef) { continue }
@@ -1977,7 +1978,7 @@ class _CGen {
 		}
 
 		# 2b. Managed Union retain/release
-		for m in unionSigTypes.keys() {
+		for m in unionSigTypes.keys {
 			var ut = unionSigTypes[m] as UnionType
 			if !isManagedType(ut) { continue }
 			var inner = innerDeclName(m)
@@ -2008,7 +2009,7 @@ class _CGen {
 		}
 
 		# 3. Managed Optional<ValueType>
-		for m in optionalSigTypes.keys() {
+		for m in optionalSigTypes.keys {
 			var ot = optionalSigTypes[m] as OptionalType
 			if !isManagedType(ot.inner) { continue }
 			var inner = innerDeclName(m)
@@ -2022,7 +2023,7 @@ class _CGen {
 		}
 
 		# 4. Error<T> retain/release
-		for m in errorSigTypes.keys() {
+		for m in errorSigTypes.keys {
 			var et = errorSigTypes[m] as ErrorType
 			var hasVal = et.inner != null && !(et.inner is UnitType && et.inner.symbol == "Void")
 			var inner = innerDeclName(m)
@@ -2047,12 +2048,15 @@ class _CGen {
 		}
 
 		# 5. Specialized Generic Array<T>
-		for m in arrayElemTypes.keys() {
+		for m in arrayElemTypes.keys {
 			var elemT = arrayElemTypes[m]
 			var inner = innerDeclName(m)
 			var heapM = "NrxHeap\{inner}"
 			var elemC = cType(elemT)
 			var elemManaged = isManagedType(elemT)
+			var optT = OptionalType(elemT)
+			var optC = cType(optT)
+			var elemStrong = isStrongRefType(elemT)
 
 			typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
 			typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
@@ -2062,8 +2066,8 @@ class _CGen {
 			typeProtos.append("static void \{m}_cow(\{m}* a);\n")
 			typeProtos.append("static inline \{m}* \{m}_uniq(\{m}* a);\n")
 			typeProtos.append("static Nr_Int \{m}_count(\{m} a);\n")
-			typeProtos.append("static \{elemC} \{m}_first(\{m} a);\n")
-			typeProtos.append("static \{elemC} \{m}_last(\{m} a);\n")
+			typeProtos.append("static \{optC} \{m}_first(\{m} a);\n")
+			typeProtos.append("static \{optC} \{m}_last(\{m} a);\n")
 			typeProtos.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx);\n")
 			typeProtos.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx);\n")
 			typeProtos.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val);\n")
@@ -2071,6 +2075,8 @@ class _CGen {
 			typeProtos.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val);\n")
 			typeProtos.append("static void \{m}_remove(\{m}* a, Nr_Int idx);\n")
 			typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length);\n")
+			typeProtos.append("static void \{m}_reverse(\{m}* a);\n")
+			typeProtos.append("static \{m} \{m}_reversed(\{m} a);\n")
 
 			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
 			typeHelpers.append("    if (cap < 4) cap = 4;\n")
@@ -2108,8 +2114,13 @@ class _CGen {
 			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* a) {\n    if (a->heap && a->heap->ref_count > 1) \{m}_cow(a);\n    return a;\n}\n\n")
 
 			typeHelpers.append("static Nr_Int \{m}_count(\{m} a) { return a.heap ? (Nr_Int)a.heap->count : 0; }\n")
-			typeHelpers.append("static \{elemC} \{m}_first(\{m} a) { return a.heap->items[0]; }\n")
-			typeHelpers.append("static \{elemC} \{m}_last(\{m} a) { return a.heap->items[a.heap->count - 1]; }\n")
+			if elemStrong {
+				typeHelpers.append("static \{optC} \{m}_first(\{m} a) { return (!a.heap || a.heap->count == 0) ? NULL : a.heap->items[0]; }\n")
+				typeHelpers.append("static \{optC} \{m}_last(\{m} a) { return (!a.heap || a.heap->count == 0) ? NULL : a.heap->items[a.heap->count - 1]; }\n")
+			} else {
+				typeHelpers.append("static \{optC} \{m}_first(\{m} a) { if (!a.heap || a.heap->count == 0) return (\{optC}){ .has_value = 0 }; return (\{optC}){ .has_value = 1, .value = a.heap->items[0] }; }\n")
+				typeHelpers.append("static \{optC} \{m}_last(\{m} a) { if (!a.heap || a.heap->count == 0) return (\{optC}){ .has_value = 0 }; return (\{optC}){ .has_value = 1, .value = a.heap->items[a.heap->count - 1] }; }\n")
+			}
 			typeHelpers.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx) { return a.heap->items[idx]; }\n")
 			typeHelpers.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx) {\n    \{m}_grow(a, a->heap ? a->heap->count : 0);\n    return &a->heap->items[idx];\n}\n")
 			typeHelpers.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val) {\n    \{m}_grow(a, a->heap ? a->heap->count : 0);\n")
@@ -2131,10 +2142,18 @@ class _CGen {
 				typeHelpers.append("    memcpy(res.heap->items, a.heap->items + start, (size_t)n * sizeof(\{elemC}));\n")
 			}
 			typeHelpers.append("    return res;\n}\n\n")
+			typeHelpers.append("static void \{m}_reverse(\{m}* a) {\n    if (!a->heap || a->heap->count <= 1) return;\n    uint64_t l = 0, r = a->heap->count - 1;\n    while (l < r) {\n        \{elemC} tmp = a->heap->items[l];\n        a->heap->items[l] = a->heap->items[r];\n        a->heap->items[r] = tmp;\n        l++; r--;\n    }\n}\n\n")
+			typeHelpers.append("static \{m} \{m}_reversed(\{m} a) {\n    \{m} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    res.heap = \{heapM}_alloc(n);\n    res.heap->count = n;\n")
+			if elemManaged {
+				typeHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[n - 1 - i]")};\n")
+			} else {
+				typeHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = a.heap->items[n - 1 - i];\n")
+			}
+			typeHelpers.append("    return res;\n}\n\n")
 		}
 
 		# 6. Specialized Generic HashTable<K, V>
-		for m in hashTableKeyTypes.keys() {
+		for m in hashTableKeyTypes.keys {
 			var keyT = hashTableKeyTypes[m]
 			var valT = hashTableValTypes[m]
 			var inner = innerDeclName(m)
@@ -2166,6 +2185,10 @@ class _CGen {
 			var keysArrM = "NrA\{encodeTypeInner(keyT)}"
 			if arrayElemTypes.has(keysArrM) {
 				typeProtos.append("static \{keysArrM} \{m}_keys(\{m} h);\n")
+			}
+			var valsArrM = "NrA\{encodeTypeInner(valT)}"
+			if arrayElemTypes.has(valsArrM) {
+				typeProtos.append("static \{valsArrM} \{m}_values(\{m} h);\n")
 			}
 
 			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
@@ -2227,6 +2250,10 @@ class _CGen {
 			if arrayElemTypes.has(keysArrM) {
 				var keysHeapM = "NrxHeap\{innerDeclName(keysArrM)}"
 				typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->buckets[i].key")};\n    }\n    return res;\n}\n\n")
+			}
+			if arrayElemTypes.has(valsArrM) {
+				var valsHeapM = "NrxHeap\{innerDeclName(valsArrM)}"
+				typeHelpers.append("static \{valsArrM} \{m}_values(\{m} h) {\n    \{valsArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{valsHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(valT, "h.heap->buckets[i].val")};\n    }\n    return res;\n}\n\n")
 			}
 		}
 
@@ -2298,7 +2325,7 @@ class _CGen {
 			var e = classTable[m]
 			emitClassImpl(m, e, e.decl as ClassDecl)
 		}
-		for k in structTable.keys() {
+		for k in structTable.keys {
 			var e = structTable[k]
 			var st = e.decl as StructDecl
 			if !foreignTypeSyms.has(st.name) {
@@ -4062,9 +4089,11 @@ class _CGen {
 				if expr.member == "first" { return "\{arrM}_first(\{emitExpr(expr.target)})" }
 				if expr.member == "last" { return "\{arrM}_last(\{emitExpr(expr.target)})" }
 			}
-			if isHashTableType(tt) && expr.member == "count" {
+			if isHashTableType(tt) {
 				var htM = cType(tt)
-				return "\{htM}_count(\{emitExpr(expr.target)})"
+				if expr.member == "count" { return "\{htM}_count(\{emitExpr(expr.target)})" }
+				if expr.member == "keys" { return "\{htM}_keys(\{emitExpr(expr.target)})" }
+				if expr.member == "values" { return "\{htM}_values(\{emitExpr(expr.target)})" }
 			}
 			if isWeakRefType(tt) && expr.member == "value" {
 				return "((\{cType(expr.type)})NrxWeakLock(\{emitExpr(expr.target)}))"
@@ -4255,24 +4284,91 @@ class _CGen {
 	}
 
 	func emitArrMutHelper(arrM String, target Node, tt Type?, fnSuffix String, extraParamsDecl String, extraArgsPass String, callArgs String, isUnique Bool = false) String {
+		var commaCall = if callArgs.count > 0: ", \{callArgs}" else: ""
+		var commaPass = if extraArgsPass.count > 0: ", \{extraArgsPass}" else: ""
 		if isSubscriptBasedLValue(target) {
 			var lv = emitMutLValueExpr(target)
 			var ptr = if isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
-			return "\{arrM}\{fnSuffix}(\{ptr}, \{callArgs})"
+			return "\{arrM}\{fnSuffix}(\{ptr}\{commaCall})"
 		}
 		if isAddressableLValue(target) {
 			var lv = emitLValue(target)
 			var ptr = if isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
-			return "\{arrM}\{fnSuffix}(\{ptr}, \{callArgs})"
+			return "\{arrM}\{fnSuffix}(\{ptr}\{commaCall})"
 		}
 		var hName = "NryArrMut_\{nextTmp()}"
 		var sig = "static void \{hName}(\{arrM} a\{extraParamsDecl})"
 		extraProtos.append("\{sig};\n")
-		extraHelpers.append("\{sig} { \{arrM}\{fnSuffix}(\{arrM}_uniq(&a), \{extraArgsPass}); ")
+		extraHelpers.append("\{sig} { \{arrM}\{fnSuffix}(\{arrM}_uniq(&a)\{commaPass}); ")
 		var rel = emitReleaseStmt(tt, "a")
 		if rel.count > 0 { extraHelpers.append(rel) }
 		extraHelpers.append(" }\n\n")
-		return "\{hName}(\{emitExpr(target)}, \{callArgs})"
+		return "\{hName}(\{emitExpr(target)}\{commaCall})"
+	}
+
+	func isDirectTopLevelFunc(arg Node) Bool {
+		if arg is ID {
+			var fnId = arg as ID
+			var rawFn = "Nr_\{fnId.symbol}"
+			if !fnId.isGenerated && !varDeclTypes.has(rawFn) && !rawCTemps.has(fnId.symbol) && !foreignSyms.has(fnId.symbol) {
+				return true
+			}
+		}
+		return false
+	}
+
+	func ensureArrayCopyHelper(arrM String, elemT Type?) String {
+		var hName = "NryArrCopy_\{arrM}"
+		if !emittedFlagsHelpers.has(hName) {
+			emittedFlagsHelpers[hName] = true
+			var inner = innerDeclName(arrM)
+			var heapM = "NrxHeap\{inner}"
+			var elemC = cType(elemT)
+			extraProtos.append("static \{arrM} \{hName}(\{arrM} a);\n")
+			extraHelpers.append("static \{arrM} \{hName}(\{arrM} a) {\n    \{arrM} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    res.heap = \{heapM}_alloc(n);\n    res.heap->count = n;\n")
+			if isManagedType(elemT) {
+				extraHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[i]")};\n")
+			} else {
+				extraHelpers.append("    memcpy(res.heap->items, a.heap->items, (size_t)n * sizeof(\{elemC}));\n")
+			}
+			extraHelpers.append("    return res;\n}\n\n")
+		}
+		return hName
+	}
+
+	func ensureArrayQSort(arrM String, elemT Type?, cmpArg Node?) (qsName String, isDirect Bool, clC String, fnExpr String) {
+		var elemC = cType(elemT)
+		if cmpArg == null {
+			var qsName = "NryArrQSortDef_\{arrM}"
+			if !emittedFlagsHelpers.has(qsName) {
+				emittedFlagsHelpers[qsName] = true
+				var ltLeft = if isStringType(elemT): "NrxStringCompare(items[i], pivot) < 0" else: "(items[i] < pivot)"
+				var ltRight = if isStringType(elemT): "NrxStringCompare(pivot, items[j]) < 0" else: "(pivot < items[j])"
+				extraProtos.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi);\n")
+				extraHelpers.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi) {\n    if (lo >= hi) return;\n    Nr_Int i = lo, j = hi;\n    \{elemC} pivot = items[lo + (hi - lo) / 2];\n    while (i <= j) {\n        while (\{ltLeft}) i++;\n        while (\{ltRight}) j--;\n        if (i <= j) {\n            \{elemC} tmp = items[i];\n            items[i] = items[j];\n            items[j] = tmp;\n            i++; j--;\n        }\n    }\n    if (lo < j) \{qsName}(items, lo, j);\n    if (i < hi) \{qsName}(items, i, hi);\n}\n\n")
+			}
+			return (qsName: qsName, isDirect: false, clC: "", fnExpr: "")
+		}
+		var direct = isDirectTopLevelFunc(cmpArg)
+		if direct {
+			var fnE = emitExpr(cmpArg)
+			var qsName = "NryArrQSortFn_\{arrM}_\{fnE}"
+			if !emittedFlagsHelpers.has(qsName) {
+				emittedFlagsHelpers[qsName] = true
+				extraProtos.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi);\n")
+				extraHelpers.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi) {\n    if (lo >= hi) return;\n    Nr_Int i = lo, j = hi;\n    \{elemC} pivot = items[lo + (hi - lo) / 2];\n    while (i <= j) {\n        while (\{fnE}(items[i], pivot)) i++;\n        while (\{fnE}(pivot, items[j])) j--;\n        if (i <= j) {\n            \{elemC} tmp = items[i];\n            items[i] = items[j];\n            items[j] = tmp;\n            i++; j--;\n        }\n    }\n    if (lo < j) \{qsName}(items, lo, j);\n    if (i < hi) \{qsName}(items, i, hi);\n}\n\n")
+			}
+			return (qsName: qsName, isDirect: true, clC: "", fnExpr: fnE)
+		}
+		var clT = cmpArg.type
+		var clC = cType(clT)
+		var qsName = "NryArrQSortCl_\{arrM}_\{encodeTypeInner(clT)}"
+		if !emittedFlagsHelpers.has(qsName) {
+			emittedFlagsHelpers[qsName] = true
+			extraProtos.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi, \{clC} cmp);\n")
+			extraHelpers.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi, \{clC} cmp) {\n    if (lo >= hi) return;\n    Nr_Int i = lo, j = hi;\n    \{elemC} pivot = items[lo + (hi - lo) / 2];\n    while (i <= j) {\n        while (cmp->_call((void*)cmp, items[i], pivot)) i++;\n        while (cmp->_call((void*)cmp, pivot, items[j])) j--;\n        if (i <= j) {\n            \{elemC} tmp = items[i];\n            items[i] = items[j];\n            items[j] = tmp;\n            i++; j--;\n        }\n    }\n    if (lo < j) \{qsName}(items, lo, j, cmp);\n    if (i < hi) \{qsName}(items, i, hi, cmp);\n}\n\n")
+		}
+		return (qsName: qsName, isDirect: false, clC: clC, fnExpr: emitExpr(cmpArg))
 	}
 
 	func emitCall(c Call) String {
@@ -4491,8 +4587,11 @@ class _CGen {
 					if !emittedFlagsHelpers.has(hName) {
 						emittedFlagsHelpers[hName] = true
 						extraProtos.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf);\n")
-						extraHelpers.append("static void NryAsyncIO_onComplete(void* selfPtr, Nr_Int res) {\n    \{taskPtrC} t = (\{taskPtrC})selfPtr;\n    if (res >= 0) Nrm\{inner}_resolve(t, res);\n    else Nrm\{inner}_reject(t, NrxString(strerror((int)(-res))));\n}\n")
-						extraHelpers.append("static const NryVt_\{taskM} NryAsyncIO_vt = {\n    (void(*)(void*))Nrm\{inner}_onReady,\n    NryAsyncIO_onComplete,\n    (void(*)(void*))Nrm\{inner}_cancel,\n};\n")
+						if !emittedFlagsHelpers.has("NryAsyncIO_vt") {
+							emittedFlagsHelpers["NryAsyncIO_vt"] = true
+							extraHelpers.append("static void NryAsyncIO_onComplete(void* selfPtr, Nr_Int res) {\n    \{taskPtrC} t = (\{taskPtrC})selfPtr;\n    if (res >= 0) Nrm\{inner}_resolve(t, res);\n    else Nrm\{inner}_reject(t, NrxString(strerror((int)(-res))));\n}\n")
+							extraHelpers.append("static const NryVt_\{taskM} NryAsyncIO_vt = {\n    (void(*)(void*))Nrm\{inner}_onReady,\n    NryAsyncIO_onComplete,\n    (void(*)(void*))Nrm\{inner}_cancel,\n};\n")
+						}
 						extraHelpers.append("static \{taskPtrC} \{hName}(Nr_Int fd, Nr_Int offset, Nr_ByteBuffer* buf) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->_vtable = &NryAsyncIO_vt;\n    Nrm\{inner}_submitRead(t, fd, buf, offset);\n    return t;\n}\n\n")
 					}
 					return "\{hName}(\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}, \{emitExpr(c.args[2])})"
@@ -4504,8 +4603,8 @@ class _CGen {
 					var hName = "NryAsyncIOWrite"
 					if !emittedFlagsHelpers.has(hName) {
 						emittedFlagsHelpers[hName] = true
-						if !emittedFlagsHelpers.has("NryAsyncIORead") {
-							emittedFlagsHelpers["NryAsyncIORead"] = true
+						if !emittedFlagsHelpers.has("NryAsyncIO_vt") {
+							emittedFlagsHelpers["NryAsyncIO_vt"] = true
 							extraHelpers.append("static void NryAsyncIO_onComplete(void* selfPtr, Nr_Int res) {\n    \{taskPtrC} t = (\{taskPtrC})selfPtr;\n    if (res >= 0) Nrm\{inner}_resolve(t, res);\n    else Nrm\{inner}_reject(t, NrxString(strerror((int)(-res))));\n}\n")
 							extraHelpers.append("static const NryVt_\{taskM} NryAsyncIO_vt = {\n    (void(*)(void*))Nrm\{inner}_onReady,\n    NryAsyncIO_onComplete,\n    (void(*)(void*))Nrm\{inner}_cancel,\n};\n")
 						}
@@ -4786,6 +4885,133 @@ class _CGen {
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
+				if baseCallee.member == "reverse" && c.args.count == 0 {
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_reverse", "", "", "", c.isUniqueTarget)
+				}
+				if baseCallee.member == "reversed" && c.args.count == 0 {
+					return "\{arrM}_reversed(\{emitExpr(baseCallee.target)})"
+				}
+				if baseCallee.member == "sort" && (c.args.count == 0 || c.args.count == 1) {
+					var cmpArg Node? = if c.args.count == 1: c.args[0] else: null
+					var qs = ensureArrayQSort(arrM, elT, cmpArg)
+					if cmpArg == null || qs.isDirect {
+						var suffix = if cmpArg == null: "_sort_def" else: "_sort_fn_\{qs.fnExpr}"
+						var mutName = "\{arrM}\{suffix}"
+						if !emittedFlagsHelpers.has(mutName) {
+							emittedFlagsHelpers[mutName] = true
+							extraProtos.append("static void \{mutName}(\{arrM}* a);\n")
+							extraHelpers.append("static void \{mutName}(\{arrM}* a) { if (!a->heap || a->heap->count <= 1) return; \{qs.qsName}(a->heap->items, 0, (Nr_Int)a->heap->count - 1); }\n\n")
+						}
+						return emitArrMutHelper(arrM, baseCallee.target, tt, suffix, "", "", "", c.isUniqueTarget)
+					} else {
+						var suffix = "_sort_cl_\{encodeTypeInner(cmpArg.type)}"
+						var mutName = "\{arrM}\{suffix}"
+						if !emittedFlagsHelpers.has(mutName) {
+							emittedFlagsHelpers[mutName] = true
+							extraProtos.append("static void \{mutName}(\{arrM}* a, \{qs.clC} cmp);\n")
+							extraHelpers.append("static void \{mutName}(\{arrM}* a, \{qs.clC} cmp) { if (!a->heap || a->heap->count <= 1) return; \{qs.qsName}(a->heap->items, 0, (Nr_Int)a->heap->count - 1, cmp); }\n\n")
+						}
+						return emitArrMutHelper(arrM, baseCallee.target, tt, suffix, ", \{qs.clC} cmp", "cmp", qs.fnExpr, c.isUniqueTarget)
+					}
+				}
+				if baseCallee.member == "sorted" && (c.args.count == 0 || c.args.count == 1) {
+					var cmpArg Node? = if c.args.count == 1: c.args[0] else: null
+					var copyFn = ensureArrayCopyHelper(arrM, elT)
+					var qs = ensureArrayQSort(arrM, elT, cmpArg)
+					if cmpArg == null || qs.isDirect {
+						var hName = if cmpArg == null: "NryArrSortedDef_\{arrM}" else: "NryArrSortedFn_\{arrM}_\{qs.fnExpr}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{arrM} \{hName}(\{arrM} a);\n")
+							extraHelpers.append("static \{arrM} \{hName}(\{arrM} a) {\n    \{arrM} res = \{copyFn}(a);\n    if (res.heap && res.heap->count > 1) \{qs.qsName}(res.heap->items, 0, (Nr_Int)res.heap->count - 1);\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)})"
+					} else {
+						var hName = "NryArrSortedCl_\{arrM}_\{encodeTypeInner(cmpArg.type)}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{arrM} \{hName}(\{arrM} a, \{qs.clC} cmp);\n")
+							extraHelpers.append("static \{arrM} \{hName}(\{arrM} a, \{qs.clC} cmp) {\n    \{arrM} res = \{copyFn}(a);\n    if (res.heap && res.heap->count > 1) \{qs.qsName}(res.heap->items, 0, (Nr_Int)res.heap->count - 1, cmp);\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)}, \{qs.fnExpr})"
+					}
+				}
+				if baseCallee.member == "map" && c.args.count == 1 {
+					var resArrT = c.type
+					var resArrM = cType(resArrT)
+					var resInner = innerDeclName(resArrM)
+					var resHeapM = "NrxHeap\{resInner}"
+					var fnArg = c.args[0]
+					if isDirectTopLevelFunc(fnArg) {
+						var fnE = emitExpr(fnArg)
+						var hName = "NryArrMapFn_\{arrM}_\{resArrM}_\{fnE}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{resArrM} \{hName}(\{arrM} a);\n")
+							extraHelpers.append("static \{resArrM} \{hName}(\{arrM} a) {\n    \{resArrM} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    res.heap = \{resHeapM}_alloc(n);\n    res.heap->count = n;\n    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = \{fnE}(a.heap->items[i]);\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)})"
+					} else {
+						var clC = cType(fnArg.type)
+						var hName = "NryArrMapCl_\{arrM}_\{resArrM}_\{encodeTypeInner(fnArg.type)}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{resArrM} \{hName}(\{arrM} a, \{clC} fn);\n")
+							extraHelpers.append("static \{resArrM} \{hName}(\{arrM} a, \{clC} fn) {\n    \{resArrM} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    res.heap = \{resHeapM}_alloc(n);\n    res.heap->count = n;\n    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = fn->_call((void*)fn, a.heap->items[i]);\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(fnArg)})"
+					}
+				}
+				if baseCallee.member == "filter" && c.args.count == 1 {
+					var fnArg = c.args[0]
+					if isDirectTopLevelFunc(fnArg) {
+						var fnE = emitExpr(fnArg)
+						var hName = "NryArrFilterFn_\{arrM}_\{fnE}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{arrM} \{hName}(\{arrM} a);\n")
+							extraHelpers.append("static \{arrM} \{hName}(\{arrM} a) {\n    \{arrM} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    for (uint64_t i = 0; i < n; i++) { if (\{fnE}(a.heap->items[i])) \{arrM}_append(&res, a.heap->items[i]); }\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)})"
+					} else {
+						var clC = cType(fnArg.type)
+						var hName = "NryArrFilterCl_\{arrM}_\{encodeTypeInner(fnArg.type)}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{arrM} \{hName}(\{arrM} a, \{clC} fn);\n")
+							extraHelpers.append("static \{arrM} \{hName}(\{arrM} a, \{clC} fn) {\n    \{arrM} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    for (uint64_t i = 0; i < n; i++) { if (fn->_call((void*)fn, a.heap->items[i])) \{arrM}_append(&res, a.heap->items[i]); }\n    return res;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(fnArg)})"
+					}
+				}
+				if baseCallee.member == "reduce" && c.args.count == 2 {
+					var accT = c.type
+					var accC = cType(accT)
+					var accManaged = isManagedType(accT)
+					var initExpr = wrapAssignValue(accT, c.args[0], emitExpr(c.args[0]))
+					var fnArg = c.args[1]
+					var retInit = if accManaged: emitRetainExpr(accT, "init") else: "init"
+					var relAcc = if accManaged: emitReleaseStmt(accT, "acc") else: ""
+					if isDirectTopLevelFunc(fnArg) {
+						var fnE = emitExpr(fnArg)
+						var hName = "NryArrReduceFn_\{arrM}_\{encodeTypeInner(accT)}_\{fnE}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{accC} \{hName}(\{arrM} a, \{accC} init);\n")
+							extraHelpers.append("static \{accC} \{hName}(\{arrM} a, \{accC} init) {\n    \{accC} acc = \{retInit};\n    if (!a.heap || a.heap->count == 0) return acc;\n    uint64_t n = a.heap->count;\n    for (uint64_t i = 0; i < n; i++) {\n        \{accC} next = \{fnE}(acc, a.heap->items[i]);\n        \{relAcc}\n        acc = next;\n    }\n    return acc;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)}, \{initExpr})"
+					} else {
+						var clC = cType(fnArg.type)
+						var hName = "NryArrReduceCl_\{arrM}_\{encodeTypeInner(accT)}_\{encodeTypeInner(fnArg.type)}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							extraProtos.append("static \{accC} \{hName}(\{arrM} a, \{accC} init, \{clC} fn);\n")
+							extraHelpers.append("static \{accC} \{hName}(\{arrM} a, \{accC} init, \{clC} fn) {\n    \{accC} acc = \{retInit};\n    if (!a.heap || a.heap->count == 0) return acc;\n    uint64_t n = a.heap->count;\n    for (uint64_t i = 0; i < n; i++) {\n        \{accC} next = fn->_call((void*)fn, acc, a.heap->items[i]);\n        \{relAcc}\n        acc = next;\n    }\n    return acc;\n}\n\n")
+						}
+						return "\{hName}(\{emitExpr(baseCallee.target)}, \{initExpr}, \{emitExpr(fnArg)})"
+					}
+				}
 			}
 
 			var htInfo = getHashTableTypeInfo(tt)
@@ -4794,9 +5020,6 @@ class _CGen {
 				var htM = cType(tt)
 				if baseCallee.member == "has" && c.args.count == 1 {
 					return "\{htM}_has(\{emitExpr(baseCallee.target)}, \{wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))})"
-				}
-				if baseCallee.member == "keys" && c.args.count == 0 {
-					return "\{htM}_keys(\{emitExpr(baseCallee.target)})"
 				}
 				if baseCallee.member == "remove" && c.args.count == 1 {
 					var kExpr = wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))

@@ -1,0 +1,28 @@
+import Conv
+
+func readFileSync(path String) [Byte] {
+	var outLen Int64 = 0 as Int64
+	var ptr = nira_disk_read_file(C.stringToZPointer(path), C.addressOf(outLen))
+	if ptr == null { return [] }
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_disk_free(ptr as C.AnyPointer)
+	return out
+}
+
+func writeFileSync(path String, data [Byte]) Bool {
+	return nira_disk_write_file(C.stringToZPointer(path), C.bytesToPointer(data), data.count as Int64) != (0 as Int32)
+}
+
+func readTextFileSync(path String) String {
+	var bytes = readFileSync(path)
+	if bytes.count == 0 { return "" }
+	return Conv.bytesToString(bytes)
+}
+
+func writeTextFileSync(path String, content String) Bool {
+	return nira_disk_write_file(C.stringToZPointer(path), C.stringToPointer(content), content.count as Int64) != (0 as Int32)
+}
+
+func removeFileSync(path String) Bool {
+	return nira_disk_remove_file(C.stringToZPointer(path)) != (0 as Int32)
+}

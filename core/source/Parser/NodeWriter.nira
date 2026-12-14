@@ -408,7 +408,7 @@ class NodeWriter {
 	}
 
 	func header(node Node) {
-		if stack.count > 0 && stack.last == NodeWriterShape.list {
+		if stack.count > 0 && stack[stack.count - 1] == NodeWriterShape.list {
 		} else {
 			if isCompact(node) {
 				buf.append(" ")

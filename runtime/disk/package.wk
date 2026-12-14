@@ -9,9 +9,13 @@
 	sources: [
 		"source/Binding.nira",
 		"source/Path.nira",
+		"source/PathSync.nira",
 		"source/FileInfo.nira",
+		"source/FileInfoSync.nira",
 		"source/File.nira",
+		"source/FileSync.nira",
 		"source/Directory.nira",
+		"source/DirectorySync.nira",
 	],
 
 	platforms: (

@@ -108,7 +108,7 @@ func joinPackagePath(baseDir String, rel String) String {
 }
 
 func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
-	var text = Disk.readTextFile(wkPath)
+	var text = Disk.readTextFileSync(wkPath)
 	if text.count == 0 {
 		return Error("cannot read package file: \{wkPath}")
 	}
@@ -341,15 +341,15 @@ class _PackageSourceCollector {
 	}
 
 	func walkGlob(curDir String, curSegs [String], patSegs [String], hasDoubleStar Bool) {
-		if !Disk.isDirectory(curDir) { return }
-		var entries = _sortStrings(Disk.listDirectory(curDir))
+		if !Disk.isDirectorySync(curDir) { return }
+		var entries = _sortStrings(Disk.listDirectorySync(curDir))
 		for name in entries {
 			if name == "." || name == ".." { continue }
 			var full = joinPackagePath(curDir, name)
 			var nextSegs [String] = []
 			for s in curSegs { nextSegs.append(s) }
 			nextSegs.append(name)
-			if Disk.isDirectory(full) {
+			if Disk.isDirectorySync(full) {
 				if hasDoubleStar || nextSegs.count < patSegs.count {
 					if hasDoubleStar || _matchWildcard(patSegs[nextSegs.count - 1], name) {
 						walkGlob(full, nextSegs, patSegs, hasDoubleStar)
@@ -424,7 +424,7 @@ func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
 			continue
 		}
 		var fullPath = joinPackagePath(manifest.packageDir, srcEntry)
-		if Disk.isDirectory(fullPath) {
+		if Disk.isDirectorySync(fullPath) {
 			IO.writeStderr("error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n")
 			continue
 		}
@@ -438,14 +438,14 @@ func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
 
 func loadVendorCache(cachePath String) [String: String] {
 	var out [String: String] = [:]
-	var text = Disk.readTextFile(cachePath)
+	var text = Disk.readTextFileSync(cachePath)
 	if text.count == 0 { return out }
 	var doc = Marshall.Wk.parse(text) or {
 		return out
 	}
 	if doc is [String: Any] {
 		var m = doc as [String: Any]
-		for k in m.keys() {
+		for k in m.keys {
 			var v = m[k]
 			if v is String {
 				out[k] = v as String
@@ -457,34 +457,34 @@ func loadVendorCache(cachePath String) [String: String] {
 
 func saveVendorCache(cachePath String, cache [String: String]) {
 	var m [String: Any] = [:]
-	for k in cache.keys() {
+	for k in cache.keys {
 		m[k] = cache[k]
 	}
 	var text = Marshall.Wk.compose(m, true) or {
 		return
 	}
-	Disk.writeTextFile(cachePath, text)
+	Disk.writeTextFileSync(cachePath, text)
 }
 
 func scanRepositoriesForVendors(repoDirs [String], vendorCache [String: String]) [String: String] {
 	var out = vendorCache
 	var scanned [String: Bool] = [:]
 	for repo in repoDirs {
-		if !Disk.isDirectory(repo) { continue }
+		if !Disk.isDirectorySync(repo) { continue }
 		var directWk = joinPackagePath(repo, "package.wk")
-		if Disk.isFile(directWk) {
+		if Disk.isFileSync(directWk) {
 			var dm = parsePackageWkFile(directWk, repo) or { continue }
 			if !scanned.has(dm.id) {
 				scanned[dm.id] = true
 				out[dm.id] = repo
 			}
 		}
-		var entries = Disk.listDirectory(repo)
+		var entries = Disk.listDirectorySync(repo)
 		for name in entries {
 			var subDir = joinPackagePath(repo, name)
-			if !Disk.isDirectory(subDir) { continue }
+			if !Disk.isDirectorySync(subDir) { continue }
 			var wkFile = joinPackagePath(subDir, "package.wk")
-			if !Disk.isFile(wkFile) { continue }
+			if !Disk.isFileSync(wkFile) { continue }
 			var m = parsePackageWkFile(wkFile, subDir) or { continue }
 			if !scanned.has(m.id) {
 				scanned[m.id] = true

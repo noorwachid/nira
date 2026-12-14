@@ -54,9 +54,7 @@ func main() {
 	assertTrue(coA.status == TaskStatus.completed, "coA status completed")
 
 	var tmpPath = "/tmp/nira_asyncio_unit_test.txt"
-	var f = File(tmpPath, FileMode.write)
-	f.write("hello asyncio world!")
-	f.close()
+	Disk.writeTextFileSync(tmpPath, "hello asyncio world!")
 
 	var readTask = readFileTask(tmpPath)
 	var content = await readTask or {
@@ -94,5 +92,5 @@ func main() {
 		assertEqString(v, "hello asyncio world!", "all val")
 	}
 
-	removeFile(tmpPath)
+	Disk.removeFileSync(tmpPath)
 }

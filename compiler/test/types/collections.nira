@@ -69,8 +69,100 @@ func main() {
 	assertEqInt(ht["two"], 2, "ht[two]")
 	ht["three"] = 3
 	assertEqInt(ht.count, 3, "ht count")
+	var htKeys = ht.keys
+	assertEqInt(htKeys.count, 3, "ht.keys count")
+	assertEqString(htKeys[0], "one", "ht.keys[0]")
+	var htVals = ht.values
+	assertEqInt(htVals.count, 3, "ht.values count")
+	assertEqInt(htVals[0], 1, "ht.values[0]")
+	assertEqInt(htVals[2], 3, "ht.values[2]")
 	ht.remove("one")
 	assertFalse(ht.has("one"), "ht removed one")
+
+	# Array first & last (T?)
+	var fl = [10, 20, 30]
+	var flFirst = fl.first
+	var flLast = fl.last
+	assertTrue(flFirst != null && (flFirst as Int) == 10, "fl.first")
+	assertTrue(flLast != null && (flLast as Int) == 30, "fl.last")
+	assertTrue(emptyArr.first == null, "emptyArr.first == null")
+	assertTrue(emptyArr.last == null, "emptyArr.last == null")
+
+	var emptyStrs [String] = []
+	var strsFirst = strs.first
+	var strsLast = strs.last
+	assertTrue(strsFirst != null && (strsFirst as String) == "aa", "strs.first")
+	assertTrue(strsLast != null && (strsLast as String) == "dd", "strs.last")
+	assertTrue(emptyStrs.first == null, "emptyStrs.first == null")
+	assertTrue(emptyStrs.last == null, "emptyStrs.last == null")
+
+	# Array reverse & reversed
+	var rSrc = [1, 2, 3, 4]
+	var rCopy = rSrc.reversed()
+	assertEqInt(rCopy[0], 4, "rCopy[0]")
+	assertEqInt(rCopy[3], 1, "rCopy[3]")
+	assertEqInt(rSrc[0], 1, "rSrc unchanged after reversed")
+	rSrc.reverse()
+	assertEqInt(rSrc[0], 4, "rSrc[0] after reverse")
+	assertEqInt(rSrc[3], 1, "rSrc[3] after reverse")
+
+	var rStrs = ["one", "two", "three"]
+	var rStrsCopy = rStrs.reversed()
+	assertEqString(rStrsCopy[0], "three", "rStrsCopy[0]")
+	assertEqString(rStrsCopy[2], "one", "rStrsCopy[2]")
+	rStrs.reverse()
+	assertEqString(rStrs[0], "three", "rStrs[0] after reverse")
+
+	# Array sort & sorted (quicksort)
+	var uNums = [5, 2, 9, 1, 5, 6]
+	var sNums = uNums.sorted()
+	assertEqInt(uNums[0], 5, "uNums unchanged after sorted")
+	assertEqInt(sNums[0], 1, "sNums[0]")
+	assertEqInt(sNums[1], 2, "sNums[1]")
+	assertEqInt(sNums[2], 5, "sNums[2]")
+	assertEqInt(sNums[3], 5, "sNums[3]")
+	assertEqInt(sNums[4], 6, "sNums[4]")
+	assertEqInt(sNums[5], 9, "sNums[5]")
+
+	var descNums = uNums.sorted((x, y) -> x > y)
+	assertEqInt(descNums[0], 9, "descNums[0]")
+	assertEqInt(descNums[5], 1, "descNums[5]")
+
+	uNums.sort()
+	assertEqInt(uNums[0], 1, "uNums[0] after sort")
+	assertEqInt(uNums[5], 9, "uNums[5] after sort")
+
+	uNums.sort((x, y) -> x > y)
+	assertEqInt(uNums[0], 9, "uNums[0] after desc sort")
+	assertEqInt(uNums[5], 1, "uNums[5] after desc sort")
+
+	var uStrs = ["pear", "apple", "orange", "banana"]
+	var sStrs = uStrs.sorted()
+	assertEqString(uStrs[0], "pear", "uStrs unchanged after sorted")
+	assertEqString(sStrs[0], "apple", "sStrs[0]")
+	assertEqString(sStrs[3], "pear", "sStrs[3]")
+	uStrs.sort()
+	assertEqString(uStrs[0], "apple", "uStrs[0] after sort")
+	assertEqString(uStrs[3], "pear", "uStrs[3] after sort")
+
+	# Array map<T>
+	var mInput = [1, 2, 3, 4]
+	var mStrings = mInput.map<String>(n -> "item-\{n}")
+	assertEqInt(mStrings.count, 4, "map count")
+	assertEqString(mStrings[0], "item-1", "map[0]")
+	assertEqString(mStrings[3], "item-4", "map[3]")
+
+	# Array filter
+	var fNums = mInput.filter(n -> n % 2 == 0)
+	assertEqInt(fNums.count, 2, "filter count")
+	assertEqInt(fNums[0], 2, "filter[0]")
+	assertEqInt(fNums[1], 4, "filter[1]")
+
+	# Array reduce<T>
+	var total = mInput.reduce<Int>(10, (acc, n) -> acc + n)
+	assertEqInt(total, 20, "reduce<Int> sum")
+	var joined = mStrings.reduce<String>("", (acc, s) -> if acc.count == 0: s else: "\{acc},\{s}")
+	assertEqString(joined, "item-1,item-2,item-3,item-4", "reduce<String> join")
 }
 
 main()

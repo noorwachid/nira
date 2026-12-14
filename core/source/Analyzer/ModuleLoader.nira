@@ -24,7 +24,7 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 		var j = idx
 		while j < end {
 			var sp = specs[j]
-			loaders.append(Disk.readFileAsync(sp.filePath))
+			loaders.append(Disk.readFile(sp.filePath))
 			j += 1
 		}
 

@@ -118,8 +118,25 @@ func analyzeModuleWithDiagnostics(
 		}
 	}
 
-	# Pass 3 & 4: Lower coroutines, closures, and insert RefAdd / RefRemove
+	# Pass 3 & 4: Lower closures, coroutines, and insert RefAdd / RefRemove
 	if ctx.errors.count == 0 {
+		var closurePass = PassLowerClosure(ctx)
+		for m in ctx.loadedModules {
+			closurePass.runFiles(m.astRoots)
+		}
+		closurePass.runFiles(rootAsts)
+		if stopStage == AstStage.closure || stopStage == AstStage.all {
+			if stageCb != null {
+				stageCb("closure", rootFiles, collectImportedFiles(ctx))
+			}
+			if stopStage == AstStage.closure {
+				result.importedFiles = collectImportedFiles(ctx)
+				result.errors = ctx.errors
+				ctx.cleanup()
+				return result
+			}
+		}
+
 		var coroutinePass = PassLowerCoroutine(ctx)
 		for m in ctx.loadedModules {
 			coroutinePass.runFiles(m.astRoots)
@@ -136,23 +153,6 @@ func analyzeModuleWithDiagnostics(
 				for gc in coroutinePass.generatedClasses {
 					modSrc2.body.append(gc)
 				}
-			}
-		}
-
-		var closurePass = PassLowerClosure(ctx)
-		for m in ctx.loadedModules {
-			closurePass.runFiles(m.astRoots)
-		}
-		closurePass.runFiles(rootAsts)
-		if stopStage == AstStage.closure || stopStage == AstStage.all {
-			if stageCb != null {
-				stageCb("closure", rootFiles, collectImportedFiles(ctx))
-			}
-			if stopStage == AstStage.closure {
-				result.importedFiles = collectImportedFiles(ctx)
-				result.errors = ctx.errors
-				ctx.cleanup()
-				return result
 			}
 		}
 
@@ -193,7 +193,7 @@ func analyzeWithDiagnostics(
 
 	var baseDir = ""
 	if sourcePath.count > 0 {
-		if Disk.isDirectory(sourcePath) {
+		if Disk.isDirectorySync(sourcePath) {
 			var end = sourcePath.count
 			while end > 1 && (sourcePath[end - 1] == '/' || sourcePath[end - 1] == '\\') {
 				end -= 1

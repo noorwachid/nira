@@ -546,6 +546,8 @@ class PassLowerClosure {
 		} else if expr is Subscript {
 			analyzeExpr(scope, curClosure, expr.target)
 			analyzeExpr(scope, curClosure, expr.index)
+		} else if expr is AwaitExpr {
+			analyzeExpr(scope, curClosure, expr.expr)
 		} else if expr is ErrorPropagate { analyzeExpr(scope, curClosure, expr.expr) } else if expr is ErrorOr {
 			analyzeExpr(scope, curClosure, expr.expr)
 			var eScope = newScope(scope, curClosure)
@@ -846,6 +848,11 @@ class PassLowerClosure {
 			var ni = boxAndRewriteExpr(expr.index)
 			if ni != null { expr.index = ni }
 			return expr
+		} else if expr is AwaitExpr {
+			var ae = expr as AwaitExpr
+			var ne = boxAndRewriteExpr(ae.expr)
+			if ne != null { ae.expr = ne }
+			return expr
 		} else if expr is ErrorPropagate {
 			var ep = expr as ErrorPropagate
 			var ne = boxAndRewriteExpr(ep.expr)
@@ -1024,6 +1031,10 @@ class PassLowerClosure {
 			if nt != null { node.target = nt }
 			var ni = rewriteCapturedIds(node.index, info, closureClassType)
 			if ni != null { node.index = ni }
+			return node
+		} else if node is AwaitExpr {
+			var ne = rewriteCapturedIds(node.expr, info, closureClassType)
+			if ne != null { node.expr = ne }
 			return node
 		} else if node is ErrorPropagate {
 			var ne = rewriteCapturedIds(node.expr, info, closureClassType)
@@ -1366,6 +1377,11 @@ class PassLowerClosure {
 			if nt != null { expr.target = nt }
 			var ni = lowerExpr(expr.index)
 			if ni != null { expr.index = ni }
+			return expr
+		} else if expr is AwaitExpr {
+			var ae = expr as AwaitExpr
+			var ne = lowerExpr(ae.expr)
+			if ne != null { ae.expr = ne }
 			return expr
 		} else if expr is ErrorPropagate {
 			var ep = expr as ErrorPropagate

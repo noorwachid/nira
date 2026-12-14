@@ -238,7 +238,7 @@ class AnalyzerContext {
 		if sc == null || sc.symbols.count == 0 { return }
 		var syms = sc.symbols
 		sc.symbols = [:]
-		for k in syms.keys() {
+		for k in syms.keys {
 			var sym = syms[k]
 			sym.setDeclScope(null)
 			if sym.memberScope != null {
@@ -258,7 +258,7 @@ class AnalyzerContext {
 			m.scope.parent = null
 			clearScopeTree(m.scope)
 		}
-		for k in moduleScopes.keys() {
+		for k in moduleScopes.keys {
 			var ms = moduleScopes[k]
 			ms.parent = null
 			clearScopeTree(ms)

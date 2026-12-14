@@ -57,7 +57,7 @@ class Parser {
 			body.append(stmt)
 		}
 
-		root = Source(mergeRange(tokens.first.range, tokens.last.range), body)
+		root = Source(mergeRange(tokens[0].range, tokens[tokens.count - 1].range), body)
 	}
 
 	# STATEMENTS
@@ -1992,7 +1992,7 @@ class Parser {
 
 	func lastTokenRange() Range {
 		if tokens.count == 0 { return Range() }
-		return tokens.last.range
+		return tokens[tokens.count - 1].range
 	}
 
 	func expectKind(kind TokenKind, msg String) Bool {

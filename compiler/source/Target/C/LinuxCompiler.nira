@@ -18,7 +18,7 @@ class LinuxCompiler: Compiler {
 					dir = "."
 				}
 				var full = Disk.joinPath(dir, name)
-				if Disk.isExecutable(full) {
+				if Disk.isExecutableSync(full) {
 					return full
 				}
 				start = colon + 1
@@ -27,7 +27,7 @@ class LinuxCompiler: Compiler {
 		var fallbacks = ["/usr/local/bin", "/usr/bin", "/bin"]
 		for fb in fallbacks {
 			var full = Disk.joinPath(fb, name)
-			if Disk.isExecutable(full) {
+			if Disk.isExecutableSync(full) {
 				return full
 			}
 		}

@@ -10,10 +10,13 @@ func _addBuiltinTypeHelper(ctx AnalyzerContext, name String, t Type) SymbolInfo 
 	return sym
 }
 
-func _addTypeFieldHelper(ctx AnalyzerContext, owner SymbolInfo, fieldName String, fieldType Type) {
+func _addTypeFieldHelper(ctx AnalyzerContext, owner SymbolInfo, fieldName String, fieldType Type, readOnly Bool = false) {
 	var f = SymbolInfo(fieldName, SymbolKind.property, Range())
 	f.type = fieldType
 	f.ownerTypeName = owner.name
+	if readOnly {
+		f.declNode = PropertyDecl(Range(), fieldName, TypeLiteral(Range(), fieldType), true, false, Block(Range(), []), false, false, null)
+	}
 	if owner.memberScope != null {
 		owner.memberScope.define(f)
 	}
@@ -59,7 +62,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addBuiltinTypeHelper(ctx, "Any", ctx.typeAny)
 	var strSym = ctx.builtinScope.lookupLocal("String")
 	if strSym != null {
-		_addTypeFieldHelper(ctx, strSym, "count", ctx.typeInt)
+		_addTypeFieldHelper(ctx, strSym, "count", ctx.typeInt, true)
 		_addTypeMethodHelper(ctx, strSym, "append", [ctx.typeString], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "appendByte", [ctx.typeByte], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "appendBytes", [UnitType("ByteBuffer"), ctx.typeInt], ctx.typeVoid)
@@ -125,21 +128,42 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	# Array<T>
 	var arrT = UnitType("T")
 	var arrTLit = TypeLiteral(br, arrT)
+	var arrOptT = OptionalType(arrT)
+	var arrOptTLit = TypeLiteral(br, arrOptT)
 	var intLit = TypeLiteral(br, ctx.typeInt)
 	var boolLit = TypeLiteral(br, ctx.typeBool)
 	var voidLit = TypeLiteral(br, ctx.typeVoid)
 	var selfArrType = GenericType(UnitType("Array"), [arrT])
 	var selfArrLit = TypeLiteral(br, selfArrType)
+	var cmpFnType = OptionalType(ClosureType([arrT, arrT], ctx.typeBool))
+	var cmpFnLit = TypeLiteral(br, cmpFnType)
+	var predFnType = ClosureType([arrT], ctx.typeBool)
+	var predFnLit = TypeLiteral(br, predFnType)
+	var arrU = UnitType("U")
+	var arrULit = TypeLiteral(br, arrU)
+	var mapFnType = ClosureType([arrT], arrU)
+	var mapFnLit = TypeLiteral(br, mapFnType)
+	var uArrType = GenericType(UnitType("Array"), [arrU])
+	var uArrLit = TypeLiteral(br, uArrType)
+	var reduceFnType = ClosureType([arrU, arrT], arrU)
+	var reduceFnLit = TypeLiteral(br, reduceFnType)
 
 	var arrM0 = PropertyDecl(br, "count", intLit, true, false, Block(br, []), false, false, null)
-	var arrM1 = PropertyDecl(br, "first", arrTLit, true, false, Block(br, []), false, false, null)
-	var arrM2 = PropertyDecl(br, "last", arrTLit, true, false, Block(br, []), false, false, null)
+	var arrM1 = PropertyDecl(br, "first", arrOptTLit, true, false, Block(br, []), false, false, null)
+	var arrM2 = PropertyDecl(br, "last", arrOptTLit, true, false, Block(br, []), false, false, null)
 	var arrM3 = FuncDecl(br, "append", [], [FuncParam(br, "item", arrTLit, null)], voidLit, false, false, false, Block(br, []))
 	var arrM4 = FuncDecl(br, "insert", [], [FuncParam(br, "index", intLit, null), FuncParam(br, "item", arrTLit, null)], voidLit, false, false, false, Block(br, []))
 	var arrM5 = FuncDecl(br, "remove", [], [FuncParam(br, "index", intLit, null)], voidLit, false, false, false, Block(br, []))
 	var arrM6 = FuncDecl(br, "slice", [], [FuncParam(br, "start", intLit, null), FuncParam(br, "length", intLit, null)], selfArrLit, false, false, false, Block(br, []))
-	var arrM7 = CreateDecl(br, [], false, Block(br, []))
-	var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7])
+	var arrM7 = FuncDecl(br, "sort", [], [FuncParam(br, "by", cmpFnLit, NullLiteral(br))], voidLit, false, false, false, Block(br, []))
+	var arrM8 = FuncDecl(br, "sorted", [], [FuncParam(br, "by", cmpFnLit, NullLiteral(br))], selfArrLit, false, false, false, Block(br, []))
+	var arrM9 = FuncDecl(br, "reverse", [], [], voidLit, false, false, false, Block(br, []))
+	var arrM10 = FuncDecl(br, "reversed", [], [], selfArrLit, false, false, false, Block(br, []))
+	var arrM11 = FuncDecl(br, "map", ["U"], [FuncParam(br, "transform", mapFnLit, null)], uArrLit, false, false, false, Block(br, []))
+	var arrM12 = FuncDecl(br, "filter", [], [FuncParam(br, "predicate", predFnLit, null)], selfArrLit, false, false, false, Block(br, []))
+	var arrM13 = FuncDecl(br, "reduce", ["U"], [FuncParam(br, "initial", arrULit, null), FuncParam(br, "combine", reduceFnLit, null)], arrULit, false, false, false, Block(br, []))
+	var arrCtor = CreateDecl(br, [], false, Block(br, []))
+	var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7, arrM8, arrM9, arrM10, arrM11, arrM12, arrM13, arrCtor])
 
 	var arrSym = SymbolInfo("Array", SymbolKind.struct, br)
 	arrSym.type = UnitType("Array")
@@ -148,27 +172,38 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	var arrMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
 	arrMScope.setOwnerType(arrSym)
 	arrSym.memberScope = arrMScope
-	_addTypeFieldHelper(ctx, arrSym, "count", ctx.typeInt)
-	_addTypeFieldHelper(ctx, arrSym, "first", arrT)
-	_addTypeFieldHelper(ctx, arrSym, "last", arrT)
+	_addTypeFieldHelper(ctx, arrSym, "count", ctx.typeInt, true)
+	_addTypeFieldHelper(ctx, arrSym, "first", arrOptT, true)
+	_addTypeFieldHelper(ctx, arrSym, "last", arrOptT, true)
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM3, [arrT], ctx.typeVoid)
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM4, [ctx.typeInt, arrT], ctx.typeVoid)
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM5, [ctx.typeInt], ctx.typeVoid)
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM6, [ctx.typeInt, ctx.typeInt], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM7, [cmpFnType], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM8, [cmpFnType], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM9, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM10, [], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM11, [mapFnType], uArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM12, [predFnType], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM13, [arrU, reduceFnType], arrU)
 	ctx.builtinScope.define(arrSym)
 	ctx.globalTypes["Array"] = arrSym
 
 	# HashTable<K, V>
 	var htK = UnitType("K")
+	var htV = UnitType("V")
 	var htKLit = TypeLiteral(br, htK)
 	var keysArrType = GenericType(UnitType("Array"), [htK])
 	var keysArrLit = TypeLiteral(br, keysArrType)
+	var valsArrType = GenericType(UnitType("Array"), [htV])
+	var valsArrLit = TypeLiteral(br, valsArrType)
 	var htM0 = PropertyDecl(br, "count", intLit, true, false, Block(br, []), false, false, null)
 	var htM1 = FuncDecl(br, "has", [], [FuncParam(br, "key", htKLit, null)], boolLit, false, false, false, Block(br, []))
 	var htM2 = FuncDecl(br, "remove", [], [FuncParam(br, "key", htKLit, null)], voidLit, false, false, false, Block(br, []))
-	var htM3 = FuncDecl(br, "keys", [], [], keysArrLit, false, false, false, Block(br, []))
-	var htM4 = CreateDecl(br, [], false, Block(br, []))
-	var htStruct = StructDecl(br, "HashTable", ["K", "V"], [htM0, htM1, htM2, htM3, htM4])
+	var htM3 = PropertyDecl(br, "keys", keysArrLit, true, false, Block(br, []), false, false, null)
+	var htM4 = PropertyDecl(br, "values", valsArrLit, true, false, Block(br, []), false, false, null)
+	var htM5 = CreateDecl(br, [], false, Block(br, []))
+	var htStruct = StructDecl(br, "HashTable", ["K", "V"], [htM0, htM1, htM2, htM3, htM4, htM5])
 
 	var htSym = SymbolInfo("HashTable", SymbolKind.struct, br)
 	htSym.type = UnitType("HashTable")
@@ -177,10 +212,11 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	var htMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
 	htMScope.setOwnerType(htSym)
 	htSym.memberScope = htMScope
-	_addTypeFieldHelper(ctx, htSym, "count", ctx.typeInt)
+	_addTypeFieldHelper(ctx, htSym, "count", ctx.typeInt, true)
+	_addTypeFieldHelper(ctx, htSym, "keys", keysArrType, true)
+	_addTypeFieldHelper(ctx, htSym, "values", valsArrType, true)
 	_registerStructMethodSym(ctx, htSym, htMScope, htM1, [htK], ctx.typeBool)
 	_registerStructMethodSym(ctx, htSym, htMScope, htM2, [htK], ctx.typeVoid)
-	_registerStructMethodSym(ctx, htSym, htMScope, htM3, [], keysArrType)
 	ctx.builtinScope.define(htSym)
 	ctx.globalTypes["HashTable"] = htSym
 

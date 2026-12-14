@@ -7,11 +7,19 @@ var x = [
 	"trio": 3,
 ]
 
+# Read-only properties
 x.count
 # 6
 
+x.keys
+# ["one", "two", "three", "uno", "duo", "trio"]
+
+x.values
+# [1, 2, 3, 1, 2, 3]
+
+# Methods
 x.has("one")
 # true
 
-x.remove("one") 
+x.remove("one")
 # ["two": 2, "three": 3, "uno": 1, "duo": 2, "trio": 3]

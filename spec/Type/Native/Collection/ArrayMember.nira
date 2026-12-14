@@ -1,8 +1,23 @@
 var x = [1, 2, 3, 2]
 
+# Read-only properties
 x.count
 # 4
 
+x.first
+# 1 (Int?)
+
+x.last
+# 2 (Int?)
+
+var empty [Int] = []
+empty.first
+# null
+
+empty.last
+# null
+
+# Slicing & mutation
 x.slice(1, 2)
 # [2, 3]
 
@@ -11,10 +26,43 @@ var y = [1, 8]
 y.append(4)
 # [1, 8, 4]
 
-y.insert(0, 5) 
+y.insert(0, 5)
 # [5, 1, 8, 4]
 
-y.remove(2) 
+y.remove(2)
 # [5, 1, 4]
 
+# Sorting (quicksort)
+var nums = [3, 1, 4, 1, 5]
+var asc = nums.sorted()
+# [1, 1, 3, 4, 5] (nums unchanged)
 
+var desc = nums.sorted((a, b) -> a > b)
+# [5, 4, 3, 1, 1]
+
+nums.sort()
+# nums is now [1, 1, 3, 4, 5]
+
+nums.sort((a, b) -> a > b)
+# nums is now [5, 4, 3, 1, 1]
+
+# Reversing
+var rev = [1, 2, 3]
+var revCopy = rev.reversed()
+# [3, 2, 1] (rev unchanged)
+
+rev.reverse()
+# rev is now [3, 2, 1]
+
+# Functional transformations
+var doubled = [1, 2, 3].map<Int>(n -> n * 2)
+# [2, 4, 6]
+
+var labels = [1, 2, 3].map<String>(n -> "#\{n}")
+# ["#1", "#2", "#3"]
+
+var evens = [1, 2, 3, 4].filter(n -> n % 2 == 0)
+# [2, 4]
+
+var sum = [1, 2, 3, 4].reduce<Int>(0, (acc, n) -> acc + n)
+# 10

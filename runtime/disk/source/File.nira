@@ -1,80 +1,4 @@
-import Conv
-
-enum FileMode {
-	read
-	write
-	readWrite
-	append
-}
-
-class File {
-	var handle Int
-
-	create(path String, mode FileMode = FileMode.read) {
-		var m Int32 = 0 as Int32
-		if mode == FileMode.write { m = 1 as Int32 }
-		else if mode == FileMode.readWrite { m = 2 as Int32 }
-		else if mode == FileMode.append { m = 3 as Int32 }
-		handle = nira_disk_file_open(C.stringToZPointer(path), m) as Int
-	}
-
-	func isOpen() Bool {
-		return handle != -1
-	}
-
-	func read(buffer ByteBuffer) Int {
-		return nira_disk_file_read(handle as Int64, buffer) as Int
-	}
-
-	func write(data String) Int {
-		if data.count == 0 { return 0 }
-		return nira_disk_file_write_raw(handle as Int64, C.stringToPointer(data), data.count as Int64) as Int
-	}
-
-	func writeBuffer(buffer ByteBuffer, count Int) Int {
-		return nira_disk_file_write(handle as Int64, buffer, count as Int64) as Int
-	}
-
-	func close() {
-		if handle != -1 {
-			nira_disk_file_close(handle as Int64)
-			handle = -1
-		}
-	}
-
-	destroy {
-		close()
-	}
-}
-
-func readFile(path String) [Byte] {
-	var outLen Int64 = 0 as Int64
-	var ptr = nira_disk_read_file(C.stringToZPointer(path), C.addressOf(outLen))
-	if ptr == null { return [] }
-	var out = C.pointerToBytes(ptr, outLen as Int)
-	nira_disk_free(ptr as C.AnyPointer)
-	return out
-}
-
-func writeFile(path String, data [Byte]) Bool {
-	return nira_disk_write_file(C.stringToZPointer(path), C.bytesToPointer(data), data.count as Int64) != (0 as Int32)
-}
-
-func readTextFile(path String) String {
-	var bytes = readFile(path)
-	if bytes.count == 0 { return "" }
-	return Conv.bytesToString(bytes)
-}
-
-func writeTextFile(path String, content String) Bool {
-	return nira_disk_write_file(C.stringToZPointer(path), C.stringToPointer(content), content.count as Int64) != (0 as Int32)
-}
-
-func removeFile(path String) Bool {
-	return nira_disk_remove_file(C.stringToZPointer(path)) != (0 as Int32)
-}
-
-func readTextFileAsync(path String) Task<String> {
+func readTextFile(path String) Task<String> {
 	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
 	if handle < 0 {
 		return Error("failed to open path: \{path}")
@@ -99,8 +23,8 @@ func readTextFileAsync(path String) Task<String> {
 	return content
 }
 
-func readFileAsync(path String) Task<[Byte]> {
-	var content = await Disk.readTextFileAsync(path)!
+func readFile(path String) Task<[Byte]> {
+	var content = await Disk.readTextFile(path)!
 	var out [Byte] = []
 	var i = 0
 	while i < content.count {
@@ -110,19 +34,18 @@ func readFileAsync(path String) Task<[Byte]> {
 	return out
 }
 
-func writeTextFileAsync(path String, content String) Task<Bool> {
+func _writeBufferAsync(path String, buffer ByteBuffer, count Int) Task<Bool> {
 	var handle = AsyncIO.open(path, [AsyncIO.Mode.write, AsyncIO.Mode.create, AsyncIO.Mode.truncate])
 	if handle < 0 {
 		return Error("failed to open for write: \{path}")
 	}
-	if content.count == 0 {
+	if count == 0 {
 		AsyncIO.close(handle)
 		return true
 	}
-	var buffer = C.pointerToByteBuffer(C.stringToPointer(content), content.count)
 	var offset = 0
-	while offset < buffer.count {
-		var remaining = buffer.count - offset
+	while offset < count {
+		var remaining = count - offset
 		var written = await AsyncIO.write(handle, offset, buffer, remaining) or {
 			AsyncIO.close(handle)
 			return error
@@ -137,29 +60,22 @@ func writeTextFileAsync(path String, content String) Task<Bool> {
 	return true
 }
 
-func writeFileAsync(path String, data [Byte]) Task<Bool> {
-	var handle = AsyncIO.open(path, [AsyncIO.Mode.write, AsyncIO.Mode.create, AsyncIO.Mode.truncate])
-	if handle < 0 {
-		return Error("failed to open for write: \{path}")
+func writeTextFile(path String, content String) Task<Bool> {
+	if content.count == 0 {
+		return await Disk._writeBufferAsync(path, ByteBuffer(1), 0)!
 	}
+	var buffer = C.pointerToByteBuffer(C.stringToPointer(content), content.count)
+	return await Disk._writeBufferAsync(path, buffer, buffer.count)!
+}
+
+func writeFile(path String, data [Byte]) Task<Bool> {
 	if data.count == 0 {
-		AsyncIO.close(handle)
-		return true
+		return await Disk._writeBufferAsync(path, ByteBuffer(1), 0)!
 	}
 	var buffer = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-	var offset = 0
-	while offset < buffer.count {
-		var remaining = buffer.count - offset
-		var written = await AsyncIO.write(handle, offset, buffer, remaining) or {
-			AsyncIO.close(handle)
-			return error
-		}
-		if written <= 0 {
-			AsyncIO.close(handle)
-			return Error("failed to write path: \{path}")
-		}
-		offset += written
-	}
-	AsyncIO.close(handle)
-	return true
+	return await Disk._writeBufferAsync(path, buffer, buffer.count)!
+}
+
+func removeFile(path String) Task<Bool> {
+	return await Task<Bool>.detach(() -> Disk.removeFileSync(path))!
 }

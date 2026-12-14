@@ -98,7 +98,7 @@ class _JsonComposer {
 			return out
 		}
 		if value is [String: Any] {
-			var keys = value.keys()
+			var keys = value.keys
 			if keys.count == 0 {
 				return "{}"
 			}

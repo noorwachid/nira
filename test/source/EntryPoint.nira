@@ -146,14 +146,14 @@ func _classifyTest(fullPath String, displayName String) _TestCase {
 
 func _discoverTestsInDir(rootDir String) [_TestCase] {
 	var cleanRoot = _stripTrailingSlashes(rootDir)
-	var entries = _sortStrings(Disk.listDirectory(cleanRoot))
+	var entries = _sortStrings(Disk.listDirectorySync(cleanRoot))
 	var out [_TestCase] = []
 
 	# Depth 0: files directly in rootDir
 	for name in entries {
 		if !name.endsWith(".nira") { continue }
 		var full = Disk.joinPath(cleanRoot, name)
-		if Disk.isFile(full) {
+		if Disk.isFileSync(full) {
 			out.append(_classifyTest(full, name))
 		}
 	}
@@ -162,12 +162,12 @@ func _discoverTestsInDir(rootDir String) [_TestCase] {
 	for name in entries {
 		if name == "." || name == ".." { continue }
 		var subDir = Disk.joinPath(cleanRoot, name)
-		if !Disk.isDirectory(subDir) { continue }
-		var subEntries = _sortStrings(Disk.listDirectory(subDir))
+		if !Disk.isDirectorySync(subDir) { continue }
+		var subEntries = _sortStrings(Disk.listDirectorySync(subDir))
 		for subName in subEntries {
 			if !subName.endsWith(".nira") { continue }
 			var full = Disk.joinPath(subDir, subName)
-			if Disk.isFile(full) {
+			if Disk.isFileSync(full) {
 				out.append(_classifyTest(full, "\{name}/\{subName}"))
 			}
 		}
@@ -182,8 +182,8 @@ func _runCaptured(cmdLine String, logPath String) Int {
 }
 
 func _readLog(logPath String) String {
-	if !Disk.isFile(logPath) { return "" }
-	return Disk.readTextFile(logPath)
+	if !Disk.isFileSync(logPath) { return "" }
+	return Disk.readTextFileSync(logPath)
 }
 
 func _printLogFile(logPath String) {
@@ -199,8 +199,8 @@ func _printLogFile(logPath String) {
 func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowMissingAsEmpty Bool) Bool {
 	if tc.expectedOutPath.count == 0 { return true }
 	var expected = ""
-	if Disk.isFile(tc.expectedOutPath) {
-		expected = _normalizeOutput(Disk.readTextFile(tc.expectedOutPath))
+	if Disk.isFileSync(tc.expectedOutPath) {
+		expected = _normalizeOutput(Disk.readTextFileSync(tc.expectedOutPath))
 	} else if !allowMissingAsEmpty {
 		print("[\{kindLabel} FAIL] \{tc.displayName} (missing expected output file: \{tc.expectedOutPath})")
 		return false
@@ -208,7 +208,7 @@ func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowM
 	var actual = _normalizeOutput(_readLog(logPath))
 	if actual != expected {
 		print("[\{kindLabel} FAIL] \{tc.displayName} (output mismatch)")
-		var expectedLabel = if Disk.isFile(tc.expectedOutPath): tc.expectedOutPath else: "<empty>"
+		var expectedLabel = if Disk.isFileSync(tc.expectedOutPath): tc.expectedOutPath else: "<empty>"
 		IO.writeStderr("--- expected (\{expectedLabel}) ---\n\{expected}\n--- actual ---\n\{actual}\n")
 		return false
 	}
@@ -306,7 +306,7 @@ func _mainEntry() Int {
 	}
 
 	if opts.workingDirectory.count > 0 {
-		if !Disk.setWorkingDirectory(opts.workingDirectory) {
+		if !Disk.setWorkingDirectorySync(opts.workingDirectory) {
 			IO.writeStderr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
 			return 1
 		}
@@ -315,7 +315,7 @@ func _mainEntry() Int {
 	var repos [String] = []
 	for r in opts.repositoryDirs { repos.append(r) }
 
-	if Disk.isFile("package.wk") {
+	if Disk.isFileSync("package.wk") {
 		var manifest = parsePackageWkFile("package.wk", ".") or {
 			IO.writeStderr("error: \{error.message}\n")
 			return 1
@@ -323,12 +323,12 @@ func _mainEntry() Int {
 		for r in manifest.repositories { repos.append(r) }
 		if opts.paths.count == 0 {
 			for tp in manifest.tests {
-				if Disk.exists(tp) {
+				if Disk.existsSync(tp) {
 					opts.paths.append(tp)
 				}
 			}
 		}
-	} else if opts.paths.count == 0 && Disk.isDirectory("test") {
+	} else if opts.paths.count == 0 && Disk.isDirectorySync("test") {
 		opts.paths.append("test")
 	}
 
@@ -339,11 +339,11 @@ func _mainEntry() Int {
 
 	var tests [_TestCase] = []
 	for p in opts.paths {
-		if Disk.isDirectory(p) {
+		if Disk.isDirectorySync(p) {
 			for tc in _discoverTestsInDir(p) {
 				tests.append(tc)
 			}
-		} else if Disk.isFile(p) {
+		} else if Disk.isFileSync(p) {
 			tests.append(_classifyTest(p, _basename(p)))
 		} else {
 			IO.writeStderr("error: test path not found: \{p}\n")
@@ -370,7 +370,7 @@ func _mainEntry() Int {
 	}
 
 	var tmpDir = "/tmp/nira_test_runner"
-	Disk.createDirectory(tmpDir)
+	Disk.createDirectorySync(tmpDir)
 
 	var buildTotal = 0
 	var buildPassed = 0
@@ -455,8 +455,8 @@ func _mainEntry() Int {
 			}
 		}
 
-		if Disk.isFile(binPath) { Disk.removeFile(binPath) }
-		if Disk.isFile(logPath) { Disk.removeFile(logPath) }
+		if Disk.isFileSync(binPath) { Disk.removeFileSync(binPath) }
+		if Disk.isFileSync(logPath) { Disk.removeFileSync(logPath) }
 		idx += 1
 	}
 

@@ -575,7 +575,7 @@ func lspBuildCompletionItems(sources [Source], text String, line Int, ch Int) [A
 	var seenTop [String: Bool] = [:]
 	if sources.count > 0 {
 		var scope = lspCollectScopeAt(sources[0], line, ch)
-		for vk in scope.vars.keys() {
+		for vk in scope.vars.keys {
 			if !seenTop.has(vk) {
 				seenTop[vk] = true
 				var item [String: Any] = [

@@ -1,0 +1,3 @@
+func renamePathSync(oldPath String, newPath String) Bool {
+	return nira_disk_rename(C.stringToZPointer(oldPath), C.stringToZPointer(newPath)) != (0 as Int32)
+}

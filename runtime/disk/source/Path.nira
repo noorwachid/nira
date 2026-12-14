@@ -37,6 +37,6 @@ func getPathFileName(path String) String {
 	return path.slice(0, end)
 }
 
-func renamePath(oldPath String, newPath String) Bool {
-	return nira_disk_rename(C.stringToZPointer(oldPath), C.stringToZPointer(newPath)) != (0 as Int32)
+func renamePath(oldPath String, newPath String) Task<Bool> {
+	return await Task<Bool>.detach(() -> Disk.renamePathSync(oldPath, newPath))!
 }
