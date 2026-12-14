@@ -38,15 +38,15 @@ RUNTIME_C_SHIMS=(
 
 echo "==> Building standalone nira compiler..."
 "$STAGE_COMPILER" build --release --emit-c -o "$TMP_DIR/nira.c" --working-directory "$SCRIPT_DIR/compiler"
-"$CC_BIN" -O2 -rdynamic "$TMP_DIR/nira.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira" -lm
+"$CC_BIN" -O2 "$TMP_DIR/nira.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira" -lm
 
 echo "==> Building standalone nira-ls language server..."
 "$TMP_DIR/nira" build --release --emit-c -o "$TMP_DIR/nira-ls.c" --working-directory "$SCRIPT_DIR/ls"
-"$CC_BIN" -O2 -rdynamic "$TMP_DIR/nira-ls.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-ls" -lm
+"$CC_BIN" -O2 "$TMP_DIR/nira-ls.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-ls" -lm
 
 echo "==> Building standalone nira-test runner..."
 "$TMP_DIR/nira" build --release --emit-c -o "$TMP_DIR/nira-test.c" --working-directory "$SCRIPT_DIR/test"
-"$CC_BIN" -O2 -rdynamic "$TMP_DIR/nira-test.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-test" -lm
+"$CC_BIN" -O2 "$TMP_DIR/nira-test.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-test" -lm
 
 echo "==> Installing binaries to $BIN_DIR..."
 mkdir -p "$BIN_DIR"

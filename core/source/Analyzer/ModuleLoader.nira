@@ -28,10 +28,11 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 			j += 1
 		}
 
+		var settled = Task.all(loaders)
 		var k = 0
-		while k < loaders.count {
+		while k < settled.count {
 			var sp = specs[idx + k]
-			var bytes = await loaders[k] or {
+			var bytes = settled[k].value or {
 				IO.writeStderr("error: \{error.message}\n")
 				results.append(ModuleSourceInput(sp.filePath, null, sp.modulePath))
 				k += 1
