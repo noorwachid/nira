@@ -1,0 +1,47 @@
+import TestSuite
+
+func makePair(a Int, b String) (Int, String) {
+	return (a, b)
+}
+
+func makeTriple() (Int, String, Bool) {
+	return (42, "nira", true)
+}
+
+var gx, gy = (10, "top")
+gx, gy = (20, "updated")
+
+func main() {
+	assertEqInt(gx, 20, "top-level unpack int")
+	assertEqString(gy, "updated", "top-level unpack str")
+
+	var packed (Int, String) = (1, "hello")
+	var x, y = packed
+	assertEqInt(x, 1, "basic unpack x")
+	assertEqString(y, "hello", "basic unpack y")
+
+	x, y = (2, "world")
+	assertEqInt(x, 2, "unpack assign x")
+	assertEqString(y, "world", "unpack assign y")
+
+	x, y = makePair(99, "pair")
+	assertEqInt(x, 99, "call unpack x")
+	assertEqString(y, "pair", "call unpack y")
+
+	var a = 5
+	var b = 9
+	a, b = (b, a)
+	assertEqInt(a, 9, "swap a")
+	assertEqInt(b, 5, "swap b")
+
+	var t0, _, t2 = makeTriple()
+	assertEqInt(t0, 42, "wildcard unpack t0")
+	assertTrue(t2, "wildcard unpack t2")
+
+	var pt (px Int, py Int) = (px: 3, py: 4)
+	var p1, p2 = pt
+	assertEqInt(p1, 3, "named tuple p1")
+	assertEqInt(p2, 4, "named tuple p2")
+}
+
+main()

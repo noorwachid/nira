@@ -1,0 +1,1 @@
+[SemanticError] 6,7-6,19: Flags enum 'BadSeq' members must be in sequential order starting from 0

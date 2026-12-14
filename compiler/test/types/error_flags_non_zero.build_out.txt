@@ -1,0 +1,1 @@
+[SemanticError] 6,7-6,21: Flags enum 'BadStart' must start with 0

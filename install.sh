@@ -44,10 +44,15 @@ echo "==> Building standalone nira-ls language server..."
 "$TMP_DIR/nira" build --release --emit-c -o "$TMP_DIR/nira-ls.c" --working-directory "$SCRIPT_DIR/ls"
 "$CC_BIN" -O2 -rdynamic "$TMP_DIR/nira-ls.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-ls" -lm
 
+echo "==> Building standalone nira-test runner..."
+"$TMP_DIR/nira" build --release --emit-c -o "$TMP_DIR/nira-test.c" --working-directory "$SCRIPT_DIR/test"
+"$CC_BIN" -O2 -rdynamic "$TMP_DIR/nira-test.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-test" -lm
+
 echo "==> Installing binaries to $BIN_DIR..."
 mkdir -p "$BIN_DIR"
 install -m 755 "$TMP_DIR/nira" "$BIN_DIR/nira"
 install -m 755 "$TMP_DIR/nira-ls" "$BIN_DIR/nira-ls"
+install -m 755 "$TMP_DIR/nira-test" "$BIN_DIR/nira-test"
 
 echo "==> Installing runtime packages to $RUNTIME_DIR..."
 rm -rf "$RUNTIME_DIR"
@@ -61,11 +66,18 @@ for pkg in "$SCRIPT_DIR"/runtime/*; do
 	fi
 done
 
+if [ -d "$SCRIPT_DIR/test/common" ]; then
+	mkdir -p "$RUNTIME_DIR/TestSuite"
+	cp -r "$SCRIPT_DIR/test/common"/* "$RUNTIME_DIR/TestSuite/"
+	rm -rf "$RUNTIME_DIR/TestSuite/build"
+fi
+
 echo ""
 echo "Installed successfully:"
-echo "  nira    -> $BIN_DIR/nira"
-echo "  nira-ls -> $BIN_DIR/nira-ls"
-echo "  runtime -> $RUNTIME_DIR"
+echo "  nira      -> $BIN_DIR/nira"
+echo "  nira-ls   -> $BIN_DIR/nira-ls"
+echo "  nira-test -> $BIN_DIR/nira-test"
+echo "  runtime   -> $RUNTIME_DIR"
 
 case ":$PATH:" in
 	*":$BIN_DIR:"*) ;;

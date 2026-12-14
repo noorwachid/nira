@@ -1,0 +1,36 @@
+import Process
+
+class BoxItem<T> {
+	var _items [T]
+
+	create() {
+		self._items = []
+	}
+
+	func push(item T) {
+		self._items.append(item)
+	}
+
+	func count() Int {
+		return self._items.count
+	}
+
+	func add<U>(a U, b U) U {
+		return a + b
+	}
+}
+
+func sameValue<A>(a A) A {
+	return a
+}
+
+func main() {
+	var q = BoxItem<Int>()
+	q.push(10)
+	q.push(20)
+	if q.count() != 2 { Process.exit(1) }
+	if q.add<Int>(3, 4) != 7 { Process.exit(1) }
+	if sameValue<String>("ok") != "ok" { Process.exit(1) }
+}
+
+main()

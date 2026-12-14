@@ -1,0 +1,481 @@
+import Disk
+import IO
+import Process
+import Conv
+import Nira.Package
+
+enum _TestKind {
+	unit,
+	buildPass,
+	buildError,
+	runTest,
+}
+
+class _TestCase {
+	var path String
+	var displayName String
+	var expectedOutPath String
+	var kind _TestKind
+
+	create(path String, displayName String, expectedOutPath String, kind _TestKind) {
+		self.path = path
+		self.displayName = displayName
+		self.expectedOutPath = expectedOutPath
+		self.kind = kind
+	}
+}
+
+typealias _RunnerOptions = (
+	paths [String] = [],
+	filter String = "",
+	compilerPath String = "",
+	repositoryDirs [String] = [],
+	workingDirectory String = "",
+	buildOnly Bool = false,
+	runOnly Bool = false,
+	unitOnly Bool = false,
+	verbose Bool = false,
+	showHelp Bool = false,
+)
+
+func _stripTrailingSlashes(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	if end == path.count { return path }
+	return path.slice(0, end)
+}
+
+func _basename(path String) String {
+	var i = path.count - 1
+	while i >= 0 {
+		if path[i] == '/' || path[i] == '\\' {
+			return path.slice(i + 1, path.count - i - 1)
+		}
+		i -= 1
+	}
+	return path
+}
+
+func _strContains(haystack String, needle String) Bool {
+	if needle.count == 0 { return true }
+	if needle.count > haystack.count { return false }
+	var limit = haystack.count - needle.count
+	var i = 0
+	while i <= limit {
+		if haystack.slice(i, needle.count) == needle {
+			return true
+		}
+		i += 1
+	}
+	return false
+}
+
+func _normalizeOutput(s String) String {
+	var out = ""
+	var i = 0
+	while i < s.count {
+		if s[i] == '\r' && i + 1 < s.count && s[i + 1] == '\n' {
+			i += 1
+			continue
+		}
+		out.append(s.slice(i, 1))
+		i += 1
+	}
+	var end = out.count
+	while end > 0 && (out[end - 1] == '\n' || out[end - 1] == ' ' || out[end - 1] == '\t') {
+		end -= 1
+	}
+	if end == out.count { return out }
+	return out.slice(0, end)
+}
+
+func _sortStrings(items [String]) [String] {
+	var out [String] = []
+	for item in items { out.append(item) }
+	var n = out.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if out[j].compare(out[i]) < 0 {
+				var tmp = out[i]
+				out[i] = out[j]
+				out[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _shellQuote(s String) String {
+	var out = "'"
+	var i = 0
+	while i < s.count {
+		if s[i] == '\'' {
+			out.append("'\"'\"'")
+		} else {
+			out.append(s.slice(i, 1))
+		}
+		i += 1
+	}
+	out.append("'")
+	return out
+}
+
+func _classifyTest(fullPath String, displayName String) _TestCase {
+	var baseName = _basename(fullPath)
+	if baseName.endsWith(".build.nira") {
+		var stem = fullPath.slice(0, fullPath.count - 11)
+		var outPath = "\{stem}.build_out.txt"
+		if baseName.startsWith("error_") {
+			return _TestCase(fullPath, displayName, outPath, _TestKind.buildError)
+		}
+		return _TestCase(fullPath, displayName, outPath, _TestKind.buildPass)
+	}
+	if baseName.endsWith(".run.nira") {
+		var stem = fullPath.slice(0, fullPath.count - 9)
+		var outPath = "\{stem}.run_out.txt"
+		return _TestCase(fullPath, displayName, outPath, _TestKind.runTest)
+	}
+	return _TestCase(fullPath, displayName, "", _TestKind.unit)
+}
+
+func _discoverTestsInDir(rootDir String) [_TestCase] {
+	var cleanRoot = _stripTrailingSlashes(rootDir)
+	var entries = _sortStrings(Disk.listDirectory(cleanRoot))
+	var out [_TestCase] = []
+
+	# Depth 0: files directly in rootDir
+	for name in entries {
+		if !name.endsWith(".nira") { continue }
+		var full = Disk.joinPath(cleanRoot, name)
+		if Disk.isFile(full) {
+			out.append(_classifyTest(full, name))
+		}
+	}
+
+	# Depth 1: 1 folder deeper
+	for name in entries {
+		if name == "." || name == ".." { continue }
+		var subDir = Disk.joinPath(cleanRoot, name)
+		if !Disk.isDirectory(subDir) { continue }
+		var subEntries = _sortStrings(Disk.listDirectory(subDir))
+		for subName in subEntries {
+			if !subName.endsWith(".nira") { continue }
+			var full = Disk.joinPath(subDir, subName)
+			if Disk.isFile(full) {
+				out.append(_classifyTest(full, "\{name}/\{subName}"))
+			}
+		}
+	}
+
+	return out
+}
+
+func _runCaptured(cmdLine String, logPath String) Int {
+	var fullCmd = "\{cmdLine} > \{_shellQuote(logPath)} 2>&1"
+	return Process.execute("sh", ["-c", fullCmd])
+}
+
+func _readLog(logPath String) String {
+	if !Disk.isFile(logPath) { return "" }
+	return Disk.readTextFile(logPath)
+}
+
+func _printLogFile(logPath String) {
+	var content = _readLog(logPath)
+	if content.count > 0 {
+		IO.writeStderr(content)
+		if !content.endsWith("\n") {
+			IO.writeStderr("\n")
+		}
+	}
+}
+
+func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowMissingAsEmpty Bool) Bool {
+	if tc.expectedOutPath.count == 0 { return true }
+	var expected = ""
+	if Disk.isFile(tc.expectedOutPath) {
+		expected = _normalizeOutput(Disk.readTextFile(tc.expectedOutPath))
+	} else if !allowMissingAsEmpty {
+		print("[\{kindLabel} FAIL] \{tc.displayName} (missing expected output file: \{tc.expectedOutPath})")
+		return false
+	}
+	var actual = _normalizeOutput(_readLog(logPath))
+	if actual != expected {
+		print("[\{kindLabel} FAIL] \{tc.displayName} (output mismatch)")
+		var expectedLabel = if Disk.isFile(tc.expectedOutPath): tc.expectedOutPath else: "<empty>"
+		IO.writeStderr("--- expected (\{expectedLabel}) ---\n\{expected}\n--- actual ---\n\{actual}\n")
+		return false
+	}
+	return true
+}
+
+func _printUsage() {
+	print("Usage: nira-test [options] [path...]")
+	print("Runs tests configured in package.wk (or ./test) including 1 folder deeper.")
+	print("  *.build.nira  Build/compile test (matched against *.build_out.txt)")
+	print("  *.run.nira    Run output test (matched against *.run_out.txt)")
+	print("  *.nira        Unit test (compiled and executed)")
+	print("Options:")
+	print("  -f, --filter <text>              Only run tests whose name contains <text>")
+	print("  -b, --build-only                 Only run *.build.nira tests")
+	print("  -r, --run-only                   Only run *.run.nira tests")
+	print("  -u, --unit-only                  Only run unit (*.nira) tests")
+	print("  -c, --compiler <path>            Path to nira compiler binary (default: nira)")
+	print("  -R, --repository <dir>           Add module search directory (can be repeated)")
+	print("  -w, --working-directory <dir>    Change working directory before running")
+	print("  -v, --verbose                    Print compiler/test output for passing tests too")
+	print("  -h, --help                       Show this help message")
+}
+
+func _parseArgs(argv [String]) _RunnerOptions {
+	var opts _RunnerOptions = (:)
+	var i = 1
+	while i < argv.count {
+		var arg = argv[i]
+		if arg == "-h" || arg == "--help" {
+			opts.showHelp = true
+		} else if arg == "-b" || arg == "--build-only" || arg == "--compile-only" {
+			opts.buildOnly = true
+		} else if arg == "-r" || arg == "--run-only" {
+			opts.runOnly = true
+		} else if arg == "-u" || arg == "--unit-only" {
+			opts.unitOnly = true
+		} else if arg == "-v" || arg == "--verbose" {
+			opts.verbose = true
+		} else if (arg == "-f" || arg == "--filter") && i + 1 < argv.count {
+			i += 1
+			opts.filter = argv[i]
+		} else if arg.startsWith("--filter=") {
+			opts.filter = arg.slice(9, arg.count - 9)
+		} else if (arg == "-c" || arg == "--compiler") && i + 1 < argv.count {
+			i += 1
+			opts.compilerPath = argv[i]
+		} else if arg.startsWith("--compiler=") {
+			opts.compilerPath = arg.slice(11, arg.count - 11)
+		} else if (arg == "-R" || arg == "--repository") && i + 1 < argv.count {
+			i += 1
+			var repoDir = _stripTrailingSlashes(argv[i])
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if arg.startsWith("--repository=") {
+			var repoDir = _stripTrailingSlashes(arg.slice(13, arg.count - 13))
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if (arg == "-w" || arg == "--working-directory") && i + 1 < argv.count {
+			i += 1
+			opts.workingDirectory = argv[i]
+		} else if arg.startsWith("--working-directory=") {
+			opts.workingDirectory = arg.slice(20, arg.count - 20)
+		} else {
+			opts.paths.append(arg)
+		}
+		i += 1
+	}
+	return opts
+}
+
+func _matchesKindFilter(opts _RunnerOptions, kind _TestKind) Bool {
+	if !opts.buildOnly && !opts.runOnly && !opts.unitOnly {
+		return true
+	}
+	if opts.buildOnly && (kind == _TestKind.buildPass || kind == _TestKind.buildError) {
+		return true
+	}
+	if opts.runOnly && kind == _TestKind.runTest {
+		return true
+	}
+	if opts.unitOnly && kind == _TestKind.unit {
+		return true
+	}
+	return false
+}
+
+func _mainEntry() Int {
+	var opts = _parseArgs(Process.getArgv())
+	if opts.showHelp {
+		_printUsage()
+		return 0
+	}
+
+	if opts.workingDirectory.count > 0 {
+		if !Disk.setWorkingDirectory(opts.workingDirectory) {
+			IO.writeStderr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+			return 1
+		}
+	}
+
+	var repos [String] = []
+	for r in opts.repositoryDirs { repos.append(r) }
+
+	if Disk.isFile("package.wk") {
+		var manifest = parsePackageWkFile("package.wk", ".") or {
+			IO.writeStderr("error: \{error.message}\n")
+			return 1
+		}
+		for r in manifest.repositories { repos.append(r) }
+		if opts.paths.count == 0 {
+			for tp in manifest.tests {
+				if Disk.exists(tp) {
+					opts.paths.append(tp)
+				}
+			}
+		}
+	} else if opts.paths.count == 0 && Disk.isDirectory("test") {
+		opts.paths.append("test")
+	}
+
+	if opts.paths.count == 0 {
+		IO.writeStderr("error: no tests found (no package.wk tests or test directory)\n")
+		return 1
+	}
+
+	var tests [_TestCase] = []
+	for p in opts.paths {
+		if Disk.isDirectory(p) {
+			for tc in _discoverTestsInDir(p) {
+				tests.append(tc)
+			}
+		} else if Disk.isFile(p) {
+			tests.append(_classifyTest(p, _basename(p)))
+		} else {
+			IO.writeStderr("error: test path not found: \{p}\n")
+			return 1
+		}
+	}
+
+	var filtered [_TestCase] = []
+	for tc in tests {
+		if !_matchesKindFilter(opts, tc.kind) { continue }
+		if opts.filter.count > 0 && !_strContains(tc.displayName, opts.filter) { continue }
+		filtered.append(tc)
+	}
+
+	if filtered.count == 0 {
+		IO.writeStderr("error: no matching tests found\n")
+		return 1
+	}
+
+	var compiler = if opts.compilerPath.count > 0: opts.compilerPath else: "nira"
+	var repoFlags = ""
+	for r in repos {
+		repoFlags.append(" --repository \{_shellQuote(r)}")
+	}
+
+	var tmpDir = "/tmp/nira_test_runner"
+	Disk.createDirectory(tmpDir)
+
+	var buildTotal = 0
+	var buildPassed = 0
+	var runTotal = 0
+	var runPassed = 0
+	var unitTotal = 0
+	var unitPassed = 0
+	var failedNames [String] = []
+
+	var idx = 0
+	for tc in filtered {
+		var binPath = "\{tmpDir}/test_bin_\{idx}"
+		var logPath = "\{tmpDir}/test_log_\{idx}.txt"
+		var compileCmd = "\{_shellQuote(compiler)}\{repoFlags} -o \{_shellQuote(binPath)} \{_shellQuote(tc.path)}"
+
+		if tc.kind == _TestKind.buildError {
+			buildTotal += 1
+			var rc = _runCaptured(compileCmd, logPath)
+			if rc == 0 {
+				print("[BUILD FAIL] \{tc.displayName} (expected build error, but succeeded)")
+				failedNames.append(tc.displayName)
+			} else if _checkExpectedOutput(tc, logPath, "BUILD", true) {
+				buildPassed += 1
+				print("[BUILD PASS] \{tc.displayName}")
+				if opts.verbose { _printLogFile(logPath) }
+			} else {
+				failedNames.append(tc.displayName)
+			}
+		} else if tc.kind == _TestKind.buildPass {
+			buildTotal += 1
+			var rc = _runCaptured(compileCmd, logPath)
+			if rc != 0 {
+				print("[BUILD FAIL] \{tc.displayName}")
+				_printLogFile(logPath)
+				failedNames.append(tc.displayName)
+			} else if _checkExpectedOutput(tc, logPath, "BUILD", true) {
+				buildPassed += 1
+				print("[BUILD PASS] \{tc.displayName}")
+				if opts.verbose { _printLogFile(logPath) }
+			} else {
+				failedNames.append(tc.displayName)
+			}
+		} else if tc.kind == _TestKind.runTest {
+			runTotal += 1
+			var rc = _runCaptured(compileCmd, logPath)
+			if rc != 0 {
+				print("[RUN FAIL]   \{tc.displayName} (compile failed)")
+				_printLogFile(logPath)
+				failedNames.append(tc.displayName)
+			} else {
+				var runRc = _runCaptured(_shellQuote(binPath), logPath)
+				if runRc != 0 {
+					print("[RUN FAIL]   \{tc.displayName} (exit \{runRc})")
+					_printLogFile(logPath)
+					failedNames.append(tc.displayName)
+				} else if _checkExpectedOutput(tc, logPath, "RUN", false) {
+					runPassed += 1
+					print("[RUN PASS]   \{tc.displayName}")
+					if opts.verbose { _printLogFile(logPath) }
+				} else {
+					failedNames.append(tc.displayName)
+				}
+			}
+		} else {
+			unitTotal += 1
+			var rc = _runCaptured(compileCmd, logPath)
+			if rc != 0 {
+				print("[UNIT FAIL]  \{tc.displayName} (compile failed)")
+				_printLogFile(logPath)
+				failedNames.append(tc.displayName)
+			} else {
+				var runRc = _runCaptured(_shellQuote(binPath), logPath)
+				if runRc != 0 {
+					print("[UNIT FAIL]  \{tc.displayName} (exit \{runRc})")
+					_printLogFile(logPath)
+					failedNames.append(tc.displayName)
+				} else {
+					unitPassed += 1
+					print("[UNIT PASS]  \{tc.displayName}")
+					if opts.verbose { _printLogFile(logPath) }
+				}
+			}
+		}
+
+		if Disk.isFile(binPath) { Disk.removeFile(binPath) }
+		if Disk.isFile(logPath) { Disk.removeFile(logPath) }
+		idx += 1
+	}
+
+	var total = buildTotal + runTotal + unitTotal
+	var passed = buildPassed + runPassed + unitPassed
+	print("")
+	print("Summary: \{passed}/\{total} passed (\{buildPassed}/\{buildTotal} build, \{runPassed}/\{runTotal} run, \{unitPassed}/\{unitTotal} unit)")
+
+	if failedNames.count > 0 {
+		print("Failed tests:")
+		for fn in failedNames {
+			print("  - \{fn}")
+		}
+		return 1
+	}
+	return 0
+}
+
+var exitCode = _mainEntry()
+if exitCode != 0 {
+	Process.exit(exitCode)
+}

@@ -1,0 +1,20 @@
+import Process
+
+typealias Num = Int
+
+enum Color {
+	red,
+	green,
+	blue = 10,
+}
+
+func main() {
+	var n Num = 5
+	if n != 5 { Process.exit(1) }
+
+	var c = Color.red
+	if c == Color.green { Process.exit(1) }
+	if Color.blue == Color.red { Process.exit(1) }
+}
+
+main()

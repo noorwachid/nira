@@ -1,0 +1,47 @@
+import IO
+import Process
+
+func fail(msg String) {
+	IO.writeStderr("ASSERTION FAILED: \{msg}\n")
+	Process.exit(1)
+}
+
+func assertTrue(cond Bool, msg String = "expected true") {
+	if !cond {
+		fail(msg)
+	}
+}
+
+func assertFalse(cond Bool, msg String = "expected false") {
+	if cond {
+		fail(msg)
+	}
+}
+
+func assertEqInt(actual Int, expected Int, msg String = "") {
+	if actual != expected {
+		var prefix = if msg.count > 0: "\{msg}: " else: ""
+		fail("\{prefix}expected \{expected}, got \{actual}")
+	}
+}
+
+func assertEqFloat(actual Float, expected Float, msg String = "") {
+	if actual != expected {
+		var prefix = if msg.count > 0: "\{msg}: " else: ""
+		fail("\{prefix}expected \{expected}, got \{actual}")
+	}
+}
+
+func assertEqBool(actual Bool, expected Bool, msg String = "") {
+	if actual != expected {
+		var prefix = if msg.count > 0: "\{msg}: " else: ""
+		fail("\{prefix}expected \{expected}, got \{actual}")
+	}
+}
+
+func assertEqString(actual String, expected String, msg String = "") {
+	if actual != expected {
+		var prefix = if msg.count > 0: "\{msg}: " else: ""
+		fail("\{prefix}expected '\{expected}', got '\{actual}'")
+	}
+}

@@ -1,0 +1,44 @@
+import Process
+
+var _x Int = 10
+
+func _private(v Int) Int {
+	return v + _x
+}
+
+struct A {
+	var public Int
+	var _private Int
+
+	create() {
+		self.public = 0
+		self._private = 5
+	}
+
+	func _method() Int {
+		return self._private + 1
+	}
+
+	func getSecret() Int {
+		return self._method()
+	}
+}
+
+struct _B {
+	var value Int
+
+	create() {
+		self.value = 42
+	}
+}
+
+func main() {
+	var a = A()
+	var b = _B()
+	var total = _private(a.getSecret() + b.value)
+	if total != 58 {
+		Process.exit(1)
+	}
+}
+
+main()

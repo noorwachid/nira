@@ -12,7 +12,7 @@
 	],
 
 	repositories: [
-		"..",
+		"../core",
 		"../runtime",
 	],
 )

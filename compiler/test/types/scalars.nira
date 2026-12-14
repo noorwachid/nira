@@ -1,0 +1,35 @@
+import TestSuite
+
+func main() {
+	var b Bool = true
+	assertTrue(b, "bool true")
+	assertFalse(!b, "bool negated")
+
+	var i Int = 42
+	var hex = 0x2A
+	var bin = 0b101010
+	var sep = 1'000
+	assertEqInt(i, hex, "hex literal")
+	assertEqInt(i, bin, "bin literal")
+	assertEqInt(sep, 1000, "digit separator")
+
+	var f Float = 3.5
+	assertTrue(f > 3.0 && f < 4.0, "float range")
+
+	var opt Int? = null
+	assertTrue(opt == null, "nullable null")
+	opt = 7
+	assertTrue(opt != null, "nullable non-null")
+	if opt != null {
+		assertEqInt(opt, 7, "nullable narrowed")
+	}
+
+	var s = "hello"
+	var interp = "\{s} \{i}"
+	assertEqString(interp, "hello 42", "string interpolation")
+	assertEqInt(s.count, 5, "string count")
+	assertTrue(s.startsWith("he"), "startsWith")
+	assertTrue(s.endsWith("lo"), "endsWith")
+}
+
+main()

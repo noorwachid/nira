@@ -1,4 +1,0 @@
-class Foo {
-    var x Int = 10
-    create() {}
-}

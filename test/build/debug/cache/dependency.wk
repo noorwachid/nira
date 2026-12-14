@@ -1,0 +1,14 @@
+{
+  "Conv": [],
+  "Disk": [
+    "Conv"
+  ],
+  "IO": [],
+  "Process": [],
+  "NiraTest": [
+    "Disk",
+    "IO",
+    "Process",
+    "Conv"
+  ]
+}

@@ -1,0 +1,96 @@
+import TestSuite
+
+enum Permission {
+	read,
+	write,
+	execute,
+}
+
+enum SeqPermission {
+	read = 0,
+	write = 1,
+	execute = 2,
+}
+
+enum BigFlags {
+	f0, f1, f2, f3, f4, f5, f6, f7, f8, f9,
+}
+
+func hasWrite(p Flags<Permission>) Bool {
+	return p.contains(.write)
+}
+
+func makeRW() Flags<Permission> {
+	return [.read, .write]
+}
+
+class Holder {
+	var perms Flags<Permission>
+
+	create() {
+		self.perms = []
+	}
+}
+
+func main() {
+	var permissionFlags Flags<Permission>
+	assertEqInt(permissionFlags.count, 0, "empty count")
+	assertTrue(permissionFlags.isEmpty(), "isEmpty")
+	assertEqInt(permissionFlags.value as Int, 0, "empty value")
+
+	permissionFlags = [.read, .write, .execute]
+	assertEqInt(permissionFlags.count, 3, "count 3")
+	assertFalse(permissionFlags.isEmpty(), "not empty")
+	assertEqInt(permissionFlags.value as Int, 7, "value 7")
+
+	permissionFlags.remove(.read)
+	assertFalse(permissionFlags.contains(.read), "removed read")
+	assertTrue(permissionFlags.contains(.write), "still has write")
+	assertTrue(permissionFlags.contains(.execute), "still has execute")
+	assertEqInt(permissionFlags.count, 2, "count 2")
+
+	permissionFlags.add(.read)
+	assertTrue(permissionFlags.contains(.read), "added read")
+	assertEqInt(permissionFlags.count, 3, "count 3 again")
+
+	var explicitFlags Flags<Permission, UInt64>
+	explicitFlags = [.read, .execute]
+	assertEqInt(explicitFlags.count, 2, "explicit UInt64 count")
+	assertTrue(explicitFlags.contains(.execute), "explicit UInt64 execute")
+
+	var seqFlags Flags<SeqPermission> = [.read, .execute]
+	assertEqInt(seqFlags.count, 2, "seqFlags count")
+	assertTrue(seqFlags.contains(.read), "seqFlags read")
+	assertFalse(seqFlags.contains(.write), "seqFlags not write")
+
+	var big Flags<BigFlags>
+	big.add(.f0)
+	big.add(.f9)
+	assertEqInt(big.count, 2, "big count")
+	assertTrue(big.contains(.f9), "big f9")
+	assertFalse(big.contains(.f5), "big not f5")
+
+	assertTrue(hasWrite([.write]), "param array literal true")
+	assertFalse(hasWrite([.read]), "param array literal false")
+
+	var rw = makeRW()
+	assertTrue(rw == [.read, .write], "equality true")
+	assertFalse(rw == [.read], "equality false")
+
+	var arr [Permission] = [.read, .execute]
+	var fromArr Flags<Permission> = arr
+	assertTrue(fromArr == [.read, .execute], "from array var")
+
+	var h = Holder()
+	h.perms.add(.write)
+	assertTrue(h.perms.contains(.write), "class field write")
+	assertEqInt(h.perms.count, 1, "class field count")
+
+	var optFlags Flags<Permission>? = [.read]
+	assertTrue(optFlags != null, "optional flags not null")
+	if optFlags != null {
+		assertTrue(optFlags.contains(.read), "optional flags read")
+	}
+}
+
+main()

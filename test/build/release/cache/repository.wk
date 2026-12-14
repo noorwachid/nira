@@ -1,0 +1,11 @@
+{
+  "Nira": "../core",
+  "Conv": "../runtime/conv",
+  "Disk": "../runtime/disk",
+  "Marshall.Csv": "../runtime/marshall-csv",
+  "IO": "../runtime/io",
+  "Process": "../runtime/process",
+  "Marshall.Wk": "../runtime/marshall-wk",
+  "Marshall.Json": "../runtime/marshall-json",
+  "TestSuite": "/home/noor/.local/share/nira/runtime/TestSuite"
+}

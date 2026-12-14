@@ -1,0 +1,18 @@
+(
+	id: "NiraTest",
+	program: "nira-test",
+	type: "exec",
+
+	dependencies: [
+		"Nira",
+		"Disk",
+		"IO",
+		"Process",
+		"Conv",
+	],
+
+	repositories: [
+		"../core",
+		"../runtime",
+	],
+)

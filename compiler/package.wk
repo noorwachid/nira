@@ -34,7 +34,7 @@
 	],
 
 	repositories: [
-		"..",
+		"../core",
 		"../runtime",
 	],
 )

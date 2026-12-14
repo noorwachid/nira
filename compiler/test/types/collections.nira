@@ -1,0 +1,76 @@
+import TestSuite
+
+func main() {
+	# Array<Int>
+	var arr = [10, 20, 30, 40, 50]
+	assertEqInt(arr.count, 5, "arr count")
+	assertEqInt(arr[0], 10, "arr[0]")
+	arr.append(60)
+	assertEqInt(arr.count, 6, "arr append count")
+	arr.remove(0)
+	assertEqInt(arr[0], 20, "arr remove(0)")
+
+	# String.slice(start, length)
+	assertEqString("hello world".slice(1, 4), "ello", "slice(1, 4)")
+	assertEqString("hello world".slice(0, 5), "hello", "slice(0, 5)")
+	assertEqString("hello world".slice(6, 5), "world", "slice(6, 5)")
+	assertEqString("hello world".slice(6, 100), "world", "slice(6, 100)")
+	assertEqString("hello world".slice(-3, 5), "hello", "slice(-3, 5)")
+	assertEqString("hello world".slice(3, 0), "", "slice(3, 0)")
+	assertEqString("hello world".slice(3, -2), "", "slice(3, -2)")
+	assertEqString("hello world".slice(11, 5), "", "slice(11, 5)")
+	assertEqString("hello world".slice(50, 5), "", "slice(50, 5)")
+	assertEqString("".slice(0, 5), "", "empty slice")
+
+	# Heap String (>15 bytes)
+	var longStr = "abcdefghijklmnopqrstuvwxyz"
+	assertEqString(longStr.slice(5, 10), "fghijklmno", "longStr slice(5, 10)")
+	assertEqString(longStr.slice(2, 20), "cdefghijklmnopqrstuv", "longStr slice(2, 20)")
+	assertEqString(longStr.slice(20, 10), "uvwxyz", "longStr slice(20, 10)")
+
+	# Array<Int>.slice(start, length)
+	var a = [10, 20, 30, 40, 50]
+	var a1 = a.slice(1, 2)
+	assertEqInt(a1.count, 2, "a1 count")
+	assertEqInt(a1[0], 20, "a1[0]")
+	assertEqInt(a1[1], 30, "a1[1]")
+
+	var a2 = a.slice(0, 3)
+	assertEqInt(a2.count, 3, "a2 count")
+	assertEqInt(a2[2], 30, "a2[2]")
+
+	var a3 = a.slice(3, 10)
+	assertEqInt(a3.count, 2, "a3 count")
+	assertEqInt(a3[0], 40, "a3[0]")
+	assertEqInt(a3[1], 50, "a3[1]")
+
+	var a4 = a.slice(-2, 2)
+	assertEqInt(a4.count, 2, "a4 count")
+	assertEqInt(a4[0], 10, "a4[0]")
+	assertEqInt(a4[1], 20, "a4[1]")
+
+	assertEqInt(a.slice(2, 0).count, 0, "slice(2, 0)")
+	assertEqInt(a.slice(2, -1).count, 0, "slice(2, -1)")
+	assertEqInt(a.slice(5, 2).count, 0, "slice(5, 2)")
+
+	var emptyArr [Int] = []
+	assertEqInt(emptyArr.slice(0, 3).count, 0, "emptyArr slice")
+
+	# Array<String>.slice
+	var strs = ["aa", "bb", "cc", "dd"]
+	var s1 = strs.slice(1, 2)
+	assertEqInt(s1.count, 2, "strs slice count")
+	assertEqString(s1[0], "bb", "s1[0]")
+	assertEqString(s1[1], "cc", "s1[1]")
+
+	# HashTable<String, Int>
+	var ht [String: Int] = ["one": 1, "two": 2]
+	assertTrue(ht.has("one"), "ht has one")
+	assertEqInt(ht["two"], 2, "ht[two]")
+	ht["three"] = 3
+	assertEqInt(ht.count, 3, "ht count")
+	ht.remove("one")
+	assertFalse(ht.has("one"), "ht removed one")
+}
+
+main()

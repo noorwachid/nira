@@ -1,0 +1,31 @@
+import TestSuite
+
+func main() {
+	# String <-> NUL-terminated C pointer
+	var greeting = "hello C conversions!"
+	var zPtr = C.stringToZPointer(greeting)
+	var roundTrip = C.zPointerToString(zPtr)
+	assertEqString(roundTrip, greeting, "stringToZPointer/zPointerToString")
+
+	# Short inline String (<= 15 bytes) NUL-terminated C pointer
+	var shortStr = "short"
+	assertEqString(C.zPointerToString(C.stringToZPointer(shortStr)), shortStr, "inline stringToZPointer")
+
+	# String -> C.stringToPointer -> C.pointerToString / C.pointerToBytes / C.pointerToByteBuffer
+	var raw = "abc\0def"
+	var ptr = C.stringToPointer(raw)
+	var asStr = C.pointerToString(ptr, raw.count)
+	assertEqInt(asStr.count, raw.count, "pointerToString count")
+	assertTrue(asStr[3] == (0 as Byte) && asStr[4] == 'd', "pointerToString NUL byte")
+
+	var bytes = C.pointerToBytes(ptr, raw.count)
+	assertEqInt(bytes.count, raw.count, "pointerToBytes count")
+	assertTrue(bytes[0] == 'a' && bytes[3] == (0 as Byte), "pointerToBytes content")
+
+	var buf = C.pointerToByteBuffer(C.bytesToPointer(bytes), bytes.count)
+	assertEqInt(buf.count, bytes.count, "pointerToByteBuffer count")
+	var fromBuf = C.pointerToString(C.byteBufferToPointer(buf), buf.count)
+	assertEqString(fromBuf, raw, "byteBufferToPointer/pointerToString")
+}
+
+main()

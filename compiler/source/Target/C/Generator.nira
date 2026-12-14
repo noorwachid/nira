@@ -4529,6 +4529,28 @@ class _CGen {
 					var clC = cType(fnT)
 					var ct = fnT as ClosureType
 					var isVoidCl = ct.returnType is UnitType && ct.returnType.symbol == "Void"
+					var isDirectFn = false
+					if c.args[0] is ID {
+						var fnId = c.args[0] as ID
+						var rawFn = "Nr_\{fnId.symbol}"
+						if !fnId.isGenerated && !varDeclTypes.has(rawFn) && !rawCTemps.has(fnId.symbol) && !foreignSyms.has(fnId.symbol) {
+							isDirectFn = true
+						}
+					}
+					if isDirectFn {
+						var fnExpr = emitExpr(c.args[0])
+						var hName = "NryTaskDetachFn_\{taskM}_\{fnExpr}"
+						if !emittedFlagsHelpers.has(hName) {
+							emittedFlagsHelpers[hName] = true
+							var tramp = "NryDetachFnTramp_\{taskM}_\{fnExpr}"
+							extraProtos.append("static void \{tramp}(void* cls, void* taskPtr);\n")
+							extraProtos.append("static \{taskPtrC} \{hName}(void);\n")
+							var callBody = if isVoidCl: "    \{fnExpr}();\n    Nrm\{inner}_resolve(t, true);\n" else: "    \{cType(ct.returnType)} _res = \{fnExpr}();\n    Nrm\{inner}_resolve(t, _res);\n"
+							extraHelpers.append("static void \{tramp}(void* cls, void* taskPtr) {\n    (void)cls;\n    \{taskPtrC} t = (\{taskPtrC})taskPtr;\n\{callBody}}\n")
+							extraHelpers.append("static \{taskPtrC} \{hName}(void) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->Nr_status = Nr_TaskStatus_started;\n    NrxThreadPoolSubmit(\{tramp}, NULL, (void*)t);\n    return t;\n}\n\n")
+						}
+						return "\{hName}()"
+					}
 					var hName = "NryTaskDetach_\{taskM}_\{encodeTypeInner(fnT)}"
 					if !emittedFlagsHelpers.has(hName) {
 						emittedFlagsHelpers[hName] = true

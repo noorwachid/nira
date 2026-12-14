@@ -1,0 +1,98 @@
+import Disk
+import TestSuite
+
+func coroutine(label String, log [String]) Task<Void> {
+	for i in 1 ... 3 {
+		log.append("\{label}: \{i}")
+	}
+}
+
+func readFileTask(path String) Task<String> {
+	var handle = AsyncIO.open(path, [.read])
+	if handle < 0 {
+		return Error("failed to open \{path}")
+	}
+	var buffer = ByteBuffer(16)
+	var content = ""
+	var offset = 0
+
+	while true {
+		var readCount = await AsyncIO.read(handle, offset, buffer)!
+		if readCount == 0 {
+			break
+		}
+		offset += readCount
+		content.appendByteBuffer(buffer)
+	}
+	AsyncIO.close(handle)
+	return content
+}
+
+func heavyCompute() Int {
+	var sum = 0
+	for i in 1 ... 1000 {
+		sum += i
+	}
+	return sum
+}
+
+func main() {
+	var log [String] = []
+	var coA = coroutine("A", log)
+	var coB = coroutine("B", log)
+
+	await coA or { fail("coA: \{error.message}"); return }
+	await coB or { fail("coB: \{error.message}"); return }
+
+	assertEqInt(log.count, 6, "coroutine log count")
+	assertEqString(log[0], "A: 1", "log[0]")
+	assertEqString(log[1], "A: 2", "log[1]")
+	assertEqString(log[2], "A: 3", "log[2]")
+	assertEqString(log[3], "B: 1", "log[3]")
+	assertEqString(log[4], "B: 2", "log[4]")
+	assertEqString(log[5], "B: 3", "log[5]")
+	assertTrue(coA.status == TaskStatus.completed, "coA status completed")
+
+	var tmpPath = "/tmp/nira_asyncio_unit_test.txt"
+	var f = File(tmpPath, FileMode.write)
+	f.write("hello asyncio world!")
+	f.close()
+
+	var readTask = readFileTask(tmpPath)
+	var content = await readTask or {
+		fail("readTask: \{error.message}")
+		return
+	}
+	assertEqString(content, "hello asyncio world!", "asyncio read content")
+
+	Task.sleep(1)
+
+	var computeTask = Task<Int>.detach(heavyCompute)
+	var computeResult = await computeTask or {
+		fail("detach: \{error.message}")
+		return
+	}
+	assertEqInt(computeResult, 500500, "detach compute result")
+
+	var fA = readFileTask(tmpPath)
+	var fB = readFileTask(tmpPath)
+	var firstTask = Task.race([fA, fB])
+	var firstVal = firstTask.value or {
+		fail("race: \{error.message}")
+		return
+	}
+	assertEqString(firstVal, "hello asyncio world!", "race val")
+
+	var fC = readFileTask(tmpPath)
+	var fD = readFileTask(tmpPath)
+	var tasks = Task.all([fC, fD])
+	for t in tasks {
+		var v = t.value or {
+			fail("all: \{error.message}")
+			return
+		}
+		assertEqString(v, "hello asyncio world!", "all val")
+	}
+
+	removeFile(tmpPath)
+}

@@ -1,0 +1,52 @@
+import Process
+
+open class Base {
+	var x Int
+	create() {
+		self.x = 1
+	}
+	func foo() Int { return self.x }
+}
+
+class Derived: Base {
+	var y Int
+	create() {
+		base()
+		self.y = 2
+	}
+	func derivedMethod() Int { return self.y }
+}
+
+class OtherDerived: Base {
+	var z Int
+	create() {
+		base()
+		self.z = 3
+	}
+	func otherMethod() Int { return self.z }
+}
+
+func takeDerived(d Derived) Int {
+	return d.derivedMethod()
+}
+
+func main() {
+	var b Base = Derived()
+	if b is Derived {
+		var a = b.derivedMethod()
+		var c = b.y
+		var d = takeDerived(b)
+		if a != 2 || c != 2 || d != 2 { Process.exit(1) }
+		b = OtherDerived()
+		var e = b.foo()
+		if e != 1 { Process.exit(1) }
+	}
+
+	var opt Int? = 5
+	if opt != null {
+		var y Int = opt
+		if y != 5 { Process.exit(1) }
+	}
+}
+
+main()

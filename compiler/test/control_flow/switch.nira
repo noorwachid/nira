@@ -1,0 +1,32 @@
+import TestSuite
+
+func classify(x Int) String {
+	return switch x {
+		case 1, 2, 3: "small"
+		case 4, 5: "medium"
+		case: "large"
+	}
+}
+
+func main() {
+	assertEqString(classify(2), "small", "switch expr 2")
+	assertEqString(classify(5), "medium", "switch expr 5")
+	assertEqString(classify(10), "large", "switch expr default")
+
+	var out = ""
+	var v = 2
+	switch v {
+		case 1 {
+			out = "one"
+		}
+		case 2, 3 {
+			out = "two or three"
+		}
+		case {
+			out = "other"
+		}
+	}
+	assertEqString(out, "two or three", "switch statement")
+}
+
+main()

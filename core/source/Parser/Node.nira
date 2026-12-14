@@ -1,0 +1,797 @@
+enum Op {
+	negate,
+	not,
+	logicNot,
+
+	multiply,
+	divide,
+	modulo,
+
+	add,
+	substract,
+
+	shiftLeft,
+	shiftRight,
+
+	and,
+
+	xor,
+
+	or,
+
+	rangeExclusive,
+	rangeInclusive,
+
+	less,
+	lessEqual,
+	greater,
+	greaterEqual,
+
+	equal,
+	notEqual,
+
+	logicAnd,
+
+	logicOr,
+}
+
+func opName(op Op) String {
+	switch op {
+		case .negate { return "Negate" }
+		case .not { return "Not" }
+		case .logicNot { return "LogicNot" }
+		case .multiply { return "Multiply" }
+		case .divide { return "Divide" }
+		case .modulo { return "Modulo" }
+		case .add { return "Add" }
+		case .substract { return "Substract" }
+		case .shiftLeft { return "ShiftLeft" }
+		case .shiftRight { return "ShiftRight" }
+		case .and { return "And" }
+		case .xor { return "Xor" }
+		case .or { return "Or" }
+		case .rangeExclusive { return "RangeExclusive" }
+		case .rangeInclusive { return "RangeInclusive" }
+		case .less { return "Less" }
+		case .lessEqual { return "LessEqual" }
+		case .greater { return "Greater" }
+		case .greaterEqual { return "GreaterEqual" }
+		case .equal { return "Equal" }
+		case .notEqual { return "NotEqual" }
+		case .logicAnd { return "LogicAnd" }
+		case .logicOr { return "LogicOr" }
+	}
+	return "Add"
+}
+
+open class Node {
+	var range Range
+	var type Type?
+	var isGenerated Bool
+	var astId Int
+	var isStackAlloc Bool
+	var isUniqueTarget Bool
+
+	create(range Range) {
+		self.type = null
+		self.isGenerated = false
+		self.astId = 0
+		self.isStackAlloc = false
+		self.isUniqueTarget = false
+		self.range = range
+	}
+}
+
+class Source: Node {
+	var body [Node]
+
+	create(range Range, body [Node]) {
+		base(range)
+		self.body = body
+	}
+}
+
+class Block: Node {
+	var body [Node]
+
+	create(range Range, body [Node]) {
+		base(range)
+		self.body = body
+	}
+}
+
+class Import: Node {
+	var path [String]
+
+	create(range Range, path [String]) {
+		base(range)
+		self.path = path
+	}
+}
+
+class NullLiteral: Node {
+	create(range Range) {
+		base(range)
+	}
+}
+
+class BoolLiteral: Node {
+	var value Bool
+
+	create(range Range, value Bool) {
+		base(range)
+		self.value = value
+	}
+}
+
+class ByteLiteral: Node {
+	var value Byte
+
+	create(range Range, value Byte) {
+		base(range)
+		self.value = value
+	}
+}
+
+class IntLiteral: Node {
+	var value Int
+
+	create(range Range, value Int) {
+		base(range)
+		self.value = value
+	}
+}
+
+class FloatLiteral: Node {
+	var value Float
+
+	create(range Range, value Float) {
+		base(range)
+		self.value = value
+	}
+}
+
+class StringLiteral: Node {
+	var value String
+
+	create(range Range, value String) {
+		base(range)
+		self.value = value
+	}
+}
+
+class StringInterp: Node {
+	var parts [Node]
+
+	create(range Range, parts [Node]) {
+		base(range)
+		self.parts = parts
+	}
+}
+
+class ListLiteral: Node {
+	var items [Node]
+
+	create(range Range, items [Node]) {
+		base(range)
+		self.items = items
+	}
+}
+
+class HashTableEntry {
+	var key Node
+	var value Node
+
+	create(key Node, value Node) {
+		self.key = key
+		self.value = value
+	}
+}
+
+class HashTableLiteral: Node {
+	var entries [HashTableEntry]
+
+	create(range Range, entries [HashTableEntry]) {
+		base(range)
+		self.entries = entries
+	}
+}
+
+class TupleEntry {
+	var name String
+	var value Node
+
+	create(name String, value Node) {
+		self.name = name
+		self.value = value
+	}
+}
+
+class TupleLiteral: Node {
+	var entries [TupleEntry]
+
+	create(range Range, entries [TupleEntry]) {
+		base(range)
+		self.entries = entries
+	}
+}
+
+class ParenExpr: Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(range)
+		self.expr = expr
+	}
+}
+
+class TypeLiteral: Node {
+	create(range Range, type Type?) {
+		base(range)
+		self.type = type
+	}
+}
+
+class ClosureParam {
+	var range Range
+	var name String
+	var typeLiteral TypeLiteral?
+
+	create(range Range, name String, typeLiteral TypeLiteral?) {
+		self.range = range
+		self.name = name
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class ClosureLiteral: Node {
+	var params [ClosureParam]
+	var returnType TypeLiteral?
+	var body Node
+
+	create(range Range, params [ClosureParam], returnType TypeLiteral?, body Node) {
+		base(range)
+		self.params = params
+		self.returnType = returnType
+		self.body = body
+	}
+}
+
+class ID: Node {
+	var symbol String
+
+	create(range Range, symbol String) {
+		base(range)
+		self.symbol = symbol
+	}
+}
+
+class ImplicitMember: Node {
+	var symbol String
+
+	create(range Range, symbol String) {
+		base(range)
+		self.symbol = symbol
+	}
+}
+
+class BinOp: Node {
+	var op Op
+	var left Node
+	var right Node
+
+	create(range Range, op Op, left Node, right Node) {
+		base(range)
+		self.op = op
+		self.left = left
+		self.right = right
+	}
+}
+
+class UnOp: Node {
+	var op Op
+	var expr Node
+
+	create(range Range, op Op, expr Node) {
+		base(range)
+		self.op = op
+		self.expr = expr
+	}
+}
+
+class TypeCheck: Node {
+	var expr Node
+	var typeLiteral TypeLiteral
+
+	create(range Range, expr Node, typeLiteral TypeLiteral) {
+		base(range)
+		self.expr = expr
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class TypeCast: Node {
+	var expr Node
+	var typeLiteral TypeLiteral
+
+	create(range Range, expr Node, typeLiteral TypeLiteral) {
+		base(range)
+		self.expr = expr
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class MemberAccess: Node {
+	var target Node
+	var member String
+
+	create(range Range, target Node, member String) {
+		base(range)
+		self.target = target
+		self.member = member
+	}
+}
+
+class GenericArgs: Node {
+	var target Node
+	var args [TypeLiteral]
+
+	create(range Range, target Node, args [TypeLiteral]) {
+		base(range)
+		self.target = target
+		self.args = args
+	}
+}
+
+class Call: Node {
+	var callee Node
+	var args [Node]
+
+	create(range Range, callee Node, args [Node]) {
+		base(range)
+		self.callee = callee
+		self.args = args
+	}
+}
+
+class Subscript: Node {
+	var target Node
+	var index Node
+
+	create(range Range, target Node, index Node) {
+		base(range)
+		self.target = target
+		self.index = index
+	}
+}
+
+class ErrorPropagate: Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(range)
+		self.expr = expr
+	}
+}
+
+class ErrorOr: Node {
+	var expr Node
+	var handler Node
+
+	create(range Range, expr Node, handler Node) {
+		base(range)
+		self.expr = expr
+		self.handler = handler
+	}
+}
+
+class AwaitExpr: Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(range)
+		self.expr = expr
+	}
+}
+
+class Decl: Node {
+	var symbol String
+	var typeLiteral TypeLiteral?
+	var value Node?
+
+	create(range Range, symbol String, typeLiteral TypeLiteral?, value Node?) {
+		base(range)
+		self.symbol = symbol
+		self.typeLiteral = typeLiteral
+		self.value = value
+	}
+}
+
+class TupleUnpackDecl: Node {
+	var symbols [String]
+	var value Node
+
+	create(range Range, symbols [String], value Node) {
+		base(range)
+		self.symbols = symbols
+		self.value = value
+	}
+}
+
+class Assign: Node {
+	var target Node
+	var value Node
+
+	create(range Range, target Node, value Node) {
+		base(range)
+		self.target = target
+		self.value = value
+	}
+}
+
+class TupleUnpackAssign: Node {
+	var targets [Node]
+	var value Node
+
+	create(range Range, targets [Node], value Node) {
+		base(range)
+		self.targets = targets
+		self.value = value
+	}
+}
+
+class AssignSelf: Node {
+	var op Op
+	var target Node
+	var value Node
+
+	create(range Range, op Op, target Node, value Node) {
+		base(range)
+		self.op = op
+		self.target = target
+		self.value = value
+	}
+}
+
+class Return: Node {
+	var value Node?
+
+	create(range Range, value Node?) {
+		base(range)
+		self.value = value
+	}
+}
+
+class Break: Node {
+	var depth Node?
+
+	create(range Range, depth Node?) {
+		base(range)
+		self.depth = depth
+	}
+}
+
+class Continue: Node {
+	var depth Node?
+
+	create(range Range, depth Node?) {
+		base(range)
+		self.depth = depth
+	}
+}
+
+class If: Node {
+	var condition Node
+	var thenBranch Node
+	var elseBranch Node?
+
+	create(range Range, condition Node, thenBranch Node, elseBranch Node?) {
+		base(range)
+		self.condition = condition
+		self.thenBranch = thenBranch
+		self.elseBranch = elseBranch
+	}
+}
+
+class SwitchCase {
+	var range Range
+	var patterns [Node]
+	var body Node
+
+	create(range Range, patterns [Node], body Node) {
+		self.range = range
+		self.patterns = patterns
+		self.body = body
+	}
+}
+
+class Switch: Node {
+	var target Node
+	var cases [SwitchCase]
+
+	create(range Range, target Node, cases [SwitchCase]) {
+		base(range)
+		self.target = target
+		self.cases = cases
+	}
+}
+
+class While: Node {
+	var condition Node
+	var body Node
+
+	create(range Range, condition Node, body Node) {
+		base(range)
+		self.condition = condition
+		self.body = body
+	}
+}
+
+class For: Node {
+	var varName String
+	var iterable Node
+	var body Node
+
+	create(range Range, varName String, iterable Node, body Node) {
+		base(range)
+		self.varName = varName
+		self.iterable = iterable
+		self.body = body
+	}
+}
+
+class FuncParam {
+	var range Range
+	var name String
+	var typeLiteral TypeLiteral?
+	var defaultValue Node?
+	var isGenerated Bool
+
+	create(range Range, name String, typeLiteral TypeLiteral?, defaultValue Node? = null) {
+		self.isGenerated = false
+		self.range = range
+		self.name = name
+		self.typeLiteral = typeLiteral
+		self.defaultValue = defaultValue
+	}
+}
+
+class FuncDecl: Node {
+	var name String
+	var typeParams [String]
+	var materializedTypeArgs [Type]
+	var modulePath [String]
+	var params [FuncParam]
+	var returnType TypeLiteral?
+	var canThrow Bool
+	var isOpen Bool
+	var isOverride Bool
+	var body Node
+
+	create(
+		range Range,
+		name String,
+		typeParams [String],
+		params [FuncParam],
+		returnType TypeLiteral?,
+		canThrow Bool,
+		isOpen Bool,
+		isOverride Bool,
+		body Node
+	) {
+		base(range)
+		self.materializedTypeArgs = []
+		self.modulePath = []
+		self.name = name
+		self.typeParams = typeParams
+		self.params = params
+		self.returnType = returnType
+		self.canThrow = canThrow
+		self.isOpen = isOpen
+		self.isOverride = isOverride
+		self.body = body
+	}
+}
+
+class CreateDecl: Node {
+	var params [FuncParam]
+	var canThrow Bool
+	var body Node
+
+	create(range Range, params [FuncParam], canThrow Bool, body Node) {
+		base(range)
+		self.params = params
+		self.canThrow = canThrow
+		self.body = body
+	}
+}
+
+class DestroyDecl: Node {
+	var body Node
+
+	create(range Range, body Node) {
+		base(range)
+		self.body = body
+	}
+}
+
+class PropertyDecl: Node {
+	var symbol String
+	var typeLiteral TypeLiteral?
+	var hasGetter Bool
+	var getterCanThrow Bool
+	var getterBody Node?
+	var hasSetter Bool
+	var setterCanThrow Bool
+	var setterBody Node?
+
+	create(
+		range Range,
+		symbol String,
+		typeLiteral TypeLiteral?,
+		hasGetter Bool,
+		getterCanThrow Bool,
+		getterBody Node?,
+		hasSetter Bool,
+		setterCanThrow Bool,
+		setterBody Node?
+	) {
+		base(range)
+		self.symbol = symbol
+		self.typeLiteral = typeLiteral
+		self.hasGetter = hasGetter
+		self.getterCanThrow = getterCanThrow
+		self.getterBody = getterBody
+		self.hasSetter = hasSetter
+		self.setterCanThrow = setterCanThrow
+		self.setterBody = setterBody
+	}
+}
+
+class StructDecl: Node {
+	var name String
+	var typeParams [String]
+	var materializedTypeArgs [Type]
+	var modulePath [String]
+	var members [Node]
+
+	create(range Range, name String, typeParams [String], members [Node]) {
+		base(range)
+		self.materializedTypeArgs = []
+		self.modulePath = []
+		self.name = name
+		self.typeParams = typeParams
+		self.members = members
+	}
+}
+
+class UnionDecl: Node {
+	var name String
+	var modulePath [String]
+	var members [Node]
+
+	create(range Range, name String, members [Node]) {
+		base(range)
+		self.modulePath = []
+		self.name = name
+		self.members = members
+	}
+}
+
+class ClassDecl: Node {
+	var name String
+	var typeParams [String]
+	var materializedTypeArgs [Type]
+	var modulePath [String]
+	var isOpen Bool
+	var baseType TypeLiteral?
+	var parents [TypeLiteral]
+	var interfaces [TypeLiteral]
+	var members [Node]
+
+	create(
+		range Range,
+		name String,
+		typeParams [String],
+		isOpen Bool,
+		baseType TypeLiteral?,
+		members [Node]
+	) {
+		base(range)
+		self.materializedTypeArgs = []
+		self.modulePath = []
+		self.parents = []
+		self.interfaces = []
+		self.name = name
+		self.typeParams = typeParams
+		self.isOpen = isOpen
+		self.baseType = baseType
+		self.members = members
+	}
+}
+
+class InterfaceDecl: Node {
+	var name String
+	var typeParams [String]
+	var modulePath [String]
+	var members [Node]
+
+	create(
+		range Range,
+		name String,
+		typeParams [String],
+		members [Node]
+	) {
+		base(range)
+		self.modulePath = []
+		self.name = name
+		self.typeParams = typeParams
+		self.members = members
+	}
+}
+
+class EnumMember {
+	var range Range
+	var name String
+	var value Node?
+
+	create(range Range, name String, value Node? = null) {
+		self.range = range
+		self.name = name
+		self.value = value
+	}
+}
+
+class EnumDecl: Node {
+	var name String
+	var members [EnumMember]
+
+	create(range Range, name String, members [EnumMember]) {
+		base(range)
+		self.name = name
+		self.members = members
+	}
+}
+
+class TypeAliasDecl: Node {
+	var name String
+	var typeParams [String]
+	var typeLiteral TypeLiteral
+
+	create(range Range, name String, typeParams [String], typeLiteral TypeLiteral) {
+		base(range)
+		self.name = name
+		self.typeParams = typeParams
+		self.typeLiteral = typeLiteral
+	}
+}
+
+class ForeignDecl: Node {
+	var abi String
+	var body [Node]
+
+	create(range Range, abi String, body [Node]) {
+		base(range)
+		self.abi = abi
+		self.body = body
+	}
+}
+
+class RefAdd: Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(range)
+		self.expr = expr
+		self.type = expr.type
+	}
+}
+
+class RefRemove: Node {
+	var expr Node
+
+	create(range Range, expr Node) {
+		base(range)
+		self.expr = expr
+	}
+}

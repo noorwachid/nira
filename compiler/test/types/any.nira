@@ -1,0 +1,53 @@
+import TestSuite
+
+open class Base {
+	var x Int
+	create() {
+		self.x = 7
+	}
+}
+
+class Derived: Base {
+	var y Int
+	create() {
+		base()
+		self.y = 9
+	}
+}
+
+struct Pair {
+	var a Int
+	var b Int
+	var c Int
+	create(a Int, b Int, c Int) {
+		self.a = a
+		self.b = b
+		self.c = c
+	}
+}
+
+func main() {
+	var a Any = 10
+	assertTrue(a is Int, "a is Int")
+	if a is Int {
+		assertEqInt(a + 1, 11, "Any narrowed Int")
+	}
+
+	a = 3.5
+	assertTrue(a is Float, "a is Float")
+
+	a = Pair(1, 2, 3)
+	var b Any = a
+	assertTrue(b is Pair, "b is Pair")
+	if b is Pair {
+		assertEqInt(b.a + b.b + b.c, 6, "Any narrowed Pair")
+	}
+
+	a = Derived()
+	assertTrue(a is Base, "a is Base")
+	if a is Base {
+		assertEqInt(a.x, 7, "Any narrowed Base")
+	}
+}
+
+main()

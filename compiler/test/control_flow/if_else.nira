@@ -1,0 +1,22 @@
+import TestSuite
+
+func main() {
+	var x = 10
+	var branch = ""
+	if x < 5 {
+		branch = "less"
+	} else if x == 10 {
+		branch = "exact"
+	} else {
+		branch = "more"
+	}
+	assertEqString(branch, "exact", "if-else-if branch")
+
+	var expr = if x < 5: "less" else: "more"
+	assertEqString(expr, "more", "if expression")
+
+	var nested = if x > 20: 1 else: if x > 5: 2 else: 3
+	assertEqInt(nested, 2, "nested if expression")
+}
+
+main()

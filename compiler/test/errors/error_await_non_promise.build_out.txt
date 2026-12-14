@@ -1,0 +1,2 @@
+[SemanticError] 5,9-5,22: cannot await non-task type 'Int'
+[SemanticError] 5,9-7,1: cannot use 'or' on expression that does not return an error

@@ -1,0 +1,31 @@
+(
+	id: "Nira",
+	type: "library",
+
+	dependencies: [
+		"Marshall.Wk",
+		"Disk",
+		"IO",
+		"Process",
+		"Conv",
+	],
+
+	sources: [
+		"source/Analyzer/**/*.nira",
+		"source/Package/**/*.nira",
+		"source/Parser/**/*.nira",
+		"source/Platform/Platform.nira",
+	],
+
+	platforms: (
+		linux: (
+			sources: [
+				"source/Platform/LinuxPlatform.nira",
+			],
+		),
+	),
+
+	repositories: [
+		"../runtime",
+	],
+)

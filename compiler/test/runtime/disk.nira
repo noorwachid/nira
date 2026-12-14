@@ -1,0 +1,69 @@
+import Disk
+import TestSuite
+
+func main() {
+	var root = "/tmp/nira_disk_unit_test_dir"
+	Disk.removeDirectory(root)
+
+	var nested = Disk.joinPath(root, "a/b")
+	assertTrue(Disk.createDirectory(nested) && Disk.isDirectory(nested) && Disk.exists(nested), "createDirectory/isDirectory")
+
+	# Sync text file read/write
+	var f1 = Disk.joinPath(nested, "hello.txt")
+	var payload = "hello disk runtime!"
+	assertTrue(Disk.writeTextFile(f1, payload) && Disk.isFile(f1), "writeTextFile/isFile")
+	assertEqInt(Disk.getFileSize(f1), payload.count, "getFileSize")
+	assertTrue(Disk.getModifiedTime(f1) > 0, "getModifiedTime")
+	assertEqString(Disk.readTextFile(f1), payload, "readTextFile")
+
+	# Sync binary file read/write
+	var fBin = Disk.joinPath(nested, "data.bin")
+	var binPayload [Byte] = [0x4E as Byte, 0x00 as Byte, 0x52 as Byte, 0x41 as Byte]
+	assertTrue(Disk.writeFile(fBin, binPayload), "writeFile")
+	var binRead = Disk.readFile(fBin)
+	assertEqInt(binRead.count, 4, "readFile count")
+	assertTrue(binRead[0] == (0x4E as Byte) && binRead[1] == (0x00 as Byte) && binRead[3] == (0x41 as Byte), "readFile bytes")
+
+	# Async text write/read
+	var fAsyncText = Disk.joinPath(nested, "async.txt")
+	var asyncPayload = "async disk read/write ok!"
+	var wroteText = await Disk.writeTextFileAsync(fAsyncText, asyncPayload) or {
+		fail("writeTextFileAsync: \{error.message}")
+		return
+	}
+	assertTrue(wroteText, "writeTextFileAsync")
+	var readBack = await Disk.readTextFileAsync(fAsyncText) or {
+		fail("readTextFileAsync: \{error.message}")
+		return
+	}
+	assertEqString(readBack, asyncPayload, "readTextFileAsync")
+
+	# Async binary write/read
+	var fAsyncBin = Disk.joinPath(nested, "async.bin")
+	var wroteBin = await Disk.writeFileAsync(fAsyncBin, binPayload) or {
+		fail("writeFileAsync: \{error.message}")
+		return
+	}
+	assertTrue(wroteBin, "writeFileAsync")
+	var readBytes = await Disk.readFileAsync(fAsyncBin) or {
+		fail("readFileAsync: \{error.message}")
+		return
+	}
+	assertEqInt(readBytes.count, 4, "readFileAsync count")
+	assertTrue(readBytes[1] == (0x00 as Byte) && readBytes[2] == (0x52 as Byte), "readFileAsync bytes")
+
+	var f2 = Disk.joinPath(nested, "renamed.txt")
+	assertTrue(Disk.renamePath(f1, f2) && !Disk.exists(f1) && Disk.isFile(f2), "renamePath")
+
+	var entries = Disk.listDirectory(nested)
+	assertEqInt(entries.count, 4, "listDirectory count")
+
+	assertEqString(Disk.getPathFileName(f2), "renamed.txt", "getPathFileName")
+	assertEqString(Disk.getParentDirectoryPath(f2), nested, "getParentDirectoryPath")
+	assertTrue(Disk.getWorkingDirectory().count > 0, "getWorkingDirectory")
+
+	assertTrue(Disk.removeFile(f2) && !Disk.exists(f2), "removeFile")
+	assertTrue(Disk.removeDirectory(root) && !Disk.exists(root), "removeDirectory")
+}
+
+main()

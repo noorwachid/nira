@@ -1,0 +1,41 @@
+import TestSuite
+
+class BoxedVal {
+	var x Int
+	var s String
+	create(x Int, s String) {
+		self.x = x
+		self.s = s
+	}
+}
+
+func main() {
+	# 1. Stack-allocated non-escaping class instance
+	var b = BoxedVal(42, "hello")
+	var v = b.x
+	assertEqInt(v, 42, "boxed val x")
+
+	# 2. Constant string interpolation
+	var msg = "val=\{v}, flag=\{true}"
+	assertEqString(msg, "val=42, flag=true", "const string interp")
+
+	# 3. Unique array & hashtable (skip COW) vs shared array (COW)
+	var arr [Int] = []
+	arr.append(1)
+	arr.append(2)
+	arr[0] = 10
+
+	var shared = arr
+	shared.append(3)
+
+	assertEqInt(arr[0], 10, "arr[0]")
+	assertEqInt(arr.count, 2, "arr count")
+	assertEqInt(shared.count, 3, "shared count")
+
+	var ht [String: Int] = [:]
+	ht["a"] = 5
+	ht.remove("a")
+	assertFalse(ht.has("a"), "ht removed a")
+}
+
+main()
