@@ -568,6 +568,7 @@ func emitAsyncProtos() String {
 	b.append("static void NrM1x13TaskScheduler11submitWrite(Nr_Int fd, Nr_ByteBuffer* buf, Nr_Int bufOffset, Nr_Int count, Nr_Int fileOffset, Nr_Any task);\n")
 	b.append("static void NrM1x13TaskScheduler6cancel(Nr_Any task);\n")
 	b.append("static void NrM1x13TaskScheduler5sleep(Nr_Int ms);\n")
+	b.append("static void NrM1x13TaskScheduler4step(void);\n")
 	b.append("static Nr_Int NrxTaskRunUntilAnySettled(void** tasks, Nr_Int count);\n")
 	b.append("static void NrxTaskRunUntilAllSettled(void** tasks, Nr_Int count);\n")
 	b.append("static void NrxThreadPoolSubmit(void (*fn)(void*, void*), void* closure, void* task);\n")

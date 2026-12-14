@@ -1,0 +1,68 @@
+# TaskScheduler is the built-in coroutine, async I/O event loop, and thread pool runtime.
+#
+# What TaskScheduler currently does:
+# 1. Coroutine scheduling:
+#    - Functions returning Task<T> are lowered to state machine classes.
+#    - Calling a coroutine runs synchronously up to its first suspension point (await).
+#    - Suspending on a child task registers the parent as a waiter via TaskScheduler._setWaiter(child, self).
+#    - Settling a task (resolve, reject, or cancel) calls TaskScheduler._notifySettled(self),
+#      which moves waiting parent tasks into the ready queue (capacity 512, waiter table capacity 256).
+# 2. Blocking execution (await / Task.race / Task.all):
+#    - await calls TaskScheduler._runBlocking(task), which repeatedly drains ready tasks
+#      and waits for one I/O or thread-pool completion until the target task is settled.
+#    - Task.race and Task.all similarly drive the scheduler until one or all tasks settle.
+# 3. Async I/O (Linux io_uring with pread/pwrite fallback):
+#    - TaskScheduler.submitRead and TaskScheduler.submitWrite submit IORING_OP_READ / IORING_OP_WRITE
+#      operations to a 256-entry io_uring ring (or queue fallback ops if io_uring_setup is unavailable).
+#    - TaskScheduler.cancel(task) removes pending fallback ops for the given task.
+# 4. Thread pool (Task.detach):
+#    - Task<T>.detach(fn) submits work to a lazy pthread worker pool (up to 4 worker threads).
+#    - Workers park on a condition variable when idle and notify waiters when the task settles.
+# 5. Sleep:
+#    - TaskScheduler.sleep(ms) (also exposed as Task.sleep(ms)) sleeps the calling thread for ms milliseconds.
+# 6. Non-blocking main loop integration (TaskScheduler.step):
+#    - Applications with their own main loop (e.g. GUI or game loops) should call TaskScheduler.step()
+#      once per frame/tick so async tasks and AsyncIO completions progress without blocking the loop:
+#      - Drains currently ready coroutines from the ready queue.
+#      - Polls completed io_uring CQEs (or processes one pending fallback op) without blocking.
+#      - Drains any coroutines woken up by completed I/O or thread-pool tasks.
+
+func loadAsset(path String) Task<String> {
+	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
+	if handle < 0 {
+		return Error("failed to open \{path}")
+	}
+	var buffer = ByteBuffer(4096)
+	var content = ""
+	var offset = 0
+
+	while true {
+		const readCount = await AsyncIO.read(handle, offset, buffer)!
+		if readCount == 0 {
+			break
+		}
+		offset += readCount
+		content.appendByteBuffer(buffer)
+	}
+	AsyncIO.close(handle)
+	return content
+}
+
+var assetTask = loadAsset("package.wk")
+var computeTask = Task<Int>.detach(() -> {
+	var sum = 0
+	for i in 1 ... 1000 {
+		sum += i
+	}
+	return sum
+})
+
+# Application-owned main loop (never blocks on await)
+var running = true
+while running {
+	TaskScheduler.step()
+
+	if assetTask.isSettled && computeTask.isSettled {
+		running = false
+	}
+}

@@ -92,5 +92,26 @@ func main() {
 		assertEqString(v, "hello asyncio world!", "all val")
 	}
 
+	# Custom main loop using TaskScheduler.step() without blocking await
+	var stepReadTask = readFileTask(tmpPath)
+	var stepDetachTask = Task<Int>.detach(heavyCompute)
+	var ticks = 0
+	while (!stepReadTask.isSettled || !stepDetachTask.isSettled) && ticks < 100000 {
+		TaskScheduler.step()
+		ticks += 1
+	}
+	assertTrue(stepReadTask.isSettled, "stepReadTask settled via TaskScheduler.step")
+	assertTrue(stepDetachTask.isSettled, "stepDetachTask settled via TaskScheduler.step")
+	var stepReadVal = stepReadTask.value or {
+		fail("stepReadTask: \{error.message}")
+		return
+	}
+	assertEqString(stepReadVal, "hello asyncio world!", "stepReadTask value")
+	var stepDetachVal = stepDetachTask.value or {
+		fail("stepDetachTask: \{error.message}")
+		return
+	}
+	assertEqInt(stepDetachVal, 500500, "stepDetachTask value")
+
 	Disk.removeFileSync(tmpPath)
 }

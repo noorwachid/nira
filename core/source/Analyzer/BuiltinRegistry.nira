@@ -301,6 +301,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "submitWrite", [ctx.typeInt, bbType, ctx.typeInt, ctx.typeInt, ctx.typeInt, ctx.typeAny], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "cancel", [ctx.typeAny], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "sleep", [ctx.typeInt], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "step", [], ctx.typeVoid)
 
 	# Built-in AsyncIO module
 	var aioPath = ["AsyncIO"]
