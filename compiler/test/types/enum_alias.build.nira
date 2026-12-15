@@ -1,4 +1,4 @@
-import Process
+import IO
 
 typealias Num = Int
 
@@ -10,11 +10,11 @@ enum Color {
 
 func main() {
 	var n Num = 5
-	if n != 5 { Process.exit(1) }
+	if n != 5 { IO.exit(1) }
 
 	var c = Color.red
-	if c == Color.green { Process.exit(1) }
-	if Color.blue == Color.red { Process.exit(1) }
+	if c == Color.green { IO.exit(1) }
+	if Color.blue == Color.red { IO.exit(1) }
 }
 
 main()

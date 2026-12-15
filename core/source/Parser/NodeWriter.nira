@@ -664,5 +664,5 @@ class NodeWriter {
 func writeNode(node Node?) {
 	var printer = NodeWriter()
 	printer.render(node)
-	IO.writeStdout(printer.buf)
+	IO.writeTextSync(printer.buf)
 }

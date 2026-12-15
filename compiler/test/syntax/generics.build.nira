@@ -1,4 +1,4 @@
-import Process
+import IO
 
 class BoxItem<T> {
 	var _items [T]
@@ -28,9 +28,9 @@ func main() {
 	var q = BoxItem<Int>()
 	q.push(10)
 	q.push(20)
-	if q.count() != 2 { Process.exit(1) }
-	if q.add<Int>(3, 4) != 7 { Process.exit(1) }
-	if sameValue<String>("ok") != "ok" { Process.exit(1) }
+	if q.count() != 2 { IO.exit(1) }
+	if q.add<Int>(3, 4) != 7 { IO.exit(1) }
+	if sameValue<String>("ok") != "ok" { IO.exit(1) }
 }
 
 main()

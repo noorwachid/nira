@@ -1,4 +1,4 @@
-import Process
+import IO
 
 var _x Int = 10
 
@@ -37,7 +37,7 @@ func main() {
 	var b = _B()
 	var total = _private(a.getSecret() + b.value)
 	if total != 58 {
-		Process.exit(1)
+		IO.exit(1)
 	}
 }
 

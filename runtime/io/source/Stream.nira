@@ -1,0 +1,206 @@
+import Conv
+
+func sliceToByteBuffer(data [Byte], offset Int, count Int) ByteBuffer {
+	var slice [Byte] = []
+	var i = 0
+	while i < count {
+		slice.append(data[offset + i])
+		i += 1
+	}
+	return C.pointerToByteBuffer(C.bytesToPointer(slice), count)
+}
+
+func sliceStringToByteBuffer(text String, offset Int, count Int) ByteBuffer {
+	var slice [Byte] = []
+	var i = 0
+	while i < count {
+		slice.append(text[offset + i])
+		i += 1
+	}
+	return C.pointerToByteBuffer(C.bytesToPointer(slice), count)
+}
+
+func readHandle(handle Int, maxBytes Int = 4096) Task<[Byte]> {
+	if handle < 0 {
+		return Error("invalid io handle")
+	}
+	var empty [Byte] = []
+	if maxBytes <= 0 {
+		return empty
+	}
+	var buf = ByteBuffer(maxBytes)
+	var n = await AsyncIO.read(handle, -1, buf)!
+	if n <= 0 {
+		return empty
+	}
+	return C.pointerToBytes(C.byteBufferToPointer(buf), n)
+}
+
+func readHandleText(handle Int, maxBytes Int = 4096) Task<String> {
+	var data = await IO.readHandle(handle, maxBytes)!
+	if data.count == 0 {
+		return ""
+	}
+	return Conv.bytesToString(data)
+}
+
+func writeHandle(handle Int, data [Byte]) Task<Int> {
+	if handle < 0 {
+		return Error("invalid io handle")
+	}
+	if data.count == 0 {
+		return 0
+	}
+	var offset = 0
+	while offset < data.count {
+		var remaining = data.count - offset
+		var buf = if offset == 0:
+			C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
+		else:
+			IO.sliceToByteBuffer(data, offset, remaining)
+		var written = await AsyncIO.write(handle, -1, buf, remaining)!
+		if written <= 0 {
+			return Error("writeHandle stalled")
+		}
+		offset += written
+	}
+	return offset
+}
+
+func writeHandleText(handle Int, text String) Task<Int> {
+	if handle < 0 {
+		return Error("invalid io handle")
+	}
+	if text.count == 0 {
+		return 0
+	}
+	var offset = 0
+	while offset < text.count {
+		var remaining = text.count - offset
+		var buf = if offset == 0:
+			C.pointerToByteBuffer(C.stringToPointer(text), text.count)
+		else:
+			IO.sliceStringToByteBuffer(text, offset, remaining)
+		var written = await AsyncIO.write(handle, -1, buf, remaining)!
+		if written <= 0 {
+			return Error("writeHandleText stalled")
+		}
+		offset += written
+	}
+	return offset
+}
+
+func readHandleSync(handle Int, maxBytes Int = 4096) [Byte]! {
+	if handle < 0 {
+		return Error("invalid io handle")
+	}
+	var empty [Byte] = []
+	if maxBytes <= 0 {
+		return empty
+	}
+	var buf = ByteBuffer(maxBytes)
+	var ptr = C.byteBufferToPointer(buf)
+	var n = nira_io_read_handle(handle as Int64, ptr, maxBytes as Int64)
+	if n < (0 as Int64) {
+		return ioErrorFromCode("readHandleSync failed", n as Int)
+	}
+	if n == (0 as Int64) {
+		return empty
+	}
+	return C.pointerToBytes(ptr, n as Int)
+}
+
+func readHandleTextSync(handle Int, maxBytes Int = 4096) String! {
+	var data = readHandleSync(handle, maxBytes)!
+	if data.count == 0 {
+		return ""
+	}
+	return Conv.bytesToString(data)
+}
+
+func writeHandleSync(handle Int, data [Byte]) Int! {
+	if handle < 0 {
+		return Error("invalid io handle")
+	}
+	if data.count == 0 {
+		return 0
+	}
+	var n = nira_io_write_all_handle(handle as Int64, C.bytesToPointer(data), data.count as Int64)
+	if n < (0 as Int64) {
+		return ioErrorFromCode("writeHandleSync failed", n as Int)
+	}
+	return n as Int
+}
+
+func writeHandleTextSync(handle Int, text String) Int! {
+	if handle < 0 {
+		return Error("invalid io handle")
+	}
+	if text.count == 0 {
+		return 0
+	}
+	var n = nira_io_write_all_handle(handle as Int64, C.stringToPointer(text), text.count as Int64)
+	if n < (0 as Int64) {
+		return ioErrorFromCode("writeHandleTextSync failed", n as Int)
+	}
+	return n as Int
+}
+
+func closeHandle(handle Int) {
+	nira_io_close_handle(handle as Int64)
+}
+
+class Stream {
+	var _handle Int
+	var _ownsHandle Bool
+
+	create(handle Int = -1, ownsHandle Bool = true) {
+		self._handle = handle
+		self._ownsHandle = ownsHandle
+	}
+
+	func isClosed() Bool {
+		return _handle < 0
+	}
+
+	func close() {
+		if _handle >= 0 {
+			if _ownsHandle {
+				IO.closeHandle(_handle)
+			}
+			_handle = -1
+		}
+	}
+
+	func read(maxBytes Int = 4096) Task<[Byte]> {
+		return await IO.readHandle(_handle, maxBytes)!
+	}
+
+	func readText(maxBytes Int = 4096) Task<String> {
+		return await IO.readHandleText(_handle, maxBytes)!
+	}
+
+	func write(data [Byte]) Task<Int> {
+		return await IO.writeHandle(_handle, data)!
+	}
+
+	func writeText(text String) Task<Int> {
+		return await IO.writeHandleText(_handle, text)!
+	}
+
+	func readSync(maxBytes Int = 4096) [Byte]! {
+		return IO.readHandleSync(_handle, maxBytes)!
+	}
+
+	func readTextSync(maxBytes Int = 4096) String! {
+		return IO.readHandleTextSync(_handle, maxBytes)!
+	}
+
+	func writeSync(data [Byte]) Int! {
+		return IO.writeHandleSync(_handle, data)!
+	}
+
+	func writeTextSync(text String) Int! {
+		return IO.writeHandleTextSync(_handle, text)!
+	}
+}

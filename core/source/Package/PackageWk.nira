@@ -425,7 +425,7 @@ func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
 		}
 		var fullPath = joinPackagePath(manifest.packageDir, srcEntry)
 		if Disk.isDirectorySync(fullPath) {
-			IO.writeStderr("error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n")
+			IO.writeStderrTextSync("error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n")
 			continue
 		}
 		if fullPath.endsWith(".nira") {

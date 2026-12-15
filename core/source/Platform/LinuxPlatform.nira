@@ -1,19 +1,19 @@
 import Disk
-import Process
+import IO
 
 class LinuxPlatform: Platform {
 	create() {}
 
 	func getDefaultRuntimeRepositories() [String] {
 		var repos [String] = []
-		var xdg = Process.getEnv("XDG_DATA_HOME")
+		var xdg = IO.getEnv("XDG_DATA_HOME")
 		if xdg.count > 0 {
 			var xdgRuntime = Disk.joinPath(xdg, "nira/runtime")
 			if Disk.isDirectorySync(xdgRuntime) {
 				repos.append(xdgRuntime)
 			}
 		}
-		var home = Process.getEnv("HOME")
+		var home = IO.getEnv("HOME")
 		if home.count > 0 {
 			var localRuntime = Disk.joinPath(home, ".local/share/nira/runtime")
 			if Disk.isDirectorySync(localRuntime) {

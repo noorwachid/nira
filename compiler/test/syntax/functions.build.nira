@@ -1,8 +1,8 @@
-import Process
+import IO
 
 func noReturn() {
 	var ok = true
-	if !ok { Process.exit(1) }
+	if !ok { IO.exit(1) }
 }
 
 func withParamDefaultValue(a Int, b Int = 10) Int {
@@ -19,12 +19,12 @@ func apply(fn (Int) -> Int, val Int) Int {
 
 func main() {
 	noReturn()
-	if withParamDefaultValue(5) != 15 { Process.exit(1) }
-	if withParamDefaultValue(5, 2) != 7 { Process.exit(1) }
-	if withParamAndReturn(3, 4) != 7 { Process.exit(1) }
+	if withParamDefaultValue(5) != 15 { IO.exit(1) }
+	if withParamDefaultValue(5, 2) != 7 { IO.exit(1) }
+	if withParamAndReturn(3, 4) != 7 { IO.exit(1) }
 
 	var doubled = apply((n) -> { return n * 2 }, 6)
-	if doubled != 12 { Process.exit(1) }
+	if doubled != 12 { IO.exit(1) }
 }
 
 main()

@@ -1,4 +1,4 @@
-import Process
+import IO
 
 open class Base {
 	var x Int
@@ -36,16 +36,16 @@ func main() {
 		var a = b.derivedMethod()
 		var c = b.y
 		var d = takeDerived(b)
-		if a != 2 || c != 2 || d != 2 { Process.exit(1) }
+		if a != 2 || c != 2 || d != 2 { IO.exit(1) }
 		b = OtherDerived()
 		var e = b.foo()
-		if e != 1 { Process.exit(1) }
+		if e != 1 { IO.exit(1) }
 	}
 
 	var opt Int? = 5
 	if opt != null {
 		var y Int = opt
-		if y != 5 { Process.exit(1) }
+		if y != 5 { IO.exit(1) }
 	}
 }
 

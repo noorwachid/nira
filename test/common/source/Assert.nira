@@ -1,9 +1,8 @@
 import IO
-import Process
 
 func fail(msg String) {
-	IO.writeStderr("ASSERTION FAILED: \{msg}\n")
-	Process.exit(1)
+	IO.writeStderrTextSync("ASSERTION FAILED: \{msg}\n")
+	IO.exit(1)
 }
 
 func assertTrue(cond Bool, msg String = "expected true") {

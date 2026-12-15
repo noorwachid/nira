@@ -2,9 +2,18 @@
 	id: "IO",
 	type: "library",
 
+	dependencies: [
+		"Conv",
+	],
+
 	sources: [
 		"source/Binding.nira",
+		"source/Stream.nira",
 		"source/Stdio.nira",
+		"source/StdioSync.nira",
+		"source/Stderr.nira",
+		"source/StderrSync.nira",
+		"source/Process.nira",
 	],
 
 	platforms: (
@@ -16,4 +25,8 @@
 			),
 		),
 	),
+
+	repositories: [
+		"..",
+	],
 )

@@ -1,22 +1,43 @@
-func writeStdout(text String) {
-	if text.count == 0 { return }
-	nira_io_write_stdout(C.stringToPointer(text), text.count as Int64)
+func stdin() Stream {
+	var ptr = nira_io_get_cached_stream(0 as Int32)
+	if ptr != null {
+		return ptr as Stream
+	}
+	var s = Stream(nira_io_stdin_handle() as Int, false)
+	nira_io_set_cached_stream(0 as Int32, s as C.AnyPointer)
+	return s
 }
 
-func writeStderr(text String) {
-	if text.count == 0 { return }
-	nira_io_write_stderr(C.stringToPointer(text), text.count as Int64)
+func stdout() Stream {
+	var ptr = nira_io_get_cached_stream(1 as Int32)
+	if ptr != null {
+		return ptr as Stream
+	}
+	var s = Stream(nira_io_stdout_handle() as Int, false)
+	nira_io_set_cached_stream(1 as Int32, s as C.AnyPointer)
+	return s
 }
 
-func readStdinLine() String {
-	var outLen Int64 = 0 as Int64
-	var ptr = nira_io_read_stdin_line(C.addressOf(outLen))
-	return readAndFreeBytes(ptr, outLen as Int)
+func read(maxBytes Int = 4096) Task<[Byte]> {
+	return await IO.stdin().read(maxBytes)!
 }
 
-func readStdinBytes(count Int) String {
-	if count <= 0 { return "" }
-	var outLen Int64 = 0 as Int64
-	var ptr = nira_io_read_stdin_bytes(count as Int64, C.addressOf(outLen))
-	return readAndFreeBytes(ptr, outLen as Int)
+func readText(maxBytes Int = 4096) Task<String> {
+	return await IO.stdin().readText(maxBytes)!
+}
+
+func readLineText() Task<String> {
+	return await Task<String>.detach(() -> IO.readLineTextSync())!
+}
+
+func readExactText(count Int) Task<String> {
+	return await Task<String>.detach(() -> IO.readExactTextSync(count))!
+}
+
+func write(data [Byte]) Task<Int> {
+	return await IO.stdout().write(data)!
+}
+
+func writeText(text String) Task<Int> {
+	return await IO.stdout().writeText(text)!
 }

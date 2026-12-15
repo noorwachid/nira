@@ -42,8 +42,8 @@ class _LspServer {
 			return
 		}
 		var header = "Content-Length: \{body.count}\r\n\r\n"
-		IO.writeStdout(header)
-		IO.writeStdout(body)
+		IO.writeTextSync(header)
+		IO.writeTextSync(body)
 	}
 
 	func _sendResponse(id Any, result Any) {
@@ -80,7 +80,7 @@ class _LspServer {
 	func _readMessage() String? {
 		var contentLength = -1
 		while true {
-			var line = IO.readStdinLine()
+			var line = IO.readLineTextSync()
 			if line.count == 0 {
 				return null
 			}
@@ -106,7 +106,7 @@ class _LspServer {
 		if contentLength <= 0 {
 			return null
 		}
-		var body = IO.readStdinBytes(contentLength)
+		var body = IO.readExactTextSync(contentLength)
 		if body.count == 0 {
 			return null
 		}

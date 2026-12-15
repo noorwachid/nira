@@ -1,11 +1,11 @@
 import Disk
-import Process
+import IO
 
 class LinuxCompiler: Compiler {
 	create() {}
 
 	func _findExecutableInPath(name String) String {
-		var pathEnv = Process.getEnv("PATH")
+		var pathEnv = IO.getEnv("PATH")
 		if pathEnv.count > 0 {
 			var start = 0
 			while start <= pathEnv.count {

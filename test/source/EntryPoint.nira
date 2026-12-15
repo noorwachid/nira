@@ -1,6 +1,5 @@
 import Disk
 import IO
-import Process
 import Conv
 import Nira.Package
 
@@ -178,7 +177,7 @@ func _discoverTestsInDir(rootDir String) [_TestCase] {
 
 func _runCaptured(cmdLine String, logPath String) Int {
 	var fullCmd = "\{cmdLine} > \{_shellQuote(logPath)} 2>&1"
-	return Process.execute("sh", ["-c", fullCmd])
+	return IO.execute("sh", ["-c", fullCmd])
 }
 
 func _readLog(logPath String) String {
@@ -189,9 +188,9 @@ func _readLog(logPath String) String {
 func _printLogFile(logPath String) {
 	var content = _readLog(logPath)
 	if content.count > 0 {
-		IO.writeStderr(content)
+		IO.writeStderrTextSync(content)
 		if !content.endsWith("\n") {
-			IO.writeStderr("\n")
+			IO.writeStderrTextSync("\n")
 		}
 	}
 }
@@ -209,7 +208,7 @@ func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowM
 	if actual != expected {
 		print("[\{kindLabel} FAIL] \{tc.displayName} (output mismatch)")
 		var expectedLabel = if Disk.isFileSync(tc.expectedOutPath): tc.expectedOutPath else: "<empty>"
-		IO.writeStderr("--- expected (\{expectedLabel}) ---\n\{expected}\n--- actual ---\n\{actual}\n")
+		IO.writeStderrTextSync("--- expected (\{expectedLabel}) ---\n\{expected}\n--- actual ---\n\{actual}\n")
 		return false
 	}
 	return true
@@ -299,7 +298,7 @@ func _matchesKindFilter(opts _RunnerOptions, kind _TestKind) Bool {
 }
 
 func _mainEntry() Int {
-	var opts = _parseArgs(Process.getArgv())
+	var opts = _parseArgs(IO.getArgv())
 	if opts.showHelp {
 		_printUsage()
 		return 0
@@ -307,7 +306,7 @@ func _mainEntry() Int {
 
 	if opts.workingDirectory.count > 0 {
 		if !Disk.setWorkingDirectorySync(opts.workingDirectory) {
-			IO.writeStderr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+			IO.writeStderrTextSync("error: cannot change working directory to '\{opts.workingDirectory}'\n")
 			return 1
 		}
 	}
@@ -317,7 +316,7 @@ func _mainEntry() Int {
 
 	if Disk.isFileSync("package.wk") {
 		var manifest = parsePackageWkFile("package.wk", ".") or {
-			IO.writeStderr("error: \{error.message}\n")
+			IO.writeStderrTextSync("error: \{error.message}\n")
 			return 1
 		}
 		for r in manifest.repositories { repos.append(r) }
@@ -333,7 +332,7 @@ func _mainEntry() Int {
 	}
 
 	if opts.paths.count == 0 {
-		IO.writeStderr("error: no tests found (no package.wk tests or test directory)\n")
+		IO.writeStderrTextSync("error: no tests found (no package.wk tests or test directory)\n")
 		return 1
 	}
 
@@ -346,7 +345,7 @@ func _mainEntry() Int {
 		} else if Disk.isFileSync(p) {
 			tests.append(_classifyTest(p, _basename(p)))
 		} else {
-			IO.writeStderr("error: test path not found: \{p}\n")
+			IO.writeStderrTextSync("error: test path not found: \{p}\n")
 			return 1
 		}
 	}
@@ -359,7 +358,7 @@ func _mainEntry() Int {
 	}
 
 	if filtered.count == 0 {
-		IO.writeStderr("error: no matching tests found\n")
+		IO.writeStderrTextSync("error: no matching tests found\n")
 		return 1
 	}
 
@@ -477,5 +476,5 @@ func _mainEntry() Int {
 
 var exitCode = _mainEntry()
 if exitCode != 0 {
-	Process.exit(exitCode)
+	IO.exit(exitCode)
 }

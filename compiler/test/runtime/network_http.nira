@@ -2,7 +2,7 @@ import Disk
 import Network
 import Network.Tls
 import Network.Http
-import Process
+import IO
 import TestSuite
 
 class TestHandler: HttpHandler {
@@ -126,7 +126,7 @@ func testHttpsH2AlpnAndFetch() {
 	var certPath = "/tmp/nira_http_test_cert.pem"
 	var keyPath = "/tmp/nira_http_test_key.pem"
 
-	var rc = Process.execute("openssl", [
+	var rc = IO.execute("openssl", [
 		"req", "-x509", "-newkey", "rsa:2048", "-nodes",
 		"-keyout", keyPath,
 		"-out", certPath,

@@ -33,7 +33,6 @@ RUNTIME_C_SHIMS=(
 	"$SCRIPT_DIR/runtime/conv/c/conv_shim.c"
 	"$SCRIPT_DIR/runtime/disk/c/linux_disk_shim.c"
 	"$SCRIPT_DIR/runtime/io/c/linux_io_shim.c"
-	"$SCRIPT_DIR/runtime/process/c/linux_process_shim.c"
 )
 
 echo "==> Building standalone nira compiler..."

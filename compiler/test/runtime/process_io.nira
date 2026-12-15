@@ -1,0 +1,226 @@
+import IO
+import Conv
+import TestSuite
+
+func testProcessSync() {
+	var p = IO.Process(["cat"])
+	assertTrue(p.pid() > 0, "sync process spawned")
+
+	var n = p.writeTextSync("hello sync") or {
+		fail("writeTextSync failed: \{error.message}")
+		return
+	}
+	assertEqInt(n, 10, "writeTextSync count")
+
+	var out = p.readTextSync(1024) or {
+		fail("readTextSync failed: \{error.message}")
+		return
+	}
+	assertEqString(out, "hello sync", "readTextSync output")
+
+	var raw [Byte] = [65 as Byte, 66 as Byte, 67 as Byte]
+	var wn = p.writeSync(raw) or {
+		fail("writeSync failed: \{error.message}")
+		return
+	}
+	assertEqInt(wn, 3, "writeSync count")
+
+	var rbytes = p.readSync(1024) or {
+		fail("readSync failed: \{error.message}")
+		return
+	}
+	assertEqInt(rbytes.count, 3, "readSync count")
+	assertEqString(Conv.bytesToString(rbytes), "ABC", "readSync content")
+
+	p.closeStdin()
+	var code = p.waitSync() or {
+		fail("waitSync failed: \{error.message}")
+		return
+	}
+	assertEqInt(code, 0, "cat exit code 0")
+	p.close()
+}
+
+func testProcessAsync() Task<Bool> {
+	var p = IO.Process(["cat"])
+	assertTrue(p.pid() > 0, "async process spawned")
+
+	var n = await p.writeText("hello async")!
+	assertEqInt(n, 11, "writeText count")
+
+	var out = await p.readText(1024)!
+	assertEqString(out, "hello async", "readText output")
+
+	var raw [Byte] = [88 as Byte, 89 as Byte]
+	var wn = await p.write(raw)!
+	assertEqInt(wn, 2, "write count")
+
+	var rbytes = await p.read(1024)!
+	assertEqInt(rbytes.count, 2, "read count")
+	assertEqString(Conv.bytesToString(rbytes), "XY", "read content")
+
+	p.closeStdin()
+	var code = await p.wait()!
+	assertEqInt(code, 0, "async cat exit code 0")
+	p.close()
+	return true
+}
+
+func testProcessStderr() Task<Bool> {
+	var p = IO.Process(["sh", "-c", "echo err_msg >&2"])
+	var errOut = await p.readStderrText(1024)!
+	assertEqString(errOut, "err_msg\n", "stderr output")
+	var code = await p.wait()!
+	assertEqInt(code, 0, "stderr proc exit code")
+	p.close()
+	return true
+}
+
+func testContinuousReadingText() Task<Bool> {
+	var p = IO.Process(["sh", "-c", "while IFS= read -r line; do printf 'reply:%s\\n' \"$line\"; done"])
+	var received = ""
+	var done = false
+
+	p.startReadingText((chunk String) -> {
+		received = "\{received}\{chunk}"
+		if received.endsWith("reply:two\n") {
+			done = true
+			p.stopReading()
+		}
+	})
+
+	await p.writeText("one\n")!
+	await p.writeText("two\n")!
+
+	var ticks = 0
+	while !done && ticks < 100000 {
+		TaskScheduler.step()
+		ticks += 1
+	}
+
+	assertTrue(done, "continuous reading received both replies")
+	assertEqString(received, "reply:one\nreply:two\n", "continuous reading received both replies")
+
+	p.closeStdin()
+	var code = await p.wait()!
+	assertEqInt(code, 0, "continuous proc exit code")
+	p.close()
+	return true
+}
+
+func testContinuousReadingBytes() Task<Bool> {
+	var p = IO.Process(["cat"])
+	var totalBytes = 0
+	var gotData = false
+
+	p.startReading((chunk [Byte]) -> {
+		totalBytes += chunk.count
+		if totalBytes >= 4 {
+			gotData = true
+			p.stopReading()
+		}
+	})
+
+	await p.write([1 as Byte, 2 as Byte, 3 as Byte, 4 as Byte])!
+
+	var ticks = 0
+	while !gotData && ticks < 100000 {
+		TaskScheduler.step()
+		ticks += 1
+	}
+
+	assertTrue(gotData, "startReading bytes callback fired")
+	assertEqInt(totalBytes, 4, "startReading bytes count")
+
+	p.closeStdin()
+	await p.wait()!
+	p.close()
+	return true
+}
+
+func testStopReadingExternal() Task<Bool> {
+	var p = IO.Process(["cat"])
+	var chunks = 0
+	p.startReadingText((chunk String) -> {
+		chunks += 1
+	})
+	await p.writeText("ping")!
+	var ticks = 0
+	while chunks == 0 && ticks < 100000 {
+		TaskScheduler.step()
+		ticks += 1
+	}
+	assertEqInt(chunks, 1, "received 1 chunk before external stopReading")
+	p.stopReading()
+	TaskScheduler.step()
+	p.closeStdin()
+	var code = await p.wait()!
+	assertEqInt(code, 0, "external stopReading proc exit code")
+	p.close()
+	return true
+}
+
+func testIOAsyncAndSync() Task<Bool> {
+	IO.writeTextSync("")
+	IO.writeStderrTextSync("")
+	var nOut = await IO.writeText("")!
+	var nErr = await IO.writeStderrText("")!
+	assertEqInt(nOut, 0, "async writeText empty")
+	assertEqInt(nErr, 0, "async writeStderrText empty")
+
+	var outStream = IO.stdout()
+	var errStream = IO.stderr()
+	var inStream = IO.stdin()
+	assertTrue(outStream == IO.stdout(), "stdout() is cached singleton")
+	assertTrue(errStream == IO.stderr(), "stderr() is cached singleton")
+	assertTrue(inStream == IO.stdin(), "stdin() is cached singleton")
+	var sOut = await outStream.writeText("")!
+	var sErr = await errStream.writeText("")!
+	assertEqInt(sOut, 0, "stdout().writeText empty")
+	assertEqInt(sErr, 0, "stderr().writeText empty")
+	var syncOut = outStream.writeTextSync("")!
+	var syncErr = errStream.writeTextSync("")!
+	assertEqInt(syncOut, 0, "stdout().writeTextSync empty")
+	assertEqInt(syncErr, 0, "stderr().writeTextSync empty")
+	return true
+}
+
+func main() {
+	testProcessSync()
+
+	var okAsync = await testProcessAsync() or {
+		fail("testProcessAsync failed: \{error.message}")
+		return
+	}
+	assertTrue(okAsync, "testProcessAsync ok")
+
+	var okStderr = await testProcessStderr() or {
+		fail("testProcessStderr failed: \{error.message}")
+		return
+	}
+	assertTrue(okStderr, "testProcessStderr ok")
+
+	var okContText = await testContinuousReadingText() or {
+		fail("testContinuousReadingText failed: \{error.message}")
+		return
+	}
+	assertTrue(okContText, "testContinuousReadingText ok")
+
+	var okContBytes = await testContinuousReadingBytes() or {
+		fail("testContinuousReadingBytes failed: \{error.message}")
+		return
+	}
+	assertTrue(okContBytes, "testContinuousReadingBytes ok")
+
+	var okStopExt = await testStopReadingExternal() or {
+		fail("testStopReadingExternal failed: \{error.message}")
+		return
+	}
+	assertTrue(okStopExt, "testStopReadingExternal ok")
+
+	var okIO = await testIOAsyncAndSync() or {
+		fail("testIOAsyncAndSync failed: \{error.message}")
+		return
+	}
+	assertTrue(okIO, "testIOAsyncAndSync ok")
+}
