@@ -2080,6 +2080,7 @@ class _CGen {
 			typeProtos.append("static void \{m}_append(\{m}* a, \{elemC} val);\n")
 			typeProtos.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val);\n")
 			typeProtos.append("static void \{m}_remove(\{m}* a, Nr_Int idx);\n")
+			typeProtos.append("static void \{m}_clear(\{m}* a);\n")
 			typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length);\n")
 			typeProtos.append("static void \{m}_reverse(\{m}* a);\n")
 			typeProtos.append("static \{m} \{m}_reversed(\{m} a);\n")
@@ -2141,6 +2142,11 @@ class _CGen {
 				typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
 			}
 			typeHelpers.append("    if ((uint64_t)idx + 1 < a->heap->count) memmove(&a->heap->items[idx], &a->heap->items[idx + 1], (size_t)(a->heap->count - (uint64_t)idx - 1) * sizeof(\{elemC}));\n    a->heap->count--;\n}\n")
+			typeHelpers.append("static void \{m}_clear(\{m}* a) {\n    if (!a->heap || a->heap->count == 0) return;\n")
+			if elemManaged {
+				typeHelpers.append("    for (uint64_t i = 0; i < a->heap->count; i++) {\n        \{emitReleaseStmt(elemT, "a->heap->items[i]")}\n    }\n")
+			}
+			typeHelpers.append("    a->heap->count = 0;\n}\n")
 			typeHelpers.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length) {\n    \{m} res = { NULL };\n    if (!a.heap) return res;\n    Nr_Int cnt = (Nr_Int)a.heap->count;\n    if (start < 0) start = 0;\n    if (start >= cnt || length <= 0) return res;\n    Nr_Int avail = cnt - start;\n    Nr_Int n = length > avail ? avail : length;\n    res.heap = \{heapM}_alloc((uint64_t)n);\n    res.heap->count = (uint64_t)n;\n")
 			if elemManaged {
 				typeHelpers.append("    for (Nr_Int i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[start + i]")};\n")
@@ -2188,6 +2194,7 @@ class _CGen {
 			typeProtos.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k);\n")
 			typeProtos.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK);\n")
 			typeProtos.append("static void \{m}_remove(\{m}* h, \{keyC} k);\n")
+			typeProtos.append("static void \{m}_clear(\{m}* h);\n")
 			var keysArrM = "NrA\{encodeTypeInner(keyT)}"
 			if arrayElemTypes.has(keysArrM) {
 				typeProtos.append("static \{keysArrM} \{m}_keys(\{m} h);\n")
@@ -2253,6 +2260,10 @@ class _CGen {
 			if keyManaged { typeHelpers.append("    \{emitReleaseStmt(keyT, "b->key")}\n") }
 			if valManaged { typeHelpers.append("    \{emitReleaseStmt(valT, "b->val")}\n") }
 			typeHelpers.append("    memset(b, 0, sizeof(\{bucketM}));\n    b->prev_idx = -1;\n    b->next_idx = -1;\n    h->heap->count--;\n    \{m}_repair(h->heap, pos);\n}\n\n")
+			typeHelpers.append("static void \{m}_clear(\{m}* h) {\n    if (!h->heap || h->heap->count == 0) return;\n    for (Nr_Int i = h->heap->first_index; i != -1; ) {\n        Nr_Int next = h->heap->buckets[i].next_idx;\n")
+			if keyManaged { typeHelpers.append("        \{emitReleaseStmt(keyT, "h->heap->buckets[i].key")}\n") }
+			if valManaged { typeHelpers.append("        \{emitReleaseStmt(valT, "h->heap->buckets[i].val")}\n") }
+			typeHelpers.append("        memset(&h->heap->buckets[i], 0, sizeof(\{bucketM}));\n        h->heap->buckets[i].prev_idx = -1;\n        h->heap->buckets[i].next_idx = -1;\n        i = next;\n    }\n    h->heap->count = 0;\n    h->heap->first_index = -1;\n    h->heap->last_index = -1;\n}\n\n")
 			if arrayElemTypes.has(keysArrM) {
 				var keysHeapM = "NrxHeap\{innerDeclName(keysArrM)}"
 				typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->buckets[i].key")};\n    }\n    return res;\n}\n\n")
@@ -3139,8 +3150,9 @@ class _CGen {
 					var idx = emitExprWithPreStmts(sub.index, buf, indent)
 					var rhs = emitExprWithPreStmts(stmt.value, buf, indent)
 					var tgt = emitMutLValueExpr(sub.target)
+					var fnName = if stmt.isUniqueTarget: "NrxStringSetUnique" else: "NrxStringSet"
 					appendIndent(buf, indent)
-					buf.append("NrxStringSet(&(\{tgt}), \{idx}, \{rhs});\n")
+					buf.append("\{fnName}(&(\{tgt}), \{idx}, \{rhs});\n")
 					return
 				}
 				var arrInfo = getArrayTypeInfo(tt)
@@ -4312,6 +4324,22 @@ class _CGen {
 		return "\{hName}(\{emitExpr(target)}\{commaCall})"
 	}
 
+	func emitStringMutHelper(fnBase String, target Node, extraParamsDecl String, extraArgsPass String, callArgs String, isUnique Bool) String {
+		var fnName = if isUnique: "\{fnBase}Unique" else: fnBase
+		var commaCall = if callArgs.count > 0: ", \{callArgs}" else: ""
+		var commaPass = if extraArgsPass.count > 0: ", \{extraArgsPass}" else: ""
+		if isSubscriptBasedLValue(target) {
+			return "\{fnName}(&(\{emitMutLValueExpr(target)})\{commaCall})"
+		}
+		if isAddressableLValue(target) {
+			return "\{fnName}(&(\{emitLValue(target)})\{commaCall})"
+		}
+		var hName = "NryStrMut_\{nextTmp()}"
+		extraProtos.append("static void \{hName}(Nr_String s\{extraParamsDecl});\n")
+		extraHelpers.append("static void \{hName}(Nr_String s\{extraParamsDecl}) { \{fnBase}(&s\{commaPass}); Nrrr6String(s); }\n\n")
+		return "\{hName}(\{emitExpr(target)}\{commaCall})"
+	}
+
 	func isDirectTopLevelFunc(arg Node) Bool {
 		if arg is ID {
 			var fnId = arg as ID
@@ -4778,52 +4806,19 @@ class _CGen {
 
 			if isStringType(tt) {
 				if baseCallee.member == "append" && c.args.count == 1 {
-					if isSubscriptBasedLValue(baseCallee.target) {
-						return "NrxStringAppend(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					if isAddressableLValue(baseCallee.target) {
-						return "NrxStringAppend(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					var hName = "NryStrapp_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_String other);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_String other) { NrxStringAppend(&s, other); Nrrr6String(s); }\n\n")
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+					return emitStringMutHelper("NrxStringAppend", baseCallee.target, ", Nr_String other", "other", emitExpr(c.args[0]), c.isUniqueTarget)
 				}
 				if baseCallee.member == "appendByte" && c.args.count == 1 {
-					if isSubscriptBasedLValue(baseCallee.target) {
-						return "NrxStringAppendByte(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					if isAddressableLValue(baseCallee.target) {
-						return "NrxStringAppendByte(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					var hName = "NryStrappb_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_Byte b);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_Byte b) { NrxStringAppendByte(&s, b); Nrrr6String(s); }\n\n")
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+					return emitStringMutHelper("NrxStringAppendByte", baseCallee.target, ", Nr_Byte b", "b", emitExpr(c.args[0]), c.isUniqueTarget)
 				}
 				if baseCallee.member == "appendBytes" && c.args.count == 2 {
-					if isSubscriptBasedLValue(baseCallee.target) {
-						return "NrxStringAppendBytes(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
-					}
-					if isAddressableLValue(baseCallee.target) {
-						return "NrxStringAppendBytes(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
-					}
-					var hName = "NryStrappbs_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+					return emitStringMutHelper("NrxStringAppendBytes", baseCallee.target, ", Nr_ByteBuffer* buf, Nr_Int cnt", "buf, cnt", "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", c.isUniqueTarget)
 				}
 				if baseCallee.member == "appendByteBuffer" && c.args.count == 1 {
-					if isSubscriptBasedLValue(baseCallee.target) {
-						return "NrxStringAppendByteBuffer(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					if isAddressableLValue(baseCallee.target) {
-						return "NrxStringAppendByteBuffer(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					var hName = "NryStrappbb_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf) { NrxStringAppendByteBuffer(&s, buf); Nrrr6String(s); }\n\n")
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+					return emitStringMutHelper("NrxStringAppendByteBuffer", baseCallee.target, ", Nr_ByteBuffer* buf", "buf", emitExpr(c.args[0]), c.isUniqueTarget)
+				}
+				if baseCallee.member == "clear" && c.args.count == 0 {
+					return emitStringMutHelper("NrxStringClear", baseCallee.target, "", "", "", c.isUniqueTarget)
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "NrxStringSlice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
@@ -4964,6 +4959,9 @@ class _CGen {
 				}
 				if baseCallee.member == "remove" && c.args.count == 1 {
 					return emitArrMutHelper(arrM, baseCallee.target, tt, "_remove", ", Nr_Int idx", "idx", emitExpr(c.args[0]), c.isUniqueTarget)
+				}
+				if baseCallee.member == "clear" && c.args.count == 0 {
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_clear", "", "", "", c.isUniqueTarget)
 				}
 				if baseCallee.member == "appendBytes" && c.args.count == 2 {
 					if isSubscriptBasedLValue(baseCallee.target) {
@@ -5148,6 +5146,25 @@ class _CGen {
 					if rel.count > 0 { extraHelpers.append(rel) }
 					extraHelpers.append(" }\n\n")
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{kExpr})"
+				}
+				if baseCallee.member == "clear" && c.args.count == 0 {
+					if isSubscriptBasedLValue(baseCallee.target) {
+						var lv = emitMutLValueExpr(baseCallee.target)
+						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
+						return "\{htM}_clear(\{ptr})"
+					}
+					if isAddressableLValue(baseCallee.target) {
+						var lv = emitLValue(baseCallee.target)
+						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
+						return "\{htM}_clear(\{ptr})"
+					}
+					var hName = "NryHtclr_\{nextTmp()}"
+					extraProtos.append("static void \{hName}(\{htM} h);\n")
+					extraHelpers.append("static void \{hName}(\{htM} h) { \{htM}_clear(\{htM}_uniq(&h)); ")
+					var rel = emitReleaseStmt(tt, "h")
+					if rel.count > 0 { extraHelpers.append(rel) }
+					extraHelpers.append(" }\n\n")
+					return "\{hName}(\{emitExpr(baseCallee.target)})"
 				}
 			}
 

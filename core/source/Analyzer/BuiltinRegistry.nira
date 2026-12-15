@@ -67,6 +67,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 		_addTypeMethodHelper(ctx, strSym, "appendByte", [ctx.typeByte], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "appendBytes", [UnitType("ByteBuffer"), ctx.typeInt], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "appendByteBuffer", [UnitType("ByteBuffer")], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "clear", [], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "slice", [ctx.typeInt, ctx.typeInt], ctx.typeString)
 		_addTypeMethodHelper(ctx, strSym, "startsWith", [ctx.typeString], ctx.typeBool)
 		_addTypeMethodHelper(ctx, strSym, "endsWith", [ctx.typeString], ctx.typeBool)
@@ -162,8 +163,9 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	var arrM11 = FuncDecl(br, "map", ["U"], [FuncParam(br, "transform", mapFnLit, null)], uArrLit, false, false, false, Block(br, []))
 	var arrM12 = FuncDecl(br, "filter", [], [FuncParam(br, "predicate", predFnLit, null)], selfArrLit, false, false, false, Block(br, []))
 	var arrM13 = FuncDecl(br, "reduce", ["U"], [FuncParam(br, "initial", arrULit, null), FuncParam(br, "combine", reduceFnLit, null)], arrULit, false, false, false, Block(br, []))
+	var arrM14 = FuncDecl(br, "clear", [], [], voidLit, false, false, false, Block(br, []))
 	var arrCtor = CreateDecl(br, [], false, Block(br, []))
-	var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7, arrM8, arrM9, arrM10, arrM11, arrM12, arrM13, arrCtor])
+	var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7, arrM8, arrM9, arrM10, arrM11, arrM12, arrM13, arrM14, arrCtor])
 
 	var arrSym = SymbolInfo("Array", SymbolKind.struct, br)
 	arrSym.type = UnitType("Array")
@@ -186,6 +188,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM11, [mapFnType], uArrType)
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM12, [predFnType], selfArrType)
 	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM13, [arrU, reduceFnType], arrU)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM14, [], ctx.typeVoid)
 	ctx.builtinScope.define(arrSym)
 	ctx.globalTypes["Array"] = arrSym
 
@@ -203,7 +206,8 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	var htM3 = PropertyDecl(br, "keys", keysArrLit, true, false, Block(br, []), false, false, null)
 	var htM4 = PropertyDecl(br, "values", valsArrLit, true, false, Block(br, []), false, false, null)
 	var htM5 = CreateDecl(br, [], false, Block(br, []))
-	var htStruct = StructDecl(br, "HashTable", ["K", "V"], [htM0, htM1, htM2, htM3, htM4, htM5])
+	var htM6 = FuncDecl(br, "clear", [], [], voidLit, false, false, false, Block(br, []))
+	var htStruct = StructDecl(br, "HashTable", ["K", "V"], [htM0, htM1, htM2, htM3, htM4, htM5, htM6])
 
 	var htSym = SymbolInfo("HashTable", SymbolKind.struct, br)
 	htSym.type = UnitType("HashTable")
@@ -217,6 +221,7 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addTypeFieldHelper(ctx, htSym, "values", valsArrType, true)
 	_registerStructMethodSym(ctx, htSym, htMScope, htM1, [htK], ctx.typeBool)
 	_registerStructMethodSym(ctx, htSym, htMScope, htM2, [htK], ctx.typeVoid)
+	_registerStructMethodSym(ctx, htSym, htMScope, htM6, [], ctx.typeVoid)
 	ctx.builtinScope.define(htSym)
 	ctx.globalTypes["HashTable"] = htSym
 

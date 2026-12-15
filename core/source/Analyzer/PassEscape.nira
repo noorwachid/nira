@@ -30,6 +30,7 @@ class _CandidateCollector: AstWalker {
 					owner.uniqueCandidates[name] = stmt
 				} else if dv is StringLiteral {
 					owner.constStrCandidates[name] = stmt
+					owner.uniqueCandidates[name] = stmt
 				}
 			}
 		} else if stmt is For {
@@ -54,6 +55,10 @@ class PassEscape {
 	var uniqueLive [String: Bool]
 	var uniqueDeclLoop [String: Int]
 	var curLoopDepth Int
+	var privFieldCandidates [String: Bool]
+	var privFieldEscaped [String: Bool]
+	var privFieldMutNodes [String: [Node]]
+	var privFreshTemps [String: Bool]
 
 	create(ctx AnalyzerContext) {
 		self.stackCandidates = [:]
@@ -68,6 +73,10 @@ class PassEscape {
 		self.uniqueLive = [:]
 		self.uniqueDeclLoop = [:]
 		self.curLoopDepth = 0
+		self.privFieldCandidates = [:]
+		self.privFieldEscaped = [:]
+		self.privFieldMutNodes = [:]
+		self.privFreshTemps = [:]
 		self.ctx = ctx
 	}
 
@@ -197,12 +206,13 @@ class PassEscape {
 				if ma.target is ID {
 					var t = ma.target.type
 					if ctx.isArrayType(t) || ctx.isHashTableType(t) {
-						if ma.member == "append" || ma.member == "insert" || ma.member == "remove" || ma.member == "clear" || ma.member == "set" {
+						if ma.member == "append" || ma.member == "insert" || ma.member == "remove" || ma.member == "clear" || ma.member == "set" || ma.member == "reverse" || ma.member == "sort" {
 							addMutNode(ma.target.symbol, expr)
 						}
 					} else if isStringType(t) {
-						if ma.member == "append" || ma.member == "appendByte" {
+						if ma.member == "append" || ma.member == "appendByte" || ma.member == "appendBytes" || ma.member == "appendByteBuffer" || ma.member == "clear" {
 							constStrMutated[ma.target.symbol] = true
+							addMutNode(ma.target.symbol, expr)
 						}
 					} else {
 						escaped[ma.target.symbol] = true
@@ -270,7 +280,8 @@ class PassEscape {
 					uniqueLive[stmt.symbol] = true
 					uniqueDeclLoop[stmt.symbol] = curLoopDepth
 				} else if constStrCandidates.has(stmt.symbol) && dv is StringLiteral {
-					# No-op
+					uniqueLive[stmt.symbol] = true
+					uniqueDeclLoop[stmt.symbol] = curLoopDepth
 				} else {
 					scanExpr(dv, true)
 				}
@@ -286,6 +297,7 @@ class PassEscape {
 					scanExpr(sub.index, false)
 				} else if sub.target is ID && isStringType(sub.target.type) {
 					constStrMutated[sub.target.symbol] = true
+					addMutNode(sub.target.symbol, stmt)
 					scanExpr(sub.index, false)
 				} else {
 					scanLValueSubscriptChain(sub)
@@ -398,11 +410,322 @@ class PassEscape {
 		}
 	}
 
+	func isFreshContainerExpr(e Node?) Bool {
+		if e == null { return false }
+		if e is ListLiteral || e is HashTableLiteral || e is StringLiteral { return true }
+		if e is ID && privFreshTemps.has(e.symbol) { return true }
+		if e is Call {
+			var cal = e.callee
+			if cal is GenericArgs { cal = cal.target }
+			if cal is ID && (cal.symbol == "Array" || cal.symbol == "HashTable") { return true }
+		}
+		return false
+	}
+
+	func ownerTypeKey(decl Node) String {
+		if decl is ClassDecl {
+			if decl.materializedTypeArgs.count > 0 {
+				return ctx.typeToKey(GenericType(UnitType(decl.name), decl.materializedTypeArgs))
+			}
+			return ctx.typeToKey(if decl.type != null: decl.type else: UnitType(decl.name))
+		}
+		if decl is StructDecl {
+			if decl.materializedTypeArgs.count > 0 {
+				return ctx.typeToKey(GenericType(UnitType(decl.name), decl.materializedTypeArgs))
+			}
+			return ctx.typeToKey(if decl.type != null: decl.type else: UnitType(decl.name))
+		}
+		return ""
+	}
+
+	func privFieldKey(ma MemberAccess) String {
+		if ma.target.type == null { return "" }
+		var fk = "\{ctx.typeToKey(ma.target.type)}.\{ma.member}"
+		if privFieldCandidates.has(fk) { return fk }
+		return ""
+	}
+
+	func addPrivMutNode(fk String, n Node) {
+		if !privFieldMutNodes.has(fk) {
+			privFieldMutNodes[fk] = [n]
+		} else {
+			var lst = privFieldMutNodes[fk]
+			lst.append(n)
+			privFieldMutNodes[fk] = lst
+		}
+	}
+
+	func scanPrivExpr(expr Node?, escaping Bool) {
+		if expr == null { return }
+		if expr is ParenExpr {
+			scanPrivExpr(expr.expr, escaping)
+		} else if expr is TypeCast {
+			scanPrivExpr(expr.expr, escaping)
+		} else if expr is TypeCheck {
+			scanPrivExpr(expr.expr, false)
+		} else if expr is UnOp {
+			scanPrivExpr(expr.expr, false)
+		} else if expr is BinOp {
+			var isCmp = expr.op == Op.equal || expr.op == Op.notEqual
+			scanPrivExpr(expr.left, if isCmp: false else: escaping)
+			scanPrivExpr(expr.right, if isCmp: false else: escaping)
+		} else if expr is RefAdd {
+			scanPrivExpr(expr.expr, true)
+		} else if expr is MemberAccess {
+			var fk = privFieldKey(expr)
+			if fk.count > 0 {
+				if escaping { privFieldEscaped[fk] = true }
+				scanPrivExpr(expr.target, false)
+			} else if expr.target is MemberAccess && privFieldKey(expr.target).count > 0 {
+				scanPrivExpr(expr.target.target, false)
+			} else {
+				scanPrivExpr(expr.target, escaping)
+			}
+		} else if expr is Subscript {
+			if expr.target is MemberAccess && privFieldKey(expr.target).count > 0 {
+				scanPrivExpr(expr.target.target, false)
+			} else {
+				scanPrivExpr(expr.target, escaping)
+			}
+			scanPrivExpr(expr.index, false)
+		} else if expr is ListLiteral {
+			for it in expr.items { scanPrivExpr(it, true) }
+		} else if expr is HashTableLiteral {
+			for ent in expr.entries {
+				scanPrivExpr(ent.key, true)
+				scanPrivExpr(ent.value, true)
+			}
+		} else if expr is TupleLiteral {
+			for ent in expr.entries { scanPrivExpr(ent.value, true) }
+		} else if expr is Call {
+			for a in expr.args { scanPrivExpr(a, true) }
+			if expr.callee is MemberAccess {
+				var cma = expr.callee
+				if cma.target is MemberAccess {
+					var fk = privFieldKey(cma.target)
+					if fk.count > 0 {
+						var t = cma.target.type
+						if ctx.isArrayType(t) {
+							if cma.member == "append" || cma.member == "insert" || cma.member == "remove" || cma.member == "clear" || cma.member == "reverse" || cma.member == "sort" {
+								addPrivMutNode(fk, expr)
+							}
+						} else if ctx.isHashTableType(t) {
+							if cma.member == "remove" || cma.member == "clear" {
+								addPrivMutNode(fk, expr)
+							}
+						} else if isStringType(t) {
+							if cma.member == "append" || cma.member == "appendByte" || cma.member == "appendBytes" || cma.member == "appendByteBuffer" || cma.member == "clear" {
+								addPrivMutNode(fk, expr)
+							}
+						} else {
+							privFieldEscaped[fk] = true
+						}
+						scanPrivExpr(cma.target.target, false)
+						return
+					}
+				}
+				scanPrivExpr(cma.target, true)
+			} else {
+				scanPrivExpr(expr.callee, true)
+			}
+		} else if expr is GenericArgs {
+			scanPrivExpr(expr.target, escaping)
+		} else if expr is ErrorPropagate {
+			scanPrivExpr(expr.expr, escaping)
+		} else if expr is ErrorOr {
+			scanPrivExpr(expr.expr, escaping)
+			scanPrivStmt(expr.handler)
+		} else if expr is If {
+			scanPrivExpr(expr.condition, false)
+			scanPrivExpr(expr.thenBranch, escaping)
+			scanPrivExpr(expr.elseBranch, escaping)
+		} else if expr is Switch {
+			scanPrivExpr(expr.target, false)
+			for sc in expr.cases {
+				for p in sc.patterns { scanPrivExpr(p, false) }
+				scanPrivExpr(sc.body, escaping)
+			}
+		}
+	}
+
+	func scanPrivLValueSubscriptChain(node Node?) {
+		if node == null { return }
+		if node is Subscript {
+			if node.target is MemberAccess {
+				var fk = privFieldKey(node.target)
+				if fk.count > 0 {
+					addPrivMutNode(fk, node)
+					scanPrivExpr(node.target.target, false)
+				} else {
+					scanPrivLValueSubscriptChain(node.target)
+				}
+			} else {
+				scanPrivLValueSubscriptChain(node.target)
+			}
+			scanPrivExpr(node.index, false)
+		} else if node is MemberAccess {
+			if node.target is Subscript {
+				scanPrivLValueSubscriptChain(node.target)
+			} else {
+				scanPrivExpr(node.target, true)
+			}
+		}
+	}
+
+	func scanPrivStmt(stmt Node?) {
+		if stmt == null { return }
+		if stmt is Block {
+			for s in stmt.body { scanPrivStmt(s) }
+		} else if stmt is Decl {
+			if stmt.value != null {
+				if isFreshContainerExpr(stmt.value) {
+					privFreshTemps[stmt.symbol] = true
+				}
+				scanPrivExpr(stmt.value, true)
+			}
+		} else if stmt is Assign {
+			if stmt.target is MemberAccess {
+				var fk = privFieldKey(stmt.target)
+				if fk.count > 0 {
+					scanPrivExpr(stmt.target.target, false)
+					if !isFreshContainerExpr(stmt.value) {
+						privFieldEscaped[fk] = true
+					}
+				} else if stmt.target.target is Subscript {
+					scanPrivLValueSubscriptChain(stmt.target.target)
+				} else {
+					scanPrivExpr(stmt.target.target, true)
+				}
+			} else if stmt.target is Subscript {
+				var sub = stmt.target
+				if sub.target is MemberAccess {
+					var fk = privFieldKey(sub.target)
+					if fk.count > 0 {
+						addPrivMutNode(fk, stmt)
+						scanPrivExpr(sub.target.target, false)
+						scanPrivExpr(sub.index, false)
+					} else {
+						scanPrivLValueSubscriptChain(sub)
+					}
+				} else {
+					scanPrivLValueSubscriptChain(sub)
+				}
+			}
+			scanPrivExpr(stmt.value, true)
+		} else if stmt is Return {
+			scanPrivExpr(stmt.value, true)
+		} else if stmt is If {
+			scanPrivExpr(stmt.condition, false)
+			scanPrivStmt(stmt.thenBranch)
+			scanPrivStmt(stmt.elseBranch)
+		} else if stmt is While {
+			scanPrivExpr(stmt.condition, false)
+			scanPrivStmt(stmt.body)
+		} else if stmt is For {
+			scanPrivExpr(stmt.iterable, false)
+			scanPrivStmt(stmt.body)
+		} else if stmt is Switch {
+			scanPrivExpr(stmt.target, false)
+			for sc in stmt.cases {
+				for p in sc.patterns { scanPrivExpr(p, false) }
+				scanPrivStmt(sc.body)
+			}
+		} else if stmt is RefRemove {
+			# Cleanup at scope exit does not escape
+		} else {
+			scanPrivExpr(stmt, false)
+		}
+	}
+
+	func scanPrivDecl(decl Node?) {
+		if decl == null { return }
+		if decl is FuncDecl {
+			privFreshTemps = [:]
+			scanPrivStmt(decl.body)
+		} else if decl is CreateDecl {
+			privFreshTemps = [:]
+			scanPrivStmt(decl.body)
+		} else if decl is DestroyDecl {
+			privFreshTemps = [:]
+			scanPrivStmt(decl.body)
+		} else if decl is PropertyDecl {
+			privFreshTemps = [:]
+			scanPrivStmt(decl.getterBody)
+			privFreshTemps = [:]
+			scanPrivStmt(decl.setterBody)
+		} else if decl is ClassDecl {
+			for m in decl.members {
+				if m is Decl {
+					if m.value != null { scanPrivExpr(m.value, true) }
+				} else {
+					scanPrivDecl(m)
+				}
+			}
+		} else if decl is StructDecl {
+			for m in decl.members {
+				if m is Decl {
+					if m.value != null { scanPrivExpr(m.value, true) }
+				} else {
+					scanPrivDecl(m)
+				}
+			}
+		} else {
+			scanPrivStmt(decl)
+		}
+	}
+
+	func collectPrivFieldsFromMembers(ok String, members [Node]) {
+		for m in members {
+			if m is Decl && m.symbol.startsWith("_") {
+				var ft = if m.type != null: m.type else if m.typeLiteral != null: m.typeLiteral.type else: null
+				if ft != null && (ctx.isArrayType(ft) || ctx.isHashTableType(ft) || isStringType(ft)) {
+					var fk = "\{ok}.\{m.symbol}"
+					privFieldCandidates[fk] = true
+					if m.value != null && !isFreshContainerExpr(m.value) {
+						privFieldEscaped[fk] = true
+					}
+				}
+			}
+		}
+	}
+
+	func analyzeSourcePrivateFields(root Source) {
+		privFieldCandidates = [:]
+		privFieldEscaped = [:]
+		privFieldMutNodes = [:]
+
+		for s in root.body {
+			if s is ClassDecl {
+				if s.typeParams.count > 0 && s.materializedTypeArgs.count == 0 { continue }
+				collectPrivFieldsFromMembers(ownerTypeKey(s), s.members)
+			} else if s is StructDecl {
+				if s.typeParams.count > 0 && s.materializedTypeArgs.count == 0 { continue }
+				collectPrivFieldsFromMembers(ownerTypeKey(s), s.members)
+			}
+		}
+		if privFieldCandidates.count == 0 { return }
+
+		for s in root.body {
+			scanPrivDecl(s)
+		}
+		for fk in privFieldCandidates.keys {
+			if !privFieldEscaped.has(fk) && privFieldMutNodes.has(fk) {
+				for n in privFieldMutNodes[fk] {
+					n.isUniqueTarget = true
+				}
+			}
+		}
+		privFieldCandidates = [:]
+		privFieldEscaped = [:]
+		privFieldMutNodes = [:]
+	}
+
 	func runOnSource(root Node?) {
 		if root == null || !(root is Source) { return }
 		for s in root.body {
 			processTopDecl(s)
 		}
+		analyzeSourcePrivateFields(root as Source)
 	}
 
 	func runFiles(roots [Node]) {

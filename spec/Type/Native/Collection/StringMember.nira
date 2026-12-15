@@ -19,6 +19,9 @@ buf[1] = 'k' as Byte
 x.appendBytes(buf, 2)
 x.appendByteBuffer(buf)
 
+x.clear()
+# "" (keeps heap capacity for reuse if unique)
+
 "hello world".slice(1, 4)
 # "ello"
 

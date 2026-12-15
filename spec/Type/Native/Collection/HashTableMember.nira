@@ -23,3 +23,6 @@ x.has("one")
 
 x.remove("one")
 # ["two": 2, "three": 3, "uno": 1, "duo": 2, "trio": 3]
+
+x.clear()
+# [:] (keeps allocated capacity for reuse)

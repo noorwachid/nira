@@ -32,6 +32,9 @@ y.insert(0, 5)
 y.remove(2)
 # [5, 1, 4]
 
+y.clear()
+# [] (keeps allocated capacity for reuse)
+
 # Sorting (quicksort)
 var nums = [3, 1, 4, 1, 5]
 var asc = nums.sorted()

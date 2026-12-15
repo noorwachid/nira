@@ -36,6 +36,126 @@ func main() {
 	ht["a"] = 5
 	ht.remove("a")
 	assertFalse(ht.has("a"), "ht removed a")
+	ht["b"] = 7
+	ht.clear()
+	assertEqInt(ht.count, 0, "ht clear count")
+	ht["c"] = 9
+	assertEqInt(ht["c"], 9, "ht reuse after clear")
+
+	# 4. clear() on Array and String (unique & shared)
+	arr.clear()
+	assertEqInt(arr.count, 0, "arr clear count")
+	assertEqInt(shared.count, 3, "shared unaffected by arr.clear")
+	arr.append(99)
+	assertEqInt(arr[0], 99, "arr reuse after clear")
+
+	var s = "hello world, this is heap allocated"
+	s.clear()
+	assertEqInt(s.count, 0, "string clear count")
+	s.append("reused string buffer!")
+	assertEqString(s, "reused string buffer!", "string reuse after clear")
+
+	# 5. Private containers in class and struct without returning them (skip COW)
+	var pc = PrivateContainers()
+	pc.addItem(10)
+	pc.addItem(20)
+	pc.setItem(0, 15)
+	pc.putMap("k", 42)
+	pc.appendText("hello world, heap text!")
+	pc.setByte(0, 'H' as Byte)
+	assertEqInt(pc.itemCount(), 2, "class private arr count")
+	assertEqInt(pc.getItem(0), 15, "class private arr[0]")
+	assertEqInt(pc.getMap("k"), 42, "class private ht")
+	assertEqString(pc.getText(), "Hello world, heap text!", "class private str")
+	pc.resetAll()
+	assertEqInt(pc.itemCount(), 0, "class private arr clear")
+	assertEqInt(pc.mapCount(), 0, "class private ht clear")
+	assertEqInt(pc.textCount(), 0, "class private str clear")
+
+	var ps = PrivateStructContainers()
+	ps.push(7)
+	ps.put("x", "y")
+	ps.appendStr("abc")
+	assertEqInt(ps.sum(), 7, "struct private arr")
+	assertEqString(ps.get("x"), "y", "struct private ht")
+	assertEqString(ps.strCopy(), "abc", "struct private str")
+	ps.clearAll()
+	assertEqInt(ps.sum(), 0, "struct private clear")
+
+	# 6. Private container that IS returned must still do COW
+	var lc = LeakingContainer()
+	lc.push(1)
+	var leaked = lc.items()
+	lc.push(2)
+	assertEqInt(leaked.count, 1, "leaked copy unaffected by later push")
+	assertEqInt(lc.items().count, 2, "leaking container updated")
+}
+
+class PrivateContainers {
+	var _items [Int]
+	var _map [String: Int]
+	var _text String
+
+	create() {
+		_items = []
+		_map = [:]
+		_text = ""
+	}
+
+	func addItem(v Int) { _items.append(v) }
+	func setItem(i Int, v Int) { _items[i] = v }
+	func itemCount() Int { return _items.count }
+	func getItem(i Int) Int { return _items[i] }
+
+	func putMap(k String, v Int) { _map[k] = v }
+	func mapCount() Int { return _map.count }
+	func getMap(k String) Int { return _map[k] }
+
+	func appendText(t String) { _text.append(t) }
+	func setByte(i Int, b Byte) { _text[i] = b }
+	func textCount() Int { return _text.count }
+	func getText() String { return _text.slice(0, _text.count) }
+
+	func resetAll() {
+		_items.clear()
+		_map.clear()
+		_text.clear()
+	}
+}
+
+struct PrivateStructContainers {
+	var _arr [Int]
+	var _ht [String: String]
+	var _s String
+
+	create() {
+		_arr = []
+		_ht = [:]
+		_s = ""
+	}
+
+	func push(v Int) { _arr.append(v) }
+	func sum() Int {
+		var total = 0
+		for v in _arr { total += v }
+		return total
+	}
+	func put(k String, v String) { _ht[k] = v }
+	func get(k String) String { return _ht[k] }
+	func appendStr(t String) { _s.append(t) }
+	func strCopy() String { return _s.slice(0, _s.count) }
+	func clearAll() {
+		_arr.clear()
+		_ht.clear()
+		_s.clear()
+	}
+}
+
+class LeakingContainer {
+	var _arr [Int]
+	create() { _arr = [] }
+	func push(v Int) { _arr.append(v) }
+	func items() [Int] { return _arr }
 }
 
 main()
