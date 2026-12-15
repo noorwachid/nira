@@ -1,0 +1,137 @@
+import Disk
+import TestSuite
+
+func immediateVoidTask(log [String]) Task<Void> {
+	log.append("immediate")
+}
+
+func readFileTask(path String) Task<String> {
+	var handle = AsyncIO.open(path, [.read])
+	if handle < 0 {
+		return Error("failed to open \{path}")
+	}
+	var buffer = ByteBuffer(16)
+	var content = ""
+	var offset = 0
+
+	while true {
+		var readCount = await AsyncIO.read(handle, offset, buffer)!
+		if readCount == 0 {
+			break
+		}
+		offset += readCount
+		content.appendByteBuffer(buffer)
+	}
+	AsyncIO.close(handle)
+	return content
+}
+
+func heavyCompute() Int {
+	var sum = 0
+	for i in 1 ... 1000 {
+		sum += i
+	}
+	return sum
+}
+
+func main() {
+	# 1. Already-settled Task<Void>.then()
+	var log [String] = []
+	var voidTask = immediateVoidTask(log)
+	var voidDone = false
+	var voidErr = ""
+	voidTask.then((res) -> {
+		res or {
+			voidErr = error.message
+			voidDone = true
+			return
+		}
+		voidDone = true
+	})
+	assertTrue(voidDone, "already-settled Task<Void>.then ran")
+	assertEqString(voidErr, "", "Task<Void>.then no error")
+	assertEqInt(log.count, 1, "Task<Void> log count")
+	assertEqString(log[0], "immediate", "Task<Void> log[0]")
+
+	# 2. AsyncIO Task<String>.then() and Task<Int>.detach().then() driven by TaskScheduler.step()
+	var tmpPath = "/tmp/nira_task_then_test.txt"
+	Disk.writeTextFileSync(tmpPath, "hello task then!")
+
+	var readTask = readFileTask(tmpPath)
+	var readDone = false
+	var readVal = ""
+	var readErr = ""
+	readTask.then((res) -> {
+		var v = res or {
+			readErr = error.message
+			readDone = true
+			return
+		}
+		readVal = v
+		readDone = true
+	})
+
+	var detachTask = Task<Int>.detach(heavyCompute)
+	var detachDone = false
+	var detachVal = 0
+	var detachErr = ""
+	detachTask.then((res) -> {
+		var v = res or {
+			detachErr = error.message
+			detachDone = true
+			return
+		}
+		detachVal = v
+		detachDone = true
+	})
+
+	# Multiple .then() callbacks on the same task
+	var detachSecondDone = false
+	var detachSecondVal = 0
+	detachTask.then((res) -> {
+		var v = res or {
+			detachSecondDone = true
+			return
+		}
+		detachSecondVal = v
+		detachSecondDone = true
+	})
+
+	# 3. Error propagation through Task<String>.then()
+	var errTask = readFileTask("/tmp/nira_nonexistent_task_then_file.txt")
+	var errDone = false
+	var errMsg = ""
+	var errGotValue = false
+	errTask.then((res) -> {
+		var _ = res or {
+			errMsg = error.message
+			errDone = true
+			return
+		}
+		errGotValue = true
+		errDone = true
+	})
+
+	var ticks = 0
+	while (!readDone || !detachDone || !detachSecondDone || !errDone) && ticks < 100000 {
+		TaskScheduler.step()
+		ticks += 1
+	}
+
+	assertTrue(readDone, "readTask.then completed")
+	assertEqString(readErr, "", "readTask.then no error")
+	assertEqString(readVal, "hello task then!", "readTask.then value")
+
+	assertTrue(detachDone, "detachTask.then completed")
+	assertEqString(detachErr, "", "detachTask.then no error")
+	assertEqInt(detachVal, 500500, "detachTask.then value")
+
+	assertTrue(detachSecondDone, "detachTask second .then completed")
+	assertEqInt(detachSecondVal, 500500, "detachTask second .then value")
+
+	assertTrue(errDone, "errTask.then completed")
+	assertTrue(!errGotValue, "errTask.then did not succeed")
+	assertTrue(errMsg.count > 0, "errTask.then received error message")
+
+	Disk.removeFileSync(tmpPath)
+}

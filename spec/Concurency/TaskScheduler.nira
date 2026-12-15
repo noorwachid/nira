@@ -20,12 +20,14 @@
 #    - Workers park on a condition variable when idle and notify waiters when the task settles.
 # 5. Sleep:
 #    - TaskScheduler.sleep(ms) (also exposed as Task.sleep(ms)) sleeps the calling thread for ms milliseconds.
-# 6. Non-blocking main loop integration (TaskScheduler.step):
+# 6. Non-blocking main loop integration (TaskScheduler.step & Task<T>.then):
 #    - Applications with their own main loop (e.g. GUI or game loops) should call TaskScheduler.step()
 #      once per frame/tick so async tasks and AsyncIO completions progress without blocking the loop:
 #      - Drains currently ready coroutines from the ready queue.
 #      - Polls completed io_uring CQEs (or processes one pending fallback op) without blocking.
 #      - Drains any coroutines woken up by completed I/O or thread-pool tasks.
+#    - Task<T>.then(completeCallback (T!)->Void) registers a completion callback with TaskScheduler
+#      as a non-blocking alternative to await (or invokes it immediately if already settled).
 
 func loadAsset(path String) Task<String> {
 	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
@@ -55,6 +57,14 @@ var computeTask = Task<Int>.detach(() -> {
 		sum += i
 	}
 	return sum
+})
+
+assetTask.then((res) -> {
+	var text = res or {
+		print("asset error: \{error.message}")
+		return
+	}
+	print("asset loaded: \{text.count} bytes")
 })
 
 # Application-owned main loop (never blocks on await)

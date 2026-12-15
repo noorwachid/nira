@@ -499,8 +499,28 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	])
 	var pValue = PropertyDecl(br, "value", tErrLit, true, false, pValueBody, false, false, null)
 
+	var thenCbType = ClosureType([ErrorType(tParam)], ctx.typeVoid)
+	var thenCbLit = TypeLiteral(br, thenCbType)
+	var twRunType = ClosureType([], ctx.typeVoid)
+	var twRunLit = TypeLiteral(br, twRunType)
+	var twCall = Call(br, ID(br, "completeCallback"), [Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), [])])
+	var twClos = ClosureLiteral(br, [], null, Block(br, [twCall]))
+	var waiterCtorCall = Call(br, GenericArgs(br, ID(br, "_TaskWaiter"), [tLit]), [twClos])
+	var mThenBody = Block(br, [
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, ID(br, "completeCallback"), [Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), [])]),
+			Return(br, null),
+		]), null),
+		Decl(br, "_w", null, waiterCtorCall),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_setWaiter"), [
+			TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny)),
+			TypeCast(br, ID(br, "_w"), TypeLiteral(br, ctx.typeAny)),
+		]),
+	])
+	var mThen = FuncDecl(br, "then", [], [FuncParam(br, "completeCallback", thenCbLit, null)], voidLit, false, false, false, mThenBody)
+
 	var taskClass = ClassDecl(br, "Task", ["T"], true, null, [
-		fStatus, fSettled, fIsErr, fHasVal, fVal, fErr, ctor, mOnReady, mOnComplete, mCancel, mSubmitRead, mSubmitWrite, mResolve, mReject, mRejectErr, mAwait, mRunBlocking, pValue
+		fStatus, fSettled, fIsErr, fHasVal, fVal, fErr, ctor, mOnReady, mOnComplete, mCancel, mSubmitRead, mSubmitWrite, mResolve, mReject, mRejectErr, mAwait, mRunBlocking, pValue, mThen
 	])
 	var taskSym = SymbolInfo("Task", SymbolKind.class, br)
 	taskSym.type = UnitType("Task")
@@ -527,8 +547,31 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	_registerStructMethodSym(ctx, taskSym, mScope, mRejectErr, [ctx.typeError], ctx.typeVoid)
 	_registerStructMethodSym(ctx, taskSym, mScope, mAwait, [], ErrorType(tParam))
 	_registerStructMethodSym(ctx, taskSym, mScope, mRunBlocking, [], ErrorType(tParam))
+	_registerStructMethodSym(ctx, taskSym, mScope, mThen, [thenCbType], ctx.typeVoid)
 	ctx.builtinScope.define(taskSym)
 	ctx.globalTypes["Task"] = taskSym
+
+	# _TaskWaiter<T>
+	var twBaseLit = TypeLiteral(br, GenericType(UnitType("Task"), [tParam]))
+	var twFRun = Decl(br, "run", twRunLit, null)
+	var twCtor = CreateDecl(br, [FuncParam(br, "run", twRunLit, null)], false, Block(br, [
+		Assign(br, MemberAccess(br, ID(br, "self"), "run"), ID(br, "run")),
+	]))
+	var twOnReady = FuncDecl(br, "onReady", [], [], voidLit, false, false, true, Block(br, [
+		Call(br, MemberAccess(br, ID(br, "self"), "run"), []),
+	]))
+	var twClass = ClassDecl(br, "_TaskWaiter", ["T"], false, twBaseLit, [twFRun, twCtor, twOnReady])
+	var twSym = SymbolInfo("_TaskWaiter", SymbolKind.class, br)
+	twSym.type = UnitType("_TaskWaiter")
+	twSym.declNode = twClass
+	twSym.setDeclScope(ctx.builtinScope)
+	var twMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	twMScope.setOwnerType(twSym)
+	twSym.memberScope = twMScope
+	_addTypeFieldHelper(ctx, twSym, "run", twRunType)
+	_registerStructMethodSym(ctx, twSym, twMScope, twOnReady, [], ctx.typeVoid)
+	ctx.builtinScope.define(twSym)
+	ctx.globalTypes["_TaskWaiter"] = twSym
 
 	# Thread
 	var thFnType = ClosureType([], ctx.typeVoid)

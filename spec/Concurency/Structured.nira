@@ -30,6 +30,16 @@ var content = await readTask or {
 	print("something went wrong \{error.message}")
 }
 
+# Non-blocking alternative to await: register a completion callback with the scheduler
+var readTask2 = readFile("package.wk")
+readTask2.then((res) -> {
+	var text = res or {
+		print("something went wrong \{error.message}")
+		return
+	}
+	print(text)
+})
+
 # ThreadPool
 func heavyCompute() Int {
 	var sum = 0
