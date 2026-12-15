@@ -1,0 +1,39 @@
+(
+	id: "Network.Http",
+	type: "library",
+
+	dependencies: [
+		"Network",
+		"Network.Tls",
+		"Conv",
+	],
+
+	sources: [
+		"source/Binding.nira",
+		"source/Types.nira",
+		"source/Parser.nira",
+		"source/Client.nira",
+		"source/Server.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_http_shim.c",
+				],
+				libraries: [
+					"llhttp",
+					"nghttp2",
+					"nghttp3",
+					"ssl",
+					"crypto",
+				],
+			),
+		),
+	),
+
+	repositories: [
+		"..",
+	],
+)

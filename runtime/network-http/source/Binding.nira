@@ -1,0 +1,41 @@
+foreign C {
+	func nira_http_engine_versions() C.Pointer<Byte>
+
+	func nira_http1_parser_new(isResponse Int32) C.AnyPointer
+	func nira_http1_parser_execute(parser C.AnyPointer, data C.Pointer<Byte>, len Int64) Int32
+	func nira_http1_parser_finish(parser C.AnyPointer) Int32
+	func nira_http1_parser_status(parser C.AnyPointer) Int32
+	func nira_http1_parser_method(parser C.AnyPointer) C.Pointer<Byte>
+	func nira_http1_parser_url(parser C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_http1_parser_status_text(parser C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_http1_parser_headers(parser C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_http1_parser_body(parser C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_http1_parser_error(parser C.AnyPointer) C.Pointer<Byte>
+	func nira_http1_parser_free(parser C.AnyPointer)
+
+	func nira_h2_session_new(isServer Int32) C.AnyPointer
+	func nira_h2_submit_request(sess C.AnyPointer, method C.Pointer<Byte>, scheme C.Pointer<Byte>, authority C.Pointer<Byte>, path C.Pointer<Byte>, packedHeaders C.Pointer<Byte>, headersLen Int64, body C.Pointer<Byte>, bodyLen Int64) Int64
+	func nira_h2_submit_response(sess C.AnyPointer, streamId Int64, status Int32, packedHeaders C.Pointer<Byte>, headersLen Int64, body C.Pointer<Byte>, bodyLen Int64) Int32
+	func nira_h2_mem_send(sess C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h2_mem_recv(sess C.AnyPointer, data C.Pointer<Byte>, len Int64) Int32
+	func nira_h2_find_closed_stream(sess C.AnyPointer) Int64
+	func nira_h2_stream_status(sess C.AnyPointer, sid Int64) Int32
+	func nira_h2_stream_method(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h2_stream_path(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h2_stream_headers(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h2_stream_body(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h2_session_free(sess C.AnyPointer)
+
+	func nira_h3_session_new(isServer Int32) C.AnyPointer
+	func nira_h3_submit_request(sess C.AnyPointer, streamId Int64, method C.Pointer<Byte>, scheme C.Pointer<Byte>, authority C.Pointer<Byte>, path C.Pointer<Byte>, packedHeaders C.Pointer<Byte>, headersLen Int64, body C.Pointer<Byte>, bodyLen Int64) Int32
+	func nira_h3_submit_response(sess C.AnyPointer, streamId Int64, status Int32, packedHeaders C.Pointer<Byte>, headersLen Int64, body C.Pointer<Byte>, bodyLen Int64) Int32
+	func nira_h3_write_stream(sess C.AnyPointer, outStreamId C.Pointer<Int64>, outFin C.Pointer<Int32>, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h3_read_stream(sess C.AnyPointer, streamId Int64, data C.Pointer<Byte>, len Int64, fin Int32) Int64
+	func nira_h3_find_closed_stream(sess C.AnyPointer) Int64
+	func nira_h3_stream_status(sess C.AnyPointer, sid Int64) Int32
+	func nira_h3_stream_method(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h3_stream_path(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h3_stream_headers(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h3_stream_body(sess C.AnyPointer, sid Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_h3_session_free(sess C.AnyPointer)
+}

@@ -1,0 +1,228 @@
+import Conv
+
+struct UdpPacket {
+	var data [Byte]
+	var address SocketAddress
+
+	create(data [Byte], address SocketAddress) {
+		self.data = data
+		self.address = address
+	}
+
+	func text() String {
+		if data.count == 0 { return "" }
+		return Conv.bytesToString(data)
+	}
+}
+
+class UdpSocket {
+	var socket Socket
+
+	create(socket Socket = Socket(-1, AddressFamily.ipv4, SocketType.udp)) {
+		self.socket = socket
+	}
+
+	func fd() Int {
+		return socket.fd
+	}
+
+	func isClosed() Bool {
+		return socket.isClosed()
+	}
+
+	func close() {
+		socket.close()
+	}
+
+	func localAddress() SocketAddress! {
+		return socket.localAddress()!
+	}
+
+	func setRecvTimeoutMs(ms Int) Bool! {
+		return socket.setRecvTimeoutMs(ms)!
+	}
+
+	func setSendTimeoutMs(ms Int) Bool! {
+		return socket.setSendTimeoutMs(ms)!
+	}
+
+	func createSync(ipv6 Bool = false) Bool! {
+		if !socket.isClosed() {
+			socket.close()
+		}
+		var fam = if ipv6: AddressFamily.ipv6 else: AddressFamily.ipv4
+		var sock = createSocketSync(fam, SocketType.udp)!
+		socket = sock
+		return true
+	}
+
+	func bindSync(host String, port Int) Bool! {
+		if !socket.isClosed() {
+			socket.close()
+		}
+		var fam Int32 = 4 as Int32
+		var fd = nira_net_udp_bind(C.stringToZPointer(host), port as Int32, C.addressOf(fam))
+		if fd < (0 as Int32) {
+			return netErrorFromCode("udp bind on \{host}:\{port} failed", fd as Int)
+		}
+		socket = Socket(fd as Int, familyFromInt(fam as Int), SocketType.udp)
+		return true
+	}
+
+	func bind(host String, port Int) Task<Bool> {
+		var box = NetErrBox()
+		var ok = await Task<Bool>.detach(() -> {
+			return self.bindSync(host, port) or {
+				box.set(error)
+				return false
+			}
+		})!
+		if box.hasError { return Error(box.message) }
+		return ok
+	}
+
+	func connectSync(host String, port Int) Bool! {
+		if socket.isClosed() {
+			return NetworkError("udp socket is closed")
+		}
+		var rc = nira_net_udp_connect(socket.fd as Int32, C.stringToZPointer(host), port as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("udp connect failed", rc as Int)
+		}
+		return true
+	}
+
+	func sendToSync(data [Byte], host String, port Int) Int! {
+		if socket.isClosed() {
+			return NetworkError("udp socket is closed")
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var n = nira_net_udp_sendto(
+			socket.fd as Int32,
+			C.bytesToPointer(data),
+			data.count as Int64,
+			C.stringToZPointer(host),
+			port as Int32
+		)
+		if n < (0 as Int64) {
+			return netErrorFromCode("udp sendTo failed", n as Int)
+		}
+		return n as Int
+	}
+
+	func sendTextToSync(text String, host String, port Int) Int! {
+		if socket.isClosed() {
+			return NetworkError("udp socket is closed")
+		}
+		if text.count == 0 {
+			return 0
+		}
+		var n = nira_net_udp_sendto(
+			socket.fd as Int32,
+			C.stringToPointer(text),
+			text.count as Int64,
+			C.stringToZPointer(host),
+			port as Int32
+		)
+		if n < (0 as Int64) {
+			return netErrorFromCode("udp sendTextTo failed", n as Int)
+		}
+		return n as Int
+	}
+
+	func recvFromSync(maxBytes Int = 65535) UdpPacket! {
+		if socket.isClosed() {
+			return NetworkError("udp socket is closed")
+		}
+		var buf = ByteBuffer(maxBytes)
+		var bufPtr = C.byteBufferToPointer(buf)
+		var hostBuf = ByteBuffer(128)
+		var hostPtr = C.byteBufferToPointer(hostBuf)
+		var port Int32 = 0 as Int32
+		var fam Int32 = 4 as Int32
+		var n = nira_net_udp_recvfrom(
+			socket.fd as Int32,
+			bufPtr,
+			maxBytes as Int64,
+			hostPtr,
+			128 as Int32,
+			C.addressOf(port),
+			C.addressOf(fam)
+		)
+		if n < (0 as Int64) {
+			return netErrorFromCode("udp recvFrom failed", n as Int)
+		}
+		var empty [Byte] = []
+		var bytes = if n > (0 as Int64): C.pointerToBytes(bufPtr, n as Int) else: empty
+		var host = C.zPointerToString(hostPtr)
+		return UdpPacket(bytes, SocketAddress(host, port as Int, familyFromInt(fam as Int)))
+	}
+
+	func read(maxBytes Int = 65535) Task<[Byte]> {
+		if self.isClosed() {
+			return Error("udp socket is closed")
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var n = await AsyncIO.read(self.fd(), -1, buf)!
+		if n <= 0 {
+			return empty
+		}
+		return C.pointerToBytes(C.byteBufferToPointer(buf), n)
+	}
+
+	func write(data [Byte]) Task<Int> {
+		if self.isClosed() {
+			return Error("udp socket is closed")
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var buf = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
+		var written = await AsyncIO.write(self.fd(), -1, buf, data.count)!
+		return written
+	}
+
+	func sendTo(data [Byte], host String, port Int) Task<Int> {
+		var box = NetErrBox()
+		var res = await Task<Int>.detach(() -> {
+			return self.sendToSync(data, host, port) or {
+				box.set(error)
+				return -1
+			}
+		})!
+		if box.hasError { return Error(box.message) }
+		return res
+	}
+
+	func sendTextTo(text String, host String, port Int) Task<Int> {
+		var box = NetErrBox()
+		var res = await Task<Int>.detach(() -> {
+			return self.sendTextToSync(text, host, port) or {
+				box.set(error)
+				return -1
+			}
+		})!
+		if box.hasError { return Error(box.message) }
+		return res
+	}
+
+	func recvFrom(maxBytes Int = 65535) Task<UdpPacket> {
+		var box = NetErrBox()
+		var res = await Task<UdpPacket>.detach(() -> {
+			return self.recvFromSync(maxBytes) or {
+				box.set(error)
+				var empty [Byte] = []
+				return UdpPacket(empty, SocketAddress("", 0))
+			}
+		})!
+		if box.hasError { return Error(box.message) }
+		return res
+	}
+}
+

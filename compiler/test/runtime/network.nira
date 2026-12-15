@@ -1,0 +1,126 @@
+import Network
+import TestSuite
+
+func testIpAndResolve() {
+	var ip4 = Network.parseIp("127.0.0.1") or {
+		fail("parseIp v4 failed: \{error.message}")
+		return
+	}
+	assertTrue(ip4.isV4(), "127.0.0.1 is IPv4")
+	assertTrue(ip4.isLoopback(), "127.0.0.1 is loopback")
+
+	var ip6 = Network.parseIp("::1") or {
+		fail("parseIp v6 failed: \{error.message}")
+		return
+	}
+	assertTrue(ip6.isV6(), "::1 is IPv6")
+	assertTrue(ip6.isLoopback(), "::1 is loopback")
+
+	assertFalse(Network.isValidIp("999.999.999.999"), "invalid ip rejected")
+
+	var addrs = Network.resolveHostSync("127.0.0.1", 8080) or {
+		fail("resolveHostSync failed: \{error.message}")
+		return
+	}
+	assertTrue(addrs.count >= 1, "resolved at least 1 address")
+	assertEqInt(addrs[0].port, 8080, "resolved port")
+}
+
+func runEchoServer(listener TcpListener) Task<Bool> {
+	var client = await listener.accept()!
+	var msg = await client.readText(1024)!
+	await client.writeText("echo:\{msg}")!
+	client.close()
+	return true
+}
+
+func testTcpAsync() {
+	var listener = TcpListener()
+	listener.listenSync("127.0.0.1", 0) or {
+		fail("listenSync failed: \{error.message}")
+		return
+	}
+	var addr = listener.localAddress() or {
+		fail("localAddress failed: \{error.message}")
+		listener.close()
+		return
+	}
+	assertTrue(addr.port > 0, "ephemeral port assigned")
+
+	var serverTask = runEchoServer(listener)
+	var client = TcpStream()
+	await client.connect("127.0.0.1", addr.port) or {
+		fail("connect failed: \{error.message}")
+		listener.close()
+		return
+	}
+	await client.writeText("hello-nira") or {
+		fail("writeText failed: \{error.message}")
+		client.close()
+		listener.close()
+		return
+	}
+	var reply = await client.readText(1024) or {
+		fail("readText failed: \{error.message}")
+		client.close()
+		listener.close()
+		return
+	}
+	assertEqString(reply, "echo:hello-nira", "TCP echo response")
+	client.close()
+
+	var ok = await serverTask or {
+		fail("serverTask failed: \{error.message}")
+		listener.close()
+		return
+	}
+	assertTrue(ok, "serverTask succeeded")
+	listener.close()
+}
+
+func testUdpAsync() {
+	var srv = UdpSocket()
+	srv.bindSync("127.0.0.1", 0) or {
+		fail("udp bindSync failed: \{error.message}")
+		return
+	}
+	var srvAddr = srv.localAddress() or {
+		fail("udp localAddress failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	var cli = UdpSocket()
+	cli.bindSync("127.0.0.1", 0) or {
+		fail("udp client bind failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	var recvTask = srv.recvFrom(1024)
+	var sent = await cli.sendTextTo("ping-udp", "127.0.0.1", srvAddr.port) or {
+		fail("udp sendTextTo failed: \{error.message}")
+		cli.close()
+		srv.close()
+		return
+	}
+	assertEqInt(sent, 8, "udp sent 8 bytes")
+
+	var pkt = await recvTask or {
+		fail("udp recvFrom failed: \{error.message}")
+		cli.close()
+		srv.close()
+		return
+	}
+	assertEqString(pkt.text(), "ping-udp", "udp received payload")
+	cli.close()
+	srv.close()
+}
+
+func main() {
+	testIpAndResolve()
+	testTcpAsync()
+	testUdpAsync()
+}
+
+main()

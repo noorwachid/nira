@@ -1,0 +1,486 @@
+import Conv
+import Network
+
+class TlsError: Error {
+	create(message String) {
+		self.message = message
+	}
+}
+
+func lastTlsError(fallback String) TlsError {
+	var msg = C.zPointerToString(nira_tls_last_error())
+	if msg.count == 0 {
+		return TlsError(fallback)
+	}
+	return TlsError(msg)
+}
+
+func encodeAlpnWire(protocols [String]) [Byte] {
+	var wire [Byte] = []
+	for p in protocols {
+		if p.count > 0 && p.count < 256 {
+			wire.append(p.count as Byte)
+			var i = 0
+			while i < p.count {
+				wire.append(p[i])
+				i += 1
+			}
+		}
+	}
+	return wire
+}
+
+typealias TlsConfig = (
+	insecure Bool = false,
+	caFile String = "",
+	certFile String = "",
+	keyFile String = "",
+	alpnProtocols [String] = [],
+	serverName String = "",
+)
+
+class TlsStream {
+	var sslHandle C.AnyPointer
+	var _ctx C.AnyPointer
+	var _ownsCtx Bool
+	var _isBio Bool
+	var stream TcpStream
+	var _closed Bool
+
+	create(ssl C.AnyPointer = null, stream TcpStream = TcpStream(), ctx C.AnyPointer = null, ownsCtx Bool = false, isBio Bool = false) {
+		self.sslHandle = ssl
+		self.stream = stream
+		self._ctx = ctx
+		self._ownsCtx = ownsCtx
+		self._isBio = isBio
+		self._closed = ssl == null
+	}
+
+	func isClosed() Bool {
+		return _closed || sslHandle == null
+	}
+
+	func close() {
+		if !_closed {
+			if sslHandle != null {
+				nira_tls_ssl_close(sslHandle)
+				sslHandle = null
+			}
+			if _ownsCtx && _ctx != null {
+				nira_tls_ctx_free(_ctx, null)
+				_ctx = null
+			}
+			stream.close()
+			_closed = true
+		}
+	}
+
+	func alpnProtocol() String {
+		if sslHandle == null { return "" }
+		var outLen Int64 = 0 as Int64
+		var ptr = nira_tls_alpn_selected(sslHandle, C.addressOf(outLen))
+		if ptr == null || outLen <= (0 as Int64) { return "" }
+		return C.pointerToString(ptr, outLen as Int)
+	}
+
+	func tlsVersion() String {
+		if sslHandle == null { return "" }
+		return C.zPointerToString(nira_tls_version(sslHandle))
+	}
+
+	func cipherName() String {
+		if sslHandle == null { return "" }
+		return C.zPointerToString(nira_tls_cipher(sslHandle))
+	}
+
+	func peerVerified() Bool {
+		if sslHandle == null { return false }
+		return nira_tls_peer_verified(sslHandle) != (0 as Int32)
+	}
+
+	func drainBioOutgoing() [Byte] {
+		var empty [Byte] = []
+		if sslHandle == null { return empty }
+		var outLen Int64 = 0 as Int64
+		var ptr = nira_tls_bio_drain(sslHandle, C.addressOf(outLen))
+		if ptr == null || outLen <= (0 as Int64) {
+			if ptr != null { nira_tls_free_buf(ptr as C.AnyPointer) }
+			return empty
+		}
+		var out = C.pointerToBytes(ptr, outLen as Int)
+		nira_tls_free_buf(ptr as C.AnyPointer)
+		return out
+	}
+
+	func wrapClientSync(tcp TcpStream, host String, config TlsConfig = (:)) Bool! {
+		if !isClosed() {
+			close()
+		}
+		var wire = encodeAlpnWire(config.alpnProtocols)
+		var wirePtr = if wire.count > 0: C.bytesToPointer(wire) else: null
+		var verifyPeer = !config.insecure
+		var ctx = nira_tls_ctx_new_client(
+			if verifyPeer: 1 as Int32 else: 0 as Int32,
+			C.stringToZPointer(config.caFile),
+			wirePtr,
+			wire.count as Int32
+		)
+		if ctx == null {
+			return lastTlsError("failed to create TLS client context")
+		}
+		var sni = if config.serverName.count > 0: config.serverName else: host
+		var ssl = nira_tls_ssl_handshake(ctx, tcp.fd() as Int32, C.stringToZPointer(sni), 0 as Int32)
+		if ssl == null {
+			nira_tls_ctx_free(ctx, null)
+			return lastTlsError("TLS client handshake failed")
+		}
+		self.sslHandle = ssl
+		self.stream = tcp
+		self._ctx = ctx
+		self._ownsCtx = true
+		self._isBio = false
+		self._closed = false
+		return true
+	}
+
+	func connectSync(host String, port Int, config TlsConfig = (:)) Bool! {
+		var tcp = TcpStream()
+		tcp.connectSync(host, port)!
+		wrapClientSync(tcp, host, config) or {
+			tcp.close()
+			return error
+		}
+		return true
+	}
+
+	func pumpHandshake() Task<Bool> {
+		while true {
+			var rc = nira_tls_do_handshake(self.sslHandle)
+			var out = self.drainBioOutgoing()
+			if out.count > 0 {
+				await self.stream.writeAll(out)!
+			}
+			if rc == (1 as Int32) {
+				return true
+			}
+			if rc < (0 as Int32) {
+				var err = Network.Tls.lastTlsError("TLS handshake failed")
+				return Error(err.message)
+			}
+			var incoming = await self.stream.read(8192)!
+			if incoming.count == 0 {
+				return Error("TLS handshake failed: unexpected EOF")
+			}
+			nira_tls_bio_feed(self.sslHandle, C.bytesToPointer(incoming), incoming.count as Int64)
+		}
+		return true
+	}
+
+	func wrapClient(tcp TcpStream, host String, config TlsConfig = (:)) Task<Bool> {
+		if !self.isClosed() {
+			self.close()
+		}
+		var wire = Network.Tls.encodeAlpnWire(config.alpnProtocols)
+		var wirePtr = if wire.count > 0: C.bytesToPointer(wire) else: null
+		var verifyPeer = !config.insecure
+		var ctx = nira_tls_ctx_new_client(
+			if verifyPeer: 1 as Int32 else: 0 as Int32,
+			C.stringToZPointer(config.caFile),
+			wirePtr,
+			wire.count as Int32
+		)
+		if ctx == null {
+			var err = Network.Tls.lastTlsError("failed to create TLS client context")
+			return Error(err.message)
+		}
+		var sni = if config.serverName.count > 0: config.serverName else: host
+		var ssl = nira_tls_ssl_new_bio(ctx, C.stringToZPointer(sni), 0 as Int32)
+		if ssl == null {
+			nira_tls_ctx_free(ctx, null)
+			var err = Network.Tls.lastTlsError("failed to create TLS BIO session")
+			return Error(err.message)
+		}
+		self.sslHandle = ssl
+		self.stream = tcp
+		self._ctx = ctx
+		self._ownsCtx = true
+		self._isBio = true
+		self._closed = false
+		await self.pumpHandshake() or {
+			self.close()
+			return error
+		}
+		return true
+	}
+
+	func connect(host String, port Int, config TlsConfig = (:)) Task<Bool> {
+		var tcp = TcpStream()
+		await tcp.connect(host, port)!
+		await self.wrapClient(tcp, host, config) or {
+			tcp.close()
+			return error
+		}
+		return true
+	}
+
+	func readSync(maxBytes Int = 4096) [Byte]! {
+		if isClosed() {
+			return TlsError("TLS stream is closed")
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var ptr = C.byteBufferToPointer(buf)
+		var n = nira_tls_read(sslHandle, ptr, maxBytes as Int64)
+		if n < (0 as Int64) {
+			return lastTlsError("TLS read failed")
+		}
+		if n == (0 as Int64) {
+			return empty
+		}
+		return C.pointerToBytes(ptr, n as Int)
+	}
+
+	func readTextSync(maxBytes Int = 4096) String! {
+		var data = readSync(maxBytes)!
+		if data.count == 0 {
+			return ""
+		}
+		return Conv.bytesToString(data)
+	}
+
+	func writeSync(data [Byte]) Int! {
+		if isClosed() {
+			return TlsError("TLS stream is closed")
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var n = nira_tls_write(sslHandle, C.bytesToPointer(data), data.count as Int64)
+		if n < (0 as Int64) {
+			return lastTlsError("TLS write failed")
+		}
+		return n as Int
+	}
+
+	func writeTextSync(text String) Int! {
+		if isClosed() {
+			return TlsError("TLS stream is closed")
+		}
+		if text.count == 0 {
+			return 0
+		}
+		var n = nira_tls_write(sslHandle, C.stringToPointer(text), text.count as Int64)
+		if n < (0 as Int64) {
+			return lastTlsError("TLS write failed")
+		}
+		return n as Int
+	}
+
+	func writeAllSync(data [Byte]) Bool! {
+		if isClosed() {
+			return TlsError("TLS stream is closed")
+		}
+		if data.count == 0 {
+			return true
+		}
+		var rc = nira_tls_write_all(sslHandle, C.bytesToPointer(data), data.count as Int64)
+		if rc < (0 as Int32) {
+			return lastTlsError("TLS writeAll failed")
+		}
+		return true
+	}
+
+	func read(maxBytes Int = 4096) Task<[Byte]> {
+		if self.isClosed() {
+			return Error("TLS stream is closed")
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var ptr = C.byteBufferToPointer(buf)
+		while true {
+			var n = nira_tls_bio_read(self.sslHandle, ptr, maxBytes as Int64)
+			var out = self.drainBioOutgoing()
+			if out.count > 0 {
+				await self.stream.writeAll(out)!
+			}
+			if n > (0 as Int64) {
+				return C.pointerToBytes(ptr, n as Int)
+			}
+			if n == (0 as Int64) {
+				return empty
+			}
+			if n == (-1 as Int64) {
+				var err = Network.Tls.lastTlsError("TLS read failed")
+				return Error(err.message)
+			}
+			var incoming = await self.stream.read(8192)!
+			if incoming.count == 0 {
+				return empty
+			}
+			nira_tls_bio_feed(self.sslHandle, C.bytesToPointer(incoming), incoming.count as Int64)
+		}
+		return empty
+	}
+
+	func readText(maxBytes Int = 4096) Task<String> {
+		var data = await self.read(maxBytes)!
+		if data.count == 0 {
+			return ""
+		}
+		return Conv.bytesToString(data)
+	}
+
+	func write(data [Byte]) Task<Int> {
+		if self.isClosed() {
+			return Error("TLS stream is closed")
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var n = nira_tls_bio_write(self.sslHandle, C.bytesToPointer(data), data.count as Int64)
+		var out = self.drainBioOutgoing()
+		if out.count > 0 {
+			await self.stream.writeAll(out)!
+		}
+		if n < (0 as Int64) {
+			var err = Network.Tls.lastTlsError("TLS write failed")
+			return Error(err.message)
+		}
+		return n as Int
+	}
+
+	func writeText(text String) Task<Int> {
+		if self.isClosed() {
+			return Error("TLS stream is closed")
+		}
+		if text.count == 0 {
+			return 0
+		}
+		var n = nira_tls_bio_write(self.sslHandle, C.stringToPointer(text), text.count as Int64)
+		var out = self.drainBioOutgoing()
+		if out.count > 0 {
+			await self.stream.writeAll(out)!
+		}
+		if n < (0 as Int64) {
+			var err = Network.Tls.lastTlsError("TLS write failed")
+			return Error(err.message)
+		}
+		return n as Int
+	}
+
+	func writeAll(data [Byte]) Task<Bool> {
+		if self.isClosed() {
+			return Error("TLS stream is closed")
+		}
+		if data.count == 0 {
+			return true
+		}
+		var n = nira_tls_bio_write(self.sslHandle, C.bytesToPointer(data), data.count as Int64)
+		var out = self.drainBioOutgoing()
+		if out.count > 0 {
+			await self.stream.writeAll(out)!
+		}
+		if n < (0 as Int64) {
+			var err = Network.Tls.lastTlsError("TLS writeAll failed")
+			return Error(err.message)
+		}
+		return true
+	}
+}
+
+class TlsListener {
+	var listener TcpListener
+	var ctxHandle C.AnyPointer
+	var _alpnHolder C.AnyPointer
+	var closed Bool
+
+	create(listener TcpListener = TcpListener(), ctx C.AnyPointer = null, alpnHolder C.AnyPointer = null) {
+		self.listener = listener
+		self.ctxHandle = ctx
+		self._alpnHolder = alpnHolder
+		self.closed = ctx == null
+	}
+
+	func localAddress() SocketAddress! {
+		return listener.localAddress()!
+	}
+
+	func close() {
+		if !closed {
+			listener.close()
+			if ctxHandle != null {
+				nira_tls_ctx_free(ctxHandle, _alpnHolder)
+				ctxHandle = null
+				_alpnHolder = null
+			}
+			closed = true
+		}
+	}
+
+	func listenSync(host String, port Int, config TlsConfig, backlog Int = 128) Bool! {
+		if !closed {
+			close()
+		}
+		var wire = encodeAlpnWire(config.alpnProtocols)
+		var wirePtr = if wire.count > 0: C.bytesToPointer(wire) else: null
+		var alpnHolder C.AnyPointer = null
+		var ctx = nira_tls_ctx_new_server(
+			C.stringToZPointer(config.certFile),
+			C.stringToZPointer(config.keyFile),
+			wirePtr,
+			wire.count as Int32,
+			C.addressOf(alpnHolder)
+		)
+		if ctx == null {
+			return lastTlsError("failed to create TLS server context")
+		}
+		var tcpListener = TcpListener()
+		tcpListener.listenSync(host, port, backlog) or {
+			nira_tls_ctx_free(ctx, alpnHolder)
+			return error
+		}
+		self.listener = tcpListener
+		self.ctxHandle = ctx
+		self._alpnHolder = alpnHolder
+		self.closed = false
+		return true
+	}
+
+	func acceptSync() TlsStream! {
+		if closed || ctxHandle == null {
+			return TlsError("TLS listener is closed")
+		}
+		var tcp = listener.acceptSync()!
+		var ssl = nira_tls_ssl_handshake(ctxHandle, tcp.fd() as Int32, null, 1 as Int32)
+		if ssl == null {
+			tcp.close()
+			return lastTlsError("TLS server handshake failed")
+		}
+		return TlsStream(ssl, tcp, null, false, false)
+	}
+
+	func accept() Task<TlsStream> {
+		if self.closed || self.ctxHandle == null {
+			return Error("TLS listener is closed")
+		}
+		var tcp = await self.listener.accept()!
+		var ssl = nira_tls_ssl_new_bio(self.ctxHandle, null, 1 as Int32)
+		if ssl == null {
+			tcp.close()
+			var err = Network.Tls.lastTlsError("failed to create TLS server BIO session")
+			return Error(err.message)
+		}
+		var tls = TlsStream(ssl, tcp, null, false, true)
+		await tls.pumpHandshake() or {
+			tls.close()
+			return error
+		}
+		return tls
+	}
+}

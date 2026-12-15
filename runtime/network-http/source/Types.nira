@@ -1,0 +1,379 @@
+import Conv
+
+class HttpError: Error {
+	create(message String) {
+		self.message = message
+	}
+}
+
+enum HttpVersion {
+	auto = 0,
+	http1 = 1,
+	http2 = 2,
+	http3 = 3,
+}
+
+func versionToString(v HttpVersion) String {
+	if v == HttpVersion.http2 { return "HTTP/2" }
+	if v == HttpVersion.http3 { return "HTTP/3" }
+	return "HTTP/1.1"
+}
+
+func engineVersions() String {
+	return C.zPointerToString(nira_http_engine_versions())
+}
+
+struct Header {
+	var name String
+	var value String
+
+	create(name String, value String) {
+		self.name = name
+		self.value = value
+	}
+}
+
+func _toLowerChar(b Byte) Byte {
+	if b >= 'A' && b <= 'Z' {
+		return ((b as Int) + 32) as Byte
+	}
+	return b
+}
+
+func equalsIgnoreCase(a String, b String) Bool {
+	if a.count != b.count { return false }
+	var i = 0
+	while i < a.count {
+		if _toLowerChar(a[i]) != _toLowerChar(b[i]) {
+			return false
+		}
+		i += 1
+	}
+	return true
+}
+
+func findHeader(headers [Header], name String) String {
+	for h in headers {
+		if equalsIgnoreCase(h.name, name) {
+			return h.value
+		}
+	}
+	return ""
+}
+
+func hasHeader(headers [Header], name String) Bool {
+	for h in headers {
+		if equalsIgnoreCase(h.name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func packHeaders(headers [Header]) String {
+	var out = ""
+	for h in headers {
+		out.append("\{h.name}: \{h.value}\n")
+	}
+	return out
+}
+
+func unpackHeaders(raw String) [Header] {
+	var out [Header] = []
+	var i = 0
+	while i < raw.count {
+		var lineEnd = i
+		while lineEnd < raw.count && raw[lineEnd] != '\n' {
+			lineEnd += 1
+		}
+		var colon = i
+		while colon < lineEnd && raw[colon] != ':' {
+			colon += 1
+		}
+		if colon > i && colon < lineEnd {
+			var name = ""
+			var k = i
+			while k < colon {
+				name.appendByte(raw[k])
+				k += 1
+			}
+			var valStart = colon + 1
+			while valStart < lineEnd && (raw[valStart] == ' ' || raw[valStart] == '\t') {
+				valStart += 1
+			}
+			var val = ""
+			var v = valStart
+			while v < lineEnd {
+				if raw[v] != '\r' {
+					val.appendByte(raw[v])
+				}
+				v += 1
+			}
+			out.append(Header(name, val))
+		}
+		i = lineEnd + 1
+	}
+	return out
+}
+
+func defaultStatusText(status Int) String {
+	if status == 200 { return "OK" }
+	if status == 201 { return "Created" }
+	if status == 204 { return "No Content" }
+	if status == 301 { return "Moved Permanently" }
+	if status == 302 { return "Found" }
+	if status == 304 { return "Not Modified" }
+	if status == 400 { return "Bad Request" }
+	if status == 401 { return "Unauthorized" }
+	if status == 403 { return "Forbidden" }
+	if status == 404 { return "Not Found" }
+	if status == 405 { return "Method Not Allowed" }
+	if status == 500 { return "Internal Server Error" }
+	if status == 502 { return "Bad Gateway" }
+	if status == 503 { return "Service Unavailable" }
+	return "Unknown"
+}
+
+struct ParsedUrl {
+	var scheme String
+	var host String
+	var port Int
+	var path String
+
+	create(scheme String, host String, port Int, path String) {
+		self.scheme = scheme
+		self.host = host
+		self.port = port
+		self.path = path
+	}
+
+	func authority() String {
+		if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
+			return host
+		}
+		return "\{host}:\{port}"
+	}
+}
+
+func parseUrl(url String) ParsedUrl! {
+	var schemeEnd = -1
+	var i = 0
+	while i + 2 < url.count {
+		if url[i] == ':' && url[i + 1] == '/' && url[i + 2] == '/' {
+			schemeEnd = i
+			break
+		}
+		i += 1
+	}
+	if schemeEnd <= 0 {
+		return HttpError("invalid URL (missing scheme): \{url}")
+	}
+
+	var scheme = ""
+	var sIdx = 0
+	while sIdx < schemeEnd {
+		scheme.appendByte(_toLowerChar(url[sIdx]))
+		sIdx += 1
+	}
+	if scheme != "http" && scheme != "https" {
+		return HttpError("unsupported URL scheme: \{scheme}")
+	}
+
+	var authStart = schemeEnd + 3
+	var pathStart = url.count
+	var p = authStart
+	while p < url.count {
+		if url[p] == '/' || url[p] == '?' {
+			pathStart = p
+			break
+		}
+		p += 1
+	}
+
+	var authority = ""
+	var aIdx = authStart
+	while aIdx < pathStart {
+		authority.appendByte(url[aIdx])
+		aIdx += 1
+	}
+	if authority.count == 0 {
+		return HttpError("invalid URL (missing host): \{url}")
+	}
+
+	var path = ""
+	if pathStart < url.count {
+		if url[pathStart] == '?' {
+			path.appendByte('/')
+		}
+		var q = pathStart
+		while q < url.count {
+			path.appendByte(url[q])
+			q += 1
+		}
+	} else {
+		path = "/"
+	}
+
+	var host = authority
+	var port = if scheme == "https": 443 else: 80
+
+	# Handle IPv6 [host]:port or host:port
+	if authority[0] == '[' {
+		var closeBracket = -1
+		var bIdx = 1
+		while bIdx < authority.count {
+			if authority[bIdx] == ']' {
+				closeBracket = bIdx
+				break
+			}
+			bIdx += 1
+		}
+		if closeBracket < 0 {
+			return HttpError("invalid IPv6 host in URL: \{url}")
+		}
+		host = ""
+		var hIdx = 1
+		while hIdx < closeBracket {
+			host.appendByte(authority[hIdx])
+			hIdx += 1
+		}
+		if closeBracket + 1 < authority.count && authority[closeBracket + 1] == ':' {
+			var portStr = ""
+			var ptIdx = closeBracket + 2
+			while ptIdx < authority.count {
+				portStr.appendByte(authority[ptIdx])
+				ptIdx += 1
+			}
+			port = Conv.parseInt(portStr)
+		}
+	} else {
+		var colonIdx = -1
+		var cIdx = 0
+		while cIdx < authority.count {
+			if authority[cIdx] == ':' {
+				colonIdx = cIdx
+				break
+			}
+			cIdx += 1
+		}
+		if colonIdx >= 0 {
+			host = ""
+			var hIdx = 0
+			while hIdx < colonIdx {
+				host.appendByte(authority[hIdx])
+				hIdx += 1
+			}
+			var portStr = ""
+			var ptIdx = colonIdx + 1
+			while ptIdx < authority.count {
+				portStr.appendByte(authority[ptIdx])
+				ptIdx += 1
+			}
+			port = Conv.parseInt(portStr)
+		}
+	}
+
+	if port <= 0 || port > 65535 {
+		return HttpError("invalid port \{port} in URL: \{url}")
+	}
+	return ParsedUrl(scheme, host, port, path)
+}
+
+class HttpRequest {
+	var method String
+	var path String
+	var url String
+	var headers [Header]
+	var body [Byte]
+	var version HttpVersion
+
+	create(
+		method String = "GET",
+		path String = "/",
+		headers [Header] = [],
+		body [Byte] = [],
+		version HttpVersion = HttpVersion.http1,
+		url String = ""
+	) {
+		self.method = method
+		self.path = path
+		self.headers = headers
+		self.body = body
+		self.version = version
+		self.url = if url.count > 0: url else: path
+	}
+
+	func header(name String) String {
+		return findHeader(headers, name)
+	}
+
+	func bodyText() String {
+		if body.count == 0 { return "" }
+		return Conv.bytesToString(body)
+	}
+}
+
+class HttpResponse {
+	var status Int
+	var statusText String
+	var headers [Header]
+	var body [Byte]
+	var version String
+	var url String
+	var ok Bool
+
+	create(
+		status Int = 200,
+		body [Byte] = [],
+		headers [Header] = [],
+		statusText String = "",
+		version String = "HTTP/1.1",
+		url String = ""
+	) {
+		self.status = status
+		self.body = body
+		self.headers = headers
+		self.statusText = if statusText.count > 0: statusText else: defaultStatusText(status)
+		self.version = version
+		self.url = url
+		self.ok = status >= 200 && status < 300
+	}
+
+	func header(name String) String {
+		return findHeader(headers, name)
+	}
+
+	func text() String {
+		if body.count == 0 { return "" }
+		return Conv.bytesToString(body)
+	}
+
+	func bytes() [Byte] {
+		return body
+	}
+}
+
+func textResponse(status Int, bodyText String, contentType String = "text/plain; charset=utf-8") HttpResponse {
+	var bytes [Byte] = []
+	var i = 0
+	while i < bodyText.count {
+		bytes.append(bodyText[i])
+		i += 1
+	}
+	return HttpResponse(status, bytes, [Header("Content-Type", contentType)])
+}
+
+func jsonResponse(status Int, jsonText String) HttpResponse {
+	return textResponse(status, jsonText, "application/json; charset=utf-8")
+}
+
+typealias FetchOptions = (
+	method String = "GET",
+	headers [Header] = [],
+	body String = "",
+	bodyBytes [Byte] = [],
+	version HttpVersion = HttpVersion.auto,
+	insecureTls Bool = false,
+	caFile String = "",
+	timeoutMs Int = 30000,
+)

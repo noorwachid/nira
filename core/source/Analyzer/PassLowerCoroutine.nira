@@ -7,6 +7,7 @@ class PassLowerCoroutine {
 	var _curClassMembers [Node]
 	var _curCases [SwitchCase]
 	var _curFieldTypes [String: Type]
+	var _curOwnerMembers [String: Type]
 
 	create(ctx AnalyzerContext) {
 		self.ctx = ctx
@@ -15,6 +16,7 @@ class PassLowerCoroutine {
 		self._curClassMembers = []
 		self._curCases = []
 		self._curFieldTypes = [:]
+		self._curOwnerMembers = [:]
 	}
 
 	func _isVoidType(t Type?) Bool {
@@ -151,11 +153,32 @@ class PassLowerCoroutine {
 	func _rewriteVarsAndErrors(node Node?, fieldNames [String: Type], smType Type, isVoidRet Bool = false) Node? {
 		if node == null { return null }
 		if node is ID {
+			if node.symbol == "self" && fieldNames.has("_self") {
+				var isSmSelf = node.type != null && node.type is UnitType && smType is UnitType &&
+					(node.type as UnitType).symbol == (smType as UnitType).symbol
+				if !isSmSelf {
+					var selfId = ID(node.range, "self")
+					selfId.type = smType
+					var ma = MemberAccess(node.range, selfId, "_self")
+					ma.type = fieldNames["_self"]
+					return ma
+				}
+				return node
+			}
 			if fieldNames.has(node.symbol) {
 				var selfId = ID(node.range, "self")
 				selfId.type = smType
 				var ma = MemberAccess(node.range, selfId, node.symbol)
 				ma.type = if node.type != null: node.type else: fieldNames[node.symbol]
+				return ma
+			}
+			if _curOwnerMembers.has(node.symbol) && fieldNames.has("_self") {
+				var selfId = ID(node.range, "self")
+				selfId.type = smType
+				var ownerRef = MemberAccess(node.range, selfId, "_self")
+				ownerRef.type = fieldNames["_self"]
+				var ma = MemberAccess(node.range, ownerRef, node.symbol)
+				ma.type = if node.type != null: node.type else: _curOwnerMembers[node.symbol]
 				return ma
 			}
 			return node
@@ -601,7 +624,7 @@ class PassLowerCoroutine {
 		return curStmts
 	}
 
-	func _lowerCoroutineFunc(fn FuncDecl, innerRet Type) {
+	func _lowerCoroutineFunc(fn FuncDecl, innerRet Type, ownerType Type? = null, ownerMembers [String: Type]? = null) {
 		if !(fn.body is Block) { return }
 		var body = fn.body as Block
 		var r = fn.range
@@ -613,6 +636,10 @@ class PassLowerCoroutine {
 		var baseAsmType = GenericType(UnitType("Task"), [asmArg])
 
 		_curFieldTypes = [:]
+		_curOwnerMembers = if ownerMembers != null: ownerMembers else: [:]
+		if ownerType != null {
+			_curFieldTypes["_self"] = ownerType
+		}
 		for p in fn.params {
 			if p.typeLiteral != null && p.typeLiteral.type != null {
 				_curFieldTypes[p.name] = p.typeLiteral.type
@@ -635,6 +662,24 @@ class PassLowerCoroutine {
 
 		var ctorParams [FuncParam] = []
 		var callArgs [Node] = []
+		if ownerType != null {
+			var selfDecl = Decl(r, "_self", TypeLiteral(r, ownerType), null)
+			selfDecl.type = ownerType
+			classMembers.append(selfDecl)
+
+			ctorParams.append(FuncParam(r, "_self", TypeLiteral(r, ownerType), null))
+			var selfArg = ID(r, "self")
+			selfArg.type = ownerType
+			callArgs.append(selfArg)
+
+			var sId0 = ID(r, "self")
+			sId0.type = smType
+			var fMem0 = MemberAccess(r, sId0, "_self")
+			fMem0.type = ownerType
+			var pVal0 = ID(r, "_self")
+			pVal0.type = ownerType
+			ctorStmts.append(Assign(r, fMem0, pVal0))
+		}
 		for p in fn.params {
 			var pt = if p.typeLiteral != null && p.typeLiteral.type != null: p.typeLiteral.type else: ctx.typeAny
 			var fDecl = Decl(r, p.name, TypeLiteral(r, pt), null)
@@ -656,6 +701,7 @@ class PassLowerCoroutine {
 		}
 
 		for lk in fieldTypes.keys {
+			if lk == "_self" { continue }
 			var isParam = false
 			for p in fn.params {
 				if p.name == lk { isParam = true; break }
@@ -817,6 +863,50 @@ class PassLowerCoroutine {
 							continue
 						}
 					}
+				} else if st is ClassDecl {
+					var cd = st as ClassDecl
+					if !(cd.typeParams.count > 0 && cd.materializedTypeArgs.count == 0) {
+						var ownerType Type = UnitType(cd.name)
+						if cd.modulePath.count > 0 {
+							var baseT Type = UnitType(cd.modulePath[0])
+							var mpIdx = 1
+							while mpIdx < cd.modulePath.count {
+								baseT = MemberType(baseT, cd.modulePath[mpIdx])
+								mpIdx += 1
+							}
+							ownerType = MemberType(baseT, cd.name)
+						}
+						var ownerMembers [String: Type] = [:]
+						for mem in cd.members {
+							if mem is Decl {
+								var dt = if mem.type != null: mem.type else: ctx.typeAny
+								ownerMembers[mem.symbol] = dt
+							} else if mem is FuncDecl {
+								var ft = if mem.type != null: mem.type else: ctx.typeAny
+								ownerMembers[mem.name] = ft
+							}
+						}
+						var mi = 0
+						while mi < cd.members.count {
+							var mem = cd.members[mi]
+							if mem is FuncDecl {
+								var mfn = mem as FuncDecl
+								if mfn.returnType != null {
+									var innerRet = _unwrapTaskType(mfn.returnType.type)
+									if innerRet != null {
+										_lowerCoroutineFunc(mfn, innerRet, ownerType, ownerMembers)
+										mi += 1
+										continue
+									}
+								}
+							}
+							var uMem = _lowerTopAwaitInNode(mem)
+							if uMem != null { cd.members[mi] = uMem }
+							mi += 1
+						}
+					}
+					i += 1
+					continue
 				}
 				var updated = _lowerTopAwaitInNode(st)
 				if updated != null { src.body[i] = updated }

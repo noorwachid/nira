@@ -1,0 +1,485 @@
+func _isDigit(b Byte) Bool {
+	return b >= '0' && b <= '9'
+}
+
+func _toLowerByte(b Byte) Byte {
+	if b >= 'A' && b <= 'Z' {
+		return ((b as Int) + 32) as Byte
+	}
+	return b
+}
+
+func _trimAscii(s String) String {
+	var start = 0
+	while start < s.count && (s[start] == ' ' || s[start] == '\t' || s[start] == '\n' || s[start] == '\r') {
+		start += 1
+	}
+	var end = s.count
+	while end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\n' || s[end - 1] == '\r') {
+		end -= 1
+	}
+	if start == 0 && end == s.count {
+		return s
+	}
+	var out = ""
+	var i = start
+	while i < end {
+		out.appendByte(s[i])
+		i += 1
+	}
+	return out
+}
+
+func _parseMonthShort(s String, pos Int) Int {
+	if pos + 3 > s.count {
+		return 0
+	}
+	var c0 = _toLowerByte(s[pos])
+	var c1 = _toLowerByte(s[pos + 1])
+	var c2 = _toLowerByte(s[pos + 2])
+	if c0 == 'j' && c1 == 'a' && c2 == 'n' { return 1 }
+	if c0 == 'f' && c1 == 'e' && c2 == 'b' { return 2 }
+	if c0 == 'm' && c1 == 'a' && c2 == 'r' { return 3 }
+	if c0 == 'a' && c1 == 'p' && c2 == 'r' { return 4 }
+	if c0 == 'm' && c1 == 'a' && c2 == 'y' { return 5 }
+	if c0 == 'j' && c1 == 'u' && c2 == 'n' { return 6 }
+	if c0 == 'j' && c1 == 'u' && c2 == 'l' { return 7 }
+	if c0 == 'a' && c1 == 'u' && c2 == 'g' { return 8 }
+	if c0 == 's' && c1 == 'e' && c2 == 'p' { return 9 }
+	if c0 == 'o' && c1 == 'c' && c2 == 't' { return 10 }
+	if c0 == 'n' && c1 == 'o' && c2 == 'v' { return 11 }
+	if c0 == 'd' && c1 == 'e' && c2 == 'c' { return 12 }
+	return 0
+}
+
+class _Scanner {
+	var input String
+	var pos Int
+
+	create(input String) {
+		self.input = input
+		self.pos = 0
+	}
+
+	func isAtEnd() Bool {
+		return pos >= input.count
+	}
+
+	func peek() Byte {
+		if pos >= input.count { return 0 }
+		return input[pos]
+	}
+
+	func fail(msg String) TimeError {
+		return TimeError("time parse error at offset \{pos}: \{msg}", pos)
+	}
+
+	func skipSpaces() {
+		while pos < input.count && (input[pos] == ' ' || input[pos] == '\t') {
+			pos += 1
+		}
+	}
+
+	func consume(b Byte) Bool {
+		if pos < input.count && input[pos] == b {
+			pos += 1
+			return true
+		}
+		return false
+	}
+
+	func expect(b Byte)! {
+		if pos >= input.count || input[pos] != b {
+			return fail("expected character")
+		}
+		pos += 1
+		return
+	}
+
+	func readExactDigits(count Int) Int! {
+		if pos + count > input.count {
+			return fail("expected \{count} digits")
+		}
+		var val = 0
+		var i = 0
+		while i < count {
+			var b = input[pos + i]
+			if !_isDigit(b) {
+				return fail("expected digit")
+			}
+			val = val * 10 + ((b as Int) - ('0' as Int))
+			i += 1
+		}
+		pos += count
+		return val
+	}
+
+	func readUpToDigits(minCount Int, maxCount Int) Int! {
+		var val = 0
+		var read = 0
+		while read < maxCount && pos < input.count && _isDigit(input[pos]) {
+			val = val * 10 + ((input[pos] as Int) - ('0' as Int))
+			pos += 1
+			read += 1
+		}
+		if read < minCount {
+			return fail("expected at least \{minCount} digits")
+		}
+		return val
+	}
+
+	func readFractionNs() Int! {
+		if !consume('.') {
+			return 0
+		}
+		if pos >= input.count || !_isDigit(input[pos]) {
+			return fail("expected fractional digits after '.'")
+		}
+		var ns = 0
+		var scale = 100000000
+		while pos < input.count && _isDigit(input[pos]) {
+			if scale > 0 {
+				ns += ((input[pos] as Int) - ('0' as Int)) * scale
+				scale /= 10
+			}
+			pos += 1
+		}
+		return ns
+	}
+
+	func readTzOffset() Int! {
+		if pos >= input.count {
+			return fail("expected timezone")
+		}
+		var b = input[pos]
+		if b == 'Z' || b == 'z' {
+			pos += 1
+			return 0
+		}
+		if b != '+' && b != '-' {
+			return fail("expected 'Z', '+', or '-' for timezone")
+		}
+		var sign = if b == '-': -1 else: 1
+		pos += 1
+		var hh = readExactDigits(2)!
+		var mm = 0
+		if consume(':') {
+			mm = readExactDigits(2)!
+		} else if pos + 1 < input.count && _isDigit(input[pos]) && _isDigit(input[pos + 1]) {
+			mm = readExactDigits(2)!
+		}
+		if hh > 23 || mm > 59 {
+			return fail("invalid timezone offset \{hh}:\{mm}")
+		}
+		return sign * (hh * 3600 + mm * 60)
+	}
+}
+
+func _parseDateAndOptionalTime(sc _Scanner, dateSep Byte, defaultOffsetSeconds Int) DateTime! {
+	var year = sc.readExactDigits(4)!
+	sc.expect(dateSep)!
+	var month = sc.readExactDigits(2)!
+	sc.expect(dateSep)!
+	var day = sc.readExactDigits(2)!
+
+	var hour = 0
+	var minute = 0
+	var second = 0
+	var ns = 0
+	var offset = defaultOffsetSeconds
+
+	if !sc.isAtEnd() {
+		var sep = sc.peek()
+		if sep == 'T' || sep == 't' || sep == ' ' {
+			sc.pos += 1
+			hour = sc.readExactDigits(2)!
+			sc.expect(':')!
+			minute = sc.readExactDigits(2)!
+			if sc.consume(':') {
+				second = sc.readExactDigits(2)!
+				if sc.peek() == '.' {
+					ns = sc.readFractionNs()!
+				}
+			}
+			if !sc.isAtEnd() {
+				sc.skipSpaces()
+				if !sc.isAtEnd() {
+					offset = sc.readTzOffset()!
+				}
+			}
+		} else if sep == 'Z' || sep == 'z' || sep == '+' || sep == '-' {
+			offset = sc.readTzOffset()!
+		}
+	}
+
+	if !sc.isAtEnd() {
+		return sc.fail("unexpected trailing character")
+	}
+
+	return makeDateTime(year, month, day, hour, minute, second, ns, offset)!
+}
+
+func parseIso8601(input String, defaultOffsetSeconds Int = 0) DateTime! {
+	var trimmed = _trimAscii(input)
+	if trimmed.count == 0 {
+		return TimeError("empty date/time string", 0)
+	}
+	var sc = _Scanner(trimmed)
+	return _parseDateAndOptionalTime(sc, '-', defaultOffsetSeconds)!
+}
+
+func parseRfc3339(input String) DateTime! {
+	var trimmed = _trimAscii(input)
+	if trimmed.count < 20 {
+		return TimeError("invalid RFC 3339 timestamp", 0)
+	}
+	var sc = _Scanner(trimmed)
+	var year = sc.readExactDigits(4)!
+	sc.expect('-')!
+	var month = sc.readExactDigits(2)!
+	sc.expect('-')!
+	var day = sc.readExactDigits(2)!
+	var sep = sc.peek()
+	if sep != 'T' && sep != 't' && sep != ' ' {
+		return sc.fail("expected 'T' separator in RFC 3339")
+	}
+	sc.pos += 1
+	var hour = sc.readExactDigits(2)!
+	sc.expect(':')!
+	var minute = sc.readExactDigits(2)!
+	sc.expect(':')!
+	var second = sc.readExactDigits(2)!
+	var ns = if sc.peek() == '.': sc.readFractionNs()! else: 0
+	var offset = sc.readTzOffset()!
+	if !sc.isAtEnd() {
+		return sc.fail("unexpected trailing character")
+	}
+	return makeDateTime(year, month, day, hour, minute, second, ns, offset)!
+}
+
+func _matchWordIgnoreCase(s String, pos Int, word String) Bool {
+	if pos + word.count > s.count {
+		return false
+	}
+	var i = 0
+	while i < word.count {
+		if _toLowerByte(s[pos + i]) != _toLowerByte(word[i]) {
+			return false
+		}
+		i += 1
+	}
+	return true
+}
+
+func parseRfc2822(input String) DateTime! {
+	var trimmed = _trimAscii(input)
+	if trimmed.count == 0 {
+		return TimeError("empty RFC 2822 date/time string", 0)
+	}
+	var sc = _Scanner(trimmed)
+
+	# Optional weekday prefix like "Tue, "
+	var commaIdx = -1
+	var k = 0
+	while k < trimmed.count && k < 10 {
+		if trimmed[k] == ',' {
+			commaIdx = k
+			break
+		}
+		k += 1
+	}
+	if commaIdx >= 0 {
+		sc.pos = commaIdx + 1
+		sc.skipSpaces()
+	}
+
+	var day = sc.readUpToDigits(1, 2)!
+	sc.skipSpaces()
+
+	var month = _parseMonthShort(sc.input, sc.pos)
+	if month == 0 {
+		return sc.fail("expected 3-letter month name")
+	}
+	sc.pos += 3
+	sc.skipSpaces()
+
+	var year = sc.readExactDigits(4)!
+	sc.skipSpaces()
+
+	var hour = sc.readExactDigits(2)!
+	sc.expect(':')!
+	var minute = sc.readExactDigits(2)!
+	var second = 0
+	if sc.consume(':') {
+		second = sc.readExactDigits(2)!
+	}
+
+	var offset = 0
+	sc.skipSpaces()
+	if !sc.isAtEnd() {
+		if _matchWordIgnoreCase(sc.input, sc.pos, "GMT") {
+			sc.pos += 3
+			offset = 0
+		} else if _matchWordIgnoreCase(sc.input, sc.pos, "UTC") {
+			sc.pos += 3
+			offset = 0
+		} else if _matchWordIgnoreCase(sc.input, sc.pos, "UT") {
+			sc.pos += 2
+			offset = 0
+		} else {
+			offset = sc.readTzOffset()!
+		}
+	}
+
+	sc.skipSpaces()
+	if !sc.isAtEnd() {
+		return sc.fail("unexpected trailing character")
+	}
+
+	return makeDateTime(year, month, day, hour, minute, second, 0, offset)!
+}
+
+func parseDateTime(input String, defaultOffsetSeconds Int = 0) DateTime! {
+	var trimmed = _trimAscii(input)
+	if trimmed.count == 0 {
+		return TimeError("empty date/time string", 0)
+	}
+	# Check YYYY-MM-DD...
+	if trimmed.count >= 10 && _isDigit(trimmed[0]) && trimmed[4] == '-' {
+		var sc = _Scanner(trimmed)
+		return _parseDateAndOptionalTime(sc, '-', defaultOffsetSeconds)!
+	}
+	# Check YYYY/MM/DD...
+	if trimmed.count >= 10 && _isDigit(trimmed[0]) && trimmed[4] == '/' {
+		var sc = _Scanner(trimmed)
+		return _parseDateAndOptionalTime(sc, '/', defaultOffsetSeconds)!
+	}
+	# Otherwise try RFC 2822 / HTTP-date
+	return parseRfc2822(trimmed)!
+}
+
+func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) DateTime! {
+	var sc = _Scanner(input)
+	var year = 1970
+	var month = 1
+	var day = 1
+	var hour = 0
+	var minute = 0
+	var second = 0
+	var ns = 0
+	var offset = defaultOffsetSeconds
+	var hasHour12 = false
+	var hour12 = 0
+	var isPm = false
+	var hasAmPm = false
+
+	var i = 0
+	while i < pattern.count {
+		if matchAt(pattern, i, "nnnnnnnnn") {
+			ns = sc.readExactDigits(9)!
+			i += 9
+		} else if matchAt(pattern, i, "ffffff") {
+			ns = sc.readExactDigits(6)! * 1000
+			i += 6
+		} else if matchAt(pattern, i, "YYYY") {
+			year = sc.readExactDigits(4)!
+			i += 4
+		} else if matchAt(pattern, i, "YY") {
+			var yy = sc.readExactDigits(2)!
+			year = if yy >= 70: 1900 + yy else: 2000 + yy
+			i += 2
+		} else if matchAt(pattern, i, "MMM") {
+			var m = _parseMonthShort(sc.input, sc.pos)
+			if m == 0 {
+				return sc.fail("expected 3-letter month name")
+			}
+			month = m
+			sc.pos += 3
+			i += 3
+		} else if matchAt(pattern, i, "MM") {
+			month = sc.readExactDigits(2)!
+			i += 2
+		} else if pattern[i] == 'M' {
+			month = sc.readUpToDigits(1, 2)!
+			i += 1
+		} else if matchAt(pattern, i, "DD") {
+			day = sc.readExactDigits(2)!
+			i += 2
+		} else if pattern[i] == 'D' {
+			day = sc.readUpToDigits(1, 2)!
+			i += 1
+		} else if matchAt(pattern, i, "HH") {
+			hour = sc.readExactDigits(2)!
+			i += 2
+		} else if pattern[i] == 'H' {
+			hour = sc.readUpToDigits(1, 2)!
+			i += 1
+		} else if matchAt(pattern, i, "hh") {
+			hour12 = sc.readExactDigits(2)!
+			hasHour12 = true
+			i += 2
+		} else if pattern[i] == 'h' {
+			hour12 = sc.readUpToDigits(1, 2)!
+			hasHour12 = true
+			i += 1
+		} else if matchAt(pattern, i, "mm") {
+			minute = sc.readExactDigits(2)!
+			i += 2
+		} else if pattern[i] == 'm' {
+			minute = sc.readUpToDigits(1, 2)!
+			i += 1
+		} else if matchAt(pattern, i, "ss") {
+			second = sc.readExactDigits(2)!
+			i += 2
+		} else if pattern[i] == 's' {
+			second = sc.readUpToDigits(1, 2)!
+			i += 1
+		} else if matchAt(pattern, i, "SSS") {
+			ns = sc.readExactDigits(3)! * 1000000
+			i += 3
+		} else if pattern[i] == 'A' || pattern[i] == 'a' {
+			if _matchWordIgnoreCase(sc.input, sc.pos, "AM") {
+				isPm = false
+				hasAmPm = true
+				sc.pos += 2
+			} else if _matchWordIgnoreCase(sc.input, sc.pos, "PM") {
+				isPm = true
+				hasAmPm = true
+				sc.pos += 2
+			} else {
+				return sc.fail("expected AM or PM")
+			}
+			i += 1
+		} else if matchAt(pattern, i, "ZZ") {
+			offset = sc.readTzOffset()!
+			i += 2
+		} else if pattern[i] == 'Z' {
+			offset = sc.readTzOffset()!
+			i += 1
+		} else {
+			sc.expect(pattern[i])!
+			i += 1
+		}
+	}
+
+	if !sc.isAtEnd() {
+		return sc.fail("unexpected trailing character")
+	}
+
+	if hasHour12 {
+		if hour12 < 1 || hour12 > 12 {
+			return TimeError("invalid 12-hour value \{hour12}")
+		}
+		if hasAmPm {
+			if isPm {
+				hour = if hour12 == 12: 12 else: hour12 + 12
+			} else {
+				hour = if hour12 == 12: 0 else: hour12
+			}
+		} else {
+			hour = hour12
+		}
+	}
+
+	return makeDateTime(year, month, day, hour, minute, second, ns, offset)!
+}

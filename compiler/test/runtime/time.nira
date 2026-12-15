@@ -1,0 +1,218 @@
+import Time
+import TestSuite
+
+func testMonotonicClock() {
+	var prev = Time.monotonicNs()
+	var i = 0
+	while i < 1000 {
+		var cur = Time.monotonicNs()
+		assertTrue(cur >= prev, "monotonic clock must never go backwards")
+		prev = cur
+		i += 1
+	}
+
+	var t0 = Time.nowInstant()
+	Time.sleepMs(15)
+	var elapsedMs = t0.elapsedMs()
+	var elapsedNs = t0.elapsedNs()
+	assertTrue(elapsedMs >= 10, "expected >= 10ms elapsed after 15ms sleep, got \{elapsedMs}")
+	assertTrue(elapsedNs >= 10000000, "expected >= 10ms in ns, got \{elapsedNs}")
+
+	var t1 = Time.nowInstant()
+	assertTrue(t1.durationSince(t0).asMilliseconds() >= 10, "durationSince should be >= 10ms")
+
+	var sw = Time.Stopwatch()
+	assertFalse(sw.isRunning(), "new stopwatch should not be running")
+	assertEqInt(sw.elapsedNs(), 0, "new stopwatch elapsed should be 0")
+
+	sw.start()
+	assertTrue(sw.isRunning(), "started stopwatch should be running")
+	Time.sleepMs(10)
+	sw.stop()
+	assertFalse(sw.isRunning(), "stopped stopwatch should not be running")
+	var firstLap = sw.elapsedMs()
+	assertTrue(firstLap >= 8, "stopwatch first lap >= 8ms")
+
+	Time.sleepMs(10)
+	assertEqInt(sw.elapsedMs(), firstLap, "stopped stopwatch should not advance")
+
+	sw.restart()
+	assertTrue(sw.isRunning(), "restarted stopwatch should be running")
+	Time.sleepMs(10)
+	assertTrue(sw.elapsedMs() >= 8, "restarted stopwatch >= 8ms")
+
+	sw.reset()
+	assertFalse(sw.isRunning(), "reset stopwatch should not be running")
+	assertEqInt(sw.elapsedNs(), 0, "reset stopwatch elapsed should be 0")
+}
+
+func testTimestampConversion() {
+	var epoch = Time.fromUnixSeconds(0)
+	assertEqString(epoch.formatIso8601(), "1970-01-01T00:00:00Z", "unix epoch 0")
+	assertEqInt(epoch.toUnixSeconds(), 0, "epoch toUnixSeconds")
+	assertEqInt(epoch.weekday(), 4, "1970-01-01 was Thursday (4)")
+	assertEqInt(epoch.dayOfYear(), 1, "epoch dayOfYear")
+
+	# Negative timestamp (pre-1970)
+	var pre = Time.fromUnixSeconds(-1)
+	assertEqString(pre.formatIso8601(), "1969-12-31T23:59:59Z", "unix -1s")
+	assertEqInt(pre.toUnixSeconds(), -1, "pre-1970 toUnixSeconds")
+
+	var preMs = Time.fromUnixMs(-1500)
+	assertEqString(preMs.formatIso8601(), "1969-12-31T23:59:58.5Z", "unix -1500ms")
+	assertEqInt(preMs.toUnixMs(), -1500, "pre-1970 toUnixMs")
+
+	# Leap day 2024-02-29T12:34:56.789Z
+	var leap = Time.makeDateTime(2024, 2, 29, 12, 34, 56, 789000000, 0) or {
+		fail("makeDateTime leap failed: \{error.message}")
+		return
+	}
+	assertTrue(leap.isLeapYear(), "2024 is leap year")
+	assertFalse(Time.isLeapYear(2100), "2100 is not leap year")
+	assertTrue(Time.isLeapYear(2000), "2000 is leap year")
+	assertEqInt(leap.dayOfYear(), 60, "2024-02-29 is day 60")
+
+	var leapSec = leap.toUnixSeconds()
+	var roundTrip = Time.fromUnixNs(leap.toUnixNs())
+	assertTrue(roundTrip.equals(leap), "nanosecond roundtrip")
+	assertEqInt(roundTrip.toUnixSeconds(), leapSec, "second roundtrip")
+	assertEqInt(roundTrip.nanosecond, 789000000, "nanosecond preserved")
+
+	# Offset conversion: 2026-12-15T11:32:49+07:00 == 2026-12-15T04:32:49Z
+	var localDt = Time.makeDateTime(2026, 12, 15, 11, 32, 49, 0, 7 * 3600) or {
+		fail("makeDateTime failed: \{error.message}")
+		return
+	}
+	var utcDt = localDt.toUtc()
+	assertEqString(utcDt.formatIso8601(), "2026-12-15T04:32:49Z", "toUtc conversion")
+	assertEqInt(localDt.toUnixSeconds(), utcDt.toUnixSeconds(), "same instant in unix seconds")
+	assertTrue(localDt.equals(utcDt), "same instant equals")
+	assertEqString(utcDt.withOffset(-5 * 3600).formatIso8601(), "2026-12-14T23:32:49-05:00", "withOffset -05:00")
+}
+
+func testParsing() {
+	# ISO 8601 / RFC 3339
+	var iso1 = Time.parseIso8601("2026-12-15T11:32:49.123456+07:00") or {
+		fail("parseIso8601 failed: \{error.message}")
+		return
+	}
+	assertEqInt(iso1.year, 2026, "iso1 year")
+	assertEqInt(iso1.month, 12, "iso1 month")
+	assertEqInt(iso1.day, 15, "iso1 day")
+	assertEqInt(iso1.hour, 11, "iso1 hour")
+	assertEqInt(iso1.minute, 32, "iso1 minute")
+	assertEqInt(iso1.second, 49, "iso1 second")
+	assertEqInt(iso1.nanosecond, 123456000, "iso1 ns")
+	assertEqInt(iso1.offsetSeconds, 25200, "iso1 offset")
+	assertEqString(iso1.formatIso8601(), "2026-12-15T11:32:49.123456+07:00", "iso1 format")
+
+	# Date-only ISO
+	var isoDate = Time.parseIso8601("2026-01-05") or {
+		fail("parseIso8601 date-only failed: \{error.message}")
+		return
+	}
+	assertEqString(isoDate.formatIso8601(), "2026-01-05T00:00:00Z", "date-only iso")
+
+	# Space-separated timestamp
+	var isoSpace = Time.parseDateTime("2026-06-01 08:15:30-0400") or {
+		fail("parseDateTime space failed: \{error.message}")
+		return
+	}
+	assertEqString(isoSpace.formatIso8601(), "2026-06-01T08:15:30-04:00", "space-separated")
+
+	# Slash date
+	var slash = Time.parseDateTime("2026/03/10 14:05:09") or {
+		fail("parseDateTime slash failed: \{error.message}")
+		return
+	}
+	assertEqString(slash.formatIso8601(), "2026-03-10T14:05:09Z", "slash date")
+
+	# RFC 2822
+	var rfc2822 = Time.parseRfc2822("Tue, 15 Dec 2026 11:32:49 +0700") or {
+		fail("parseRfc2822 failed: \{error.message}")
+		return
+	}
+	assertEqString(rfc2822.formatIso8601(), "2026-12-15T11:32:49+07:00", "rfc2822")
+
+	var httpDate = Time.parseDateTime("Tue, 15 Dec 2026 04:32:49 GMT") or {
+		fail("parseDateTime GMT failed: \{error.message}")
+		return
+	}
+	assertTrue(httpDate.equals(rfc2822), "GMT equals +0700")
+
+	# Custom format with 12-hour clock + AM/PM
+	var custom = Time.parseFormat("15/Dec/2026 02:45:10 PM", "DD/MMM/YYYY hh:mm:ss A") or {
+		fail("parseFormat failed: \{error.message}")
+		return
+	}
+	assertEqString(custom.format("YYYY-MM-DD HH:mm:ss"), "2026-12-15 14:45:10", "custom format roundtrip")
+}
+
+func testParseErrors() {
+	var _1 = Time.parseIso8601("2025-02-29") or {
+		assertTrue(error is TimeError, "2025-02-29 is TimeError")
+		return
+	}
+	fail("expected error for non-leap 2025-02-29")
+}
+
+func testParseErrorCases() {
+	testParseErrors()
+
+	var okInvalidMonth = false
+	var _2 = Time.parseIso8601("2026-13-01") or {
+		okInvalidMonth = true
+		Time.fromUnixSeconds(0)
+	}
+	assertTrue(okInvalidMonth, "month 13 should fail")
+
+	var okTrailing = false
+	var _3 = Time.parseIso8601("2026-12-15T10:00:00Zextra") or {
+		okTrailing = true
+		Time.fromUnixSeconds(0)
+	}
+	assertTrue(okTrailing, "trailing chars should fail")
+
+	var okBadHour = false
+	var _4 = Time.parseRfc3339("2026-12-15T25:00:00Z") or {
+		okBadHour = true
+		Time.fromUnixSeconds(0)
+	}
+	assertTrue(okBadHour, "hour 25 should fail")
+}
+
+func testDurationAndArithmetic() {
+	var d = Time.durationHours(2).add(Time.durationMinutes(30))
+	assertEqInt(d.asSeconds(), 9000, "2h30m in seconds")
+
+	var start = Time.parseIso8601("2026-12-15T23:00:00Z") or {
+		fail("parse failed")
+		return
+	}
+	var nextDay = start.addDuration(d)
+	assertEqString(nextDay.formatIso8601(), "2026-12-16T01:30:00Z", "addDuration across midnight")
+	assertEqInt(nextDay.diff(start).asSeconds(), 9000, "diff seconds")
+}
+
+func testWallClock() {
+	var nowSec = Time.nowUnixSeconds()
+	var nowMs = Time.nowUnixMs()
+	assertTrue(nowSec > 1700000000, "nowUnixSeconds should be > 2023")
+	assertTrue(nowMs >= nowSec * 1000, "nowUnixMs >= nowSec * 1000")
+
+	var utc = Time.nowUtc()
+	assertTrue(utc.year >= 2024, "nowUtc year >= 2024")
+	var loc = Time.nowLocal()
+	assertTrue(loc.year >= 2024, "nowLocal year >= 2024")
+}
+
+func main() {
+	testMonotonicClock()
+	testTimestampConversion()
+	testParsing()
+	testParseErrorCases()
+	testDurationAndArithmetic()
+	testWallClock()
+}
+
+main()

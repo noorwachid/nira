@@ -1,0 +1,367 @@
+import Conv
+
+class Http1Parser {
+	var _ptr C.AnyPointer
+	var isResponse Bool
+
+	create(isResponse Bool) {
+		self.isResponse = isResponse
+		self._ptr = nira_http1_parser_new(if isResponse: 1 as Int32 else: 0 as Int32)
+	}
+
+	func close() {
+		if _ptr != null {
+			nira_http1_parser_free(_ptr)
+			_ptr = null
+		}
+	}
+
+	func execute(data [Byte]) Bool! {
+		if _ptr == null {
+			return HttpError("http1 parser is closed")
+		}
+		if data.count == 0 {
+			return false
+		}
+		var rc = nira_http1_parser_execute(_ptr, C.bytesToPointer(data), data.count as Int64)
+		if rc < (0 as Int32) {
+			var err = C.zPointerToString(nira_http1_parser_error(_ptr))
+			return HttpError("HTTP/1 parse error: \{err}")
+		}
+		return rc == (1 as Int32)
+	}
+
+	func finish() Bool! {
+		if _ptr == null { return false }
+		var rc = nira_http1_parser_finish(_ptr)
+		if rc < (0 as Int32) {
+			var err = C.zPointerToString(nira_http1_parser_error(_ptr))
+			return HttpError("HTTP/1 finish error: \{err}")
+		}
+		return rc == (1 as Int32)
+	}
+
+	func status() Int {
+		if _ptr == null { return 0 }
+		return nira_http1_parser_status(_ptr) as Int
+	}
+
+	func method() String {
+		if _ptr == null { return "" }
+		return C.zPointerToString(nira_http1_parser_method(_ptr))
+	}
+
+	func url() String {
+		if _ptr == null { return "" }
+		var len Int64 = 0 as Int64
+		var p = nira_http1_parser_url(_ptr, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return "" }
+		return C.pointerToString(p, len as Int)
+	}
+
+	func statusText() String {
+		if _ptr == null { return "" }
+		var len Int64 = 0 as Int64
+		var p = nira_http1_parser_status_text(_ptr, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return "" }
+		return C.pointerToString(p, len as Int)
+	}
+
+	func headers() [Header] {
+		if _ptr == null { return [] }
+		var len Int64 = 0 as Int64
+		var p = nira_http1_parser_headers(_ptr, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return [] }
+		return unpackHeaders(C.pointerToString(p, len as Int))
+	}
+
+	func body() [Byte] {
+		var empty [Byte] = []
+		if _ptr == null { return empty }
+		var len Int64 = 0 as Int64
+		var p = nira_http1_parser_body(_ptr, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return empty }
+		return C.pointerToBytes(p, len as Int)
+	}
+}
+
+class Http2Session {
+	var _ptr C.AnyPointer
+	var isServer Bool
+
+	create(isServer Bool) {
+		self.isServer = isServer
+		self._ptr = nira_h2_session_new(if isServer: 1 as Int32 else: 0 as Int32)
+	}
+
+	func close() {
+		if _ptr != null {
+			nira_h2_session_free(_ptr)
+			_ptr = null
+		}
+	}
+
+	func submitRequest(
+		method String,
+		scheme String,
+		authority String,
+		path String,
+		headers [Header],
+		body [Byte]
+	) Int! {
+		if _ptr == null { return HttpError("nghttp2 session closed") }
+		var packed = packHeaders(headers)
+		var hPtr = if packed.count > 0: C.stringToPointer(packed) else: null
+		var bPtr = if body.count > 0: C.bytesToPointer(body) else: null
+		var sid = nira_h2_submit_request(
+			_ptr,
+			C.stringToZPointer(method),
+			C.stringToZPointer(scheme),
+			C.stringToZPointer(authority),
+			C.stringToZPointer(path),
+			hPtr,
+			packed.count as Int64,
+			bPtr,
+			body.count as Int64
+		)
+		if sid < (0 as Int64) {
+			return HttpError("nghttp2 submit_request failed")
+		}
+		return sid as Int
+	}
+
+	func submitResponse(streamId Int, status Int, headers [Header], body [Byte]) Bool! {
+		if _ptr == null { return HttpError("nghttp2 session closed") }
+		var packed = packHeaders(headers)
+		var hPtr = if packed.count > 0: C.stringToPointer(packed) else: null
+		var bPtr = if body.count > 0: C.bytesToPointer(body) else: null
+		var rc = nira_h2_submit_response(
+			_ptr,
+			streamId as Int64,
+			status as Int32,
+			hPtr,
+			packed.count as Int64,
+			bPtr,
+			body.count as Int64
+		)
+		if rc < (0 as Int32) {
+			return HttpError("nghttp2 submit_response failed")
+		}
+		return true
+	}
+
+	func memSend() [Byte] {
+		var empty [Byte] = []
+		if _ptr == null { return empty }
+		var outLen Int64 = 0 as Int64
+		var p = nira_h2_mem_send(_ptr, C.addressOf(outLen))
+		if p == null || outLen <= (0 as Int64) { return empty }
+		return C.pointerToBytes(p, outLen as Int)
+	}
+
+	func memRecv(data [Byte]) Int! {
+		if _ptr == null { return HttpError("nghttp2 session closed") }
+		if data.count == 0 { return 0 }
+		var rc = nira_h2_mem_recv(_ptr, C.bytesToPointer(data), data.count as Int64)
+		if rc < (0 as Int32) {
+			return HttpError("nghttp2 mem_recv failed")
+		}
+		return rc as Int
+	}
+
+	func findClosedStream() Int {
+		if _ptr == null { return 0 }
+		return nira_h2_find_closed_stream(_ptr) as Int
+	}
+
+	func streamStatus(streamId Int) Int {
+		if _ptr == null { return 0 }
+		return nira_h2_stream_status(_ptr, streamId as Int64) as Int
+	}
+
+	func streamMethod(streamId Int) String {
+		if _ptr == null { return "" }
+		var len Int64 = 0 as Int64
+		var p = nira_h2_stream_method(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return "" }
+		return C.pointerToString(p, len as Int)
+	}
+
+	func streamPath(streamId Int) String {
+		if _ptr == null { return "" }
+		var len Int64 = 0 as Int64
+		var p = nira_h2_stream_path(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return "" }
+		return C.pointerToString(p, len as Int)
+	}
+
+	func streamHeaders(streamId Int) [Header] {
+		if _ptr == null { return [] }
+		var len Int64 = 0 as Int64
+		var p = nira_h2_stream_headers(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return [] }
+		return unpackHeaders(C.pointerToString(p, len as Int))
+	}
+
+	func streamBody(streamId Int) [Byte] {
+		var empty [Byte] = []
+		if _ptr == null { return empty }
+		var len Int64 = 0 as Int64
+		var p = nira_h2_stream_body(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return empty }
+		return C.pointerToBytes(p, len as Int)
+	}
+}
+
+struct Http3Frame {
+	var streamId Int
+	var fin Bool
+	var data [Byte]
+
+	create(streamId Int, fin Bool, data [Byte]) {
+		self.streamId = streamId
+		self.fin = fin
+		self.data = data
+	}
+}
+
+class Http3Session {
+	var _ptr C.AnyPointer
+	var isServer Bool
+
+	create(isServer Bool) {
+		self.isServer = isServer
+		self._ptr = nira_h3_session_new(if isServer: 1 as Int32 else: 0 as Int32)
+	}
+
+	func close() {
+		if _ptr != null {
+			nira_h3_session_free(_ptr)
+			_ptr = null
+		}
+	}
+
+	func submitRequest(
+		streamId Int,
+		method String,
+		scheme String,
+		authority String,
+		path String,
+		headers [Header],
+		body [Byte]
+	) Bool! {
+		if _ptr == null { return HttpError("nghttp3 session closed") }
+		var packed = packHeaders(headers)
+		var hPtr = if packed.count > 0: C.stringToPointer(packed) else: null
+		var bPtr = if body.count > 0: C.bytesToPointer(body) else: null
+		var rc = nira_h3_submit_request(
+			_ptr,
+			streamId as Int64,
+			C.stringToZPointer(method),
+			C.stringToZPointer(scheme),
+			C.stringToZPointer(authority),
+			C.stringToZPointer(path),
+			hPtr,
+			packed.count as Int64,
+			bPtr,
+			body.count as Int64
+		)
+		if rc < (0 as Int32) {
+			return HttpError("nghttp3 submit_request failed")
+		}
+		return true
+	}
+
+	func submitResponse(streamId Int, status Int, headers [Header], body [Byte]) Bool! {
+		if _ptr == null { return HttpError("nghttp3 session closed") }
+		var packed = packHeaders(headers)
+		var hPtr = if packed.count > 0: C.stringToPointer(packed) else: null
+		var bPtr = if body.count > 0: C.bytesToPointer(body) else: null
+		var rc = nira_h3_submit_response(
+			_ptr,
+			streamId as Int64,
+			status as Int32,
+			hPtr,
+			packed.count as Int64,
+			bPtr,
+			body.count as Int64
+		)
+		if rc < (0 as Int32) {
+			return HttpError("nghttp3 submit_response failed")
+		}
+		return true
+	}
+
+	func nextOutgoingFrame() Http3Frame {
+		var empty [Byte] = []
+		if _ptr == null { return Http3Frame(-1, false, empty) }
+		var sid Int64 = -1 as Int64
+		var fin Int32 = 0 as Int32
+		var outLen Int64 = 0 as Int64
+		var p = nira_h3_write_stream(_ptr, C.addressOf(sid), C.addressOf(fin), C.addressOf(outLen))
+		if (sid as Int) < 0 {
+			return Http3Frame(-1, false, empty)
+		}
+		var bytes = if p != null && outLen > (0 as Int64): C.pointerToBytes(p, outLen as Int) else: empty
+		return Http3Frame(sid as Int, fin != (0 as Int32), bytes)
+	}
+
+	func readStream(streamId Int, data [Byte], fin Bool) Int! {
+		if _ptr == null { return HttpError("nghttp3 session closed") }
+		var dPtr = if data.count > 0: C.bytesToPointer(data) else: null
+		var n = nira_h3_read_stream(
+			_ptr,
+			streamId as Int64,
+			dPtr,
+			data.count as Int64,
+			if fin: 1 as Int32 else: 0 as Int32
+		)
+		if n < (0 as Int64) {
+			return HttpError("nghttp3 read_stream failed")
+		}
+		return n as Int
+	}
+
+	func findClosedStream() Int {
+		if _ptr == null { return -1 }
+		return nira_h3_find_closed_stream(_ptr) as Int
+	}
+
+	func streamStatus(streamId Int) Int {
+		if _ptr == null { return 0 }
+		return nira_h3_stream_status(_ptr, streamId as Int64) as Int
+	}
+
+	func streamMethod(streamId Int) String {
+		if _ptr == null { return "" }
+		var len Int64 = 0 as Int64
+		var p = nira_h3_stream_method(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return "" }
+		return C.pointerToString(p, len as Int)
+	}
+
+	func streamPath(streamId Int) String {
+		if _ptr == null { return "" }
+		var len Int64 = 0 as Int64
+		var p = nira_h3_stream_path(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return "" }
+		return C.pointerToString(p, len as Int)
+	}
+
+	func streamHeaders(streamId Int) [Header] {
+		if _ptr == null { return [] }
+		var len Int64 = 0 as Int64
+		var p = nira_h3_stream_headers(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return [] }
+		return unpackHeaders(C.pointerToString(p, len as Int))
+	}
+
+	func streamBody(streamId Int) [Byte] {
+		var empty [Byte] = []
+		if _ptr == null { return empty }
+		var len Int64 = 0 as Int64
+		var p = nira_h3_stream_body(_ptr, streamId as Int64, C.addressOf(len))
+		if p == null || len <= (0 as Int64) { return empty }
+		return C.pointerToBytes(p, len as Int)
+	}
+}

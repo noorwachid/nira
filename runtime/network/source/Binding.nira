@@ -1,0 +1,25 @@
+foreign C {
+	func nira_net_strerror(err Int32) C.Pointer<Byte>
+	func nira_net_socket(family Int32, socktype Int32) Int32
+	func nira_net_close(fd Int32)
+	func nira_net_set_reuseaddr(fd Int32, enabled Int32) Int32
+	func nira_net_set_nodelay(fd Int32, enabled Int32) Int32
+	func nira_net_set_nonblocking(fd Int32, enabled Int32) Int32
+	func nira_net_set_recv_timeout_ms(fd Int32, ms Int32) Int32
+	func nira_net_set_send_timeout_ms(fd Int32, ms Int32) Int32
+	func nira_net_parse_ip(ip C.Pointer<Byte>, outFamily C.Pointer<Int32>) Int32
+	func nira_net_resolve_all(host C.Pointer<Byte>, port Int32, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_net_free(ptr C.AnyPointer)
+	func nira_net_tcp_connect(host C.Pointer<Byte>, port Int32, outFamily C.Pointer<Int32>) Int32
+	func nira_net_tcp_listen(host C.Pointer<Byte>, port Int32, backlog Int32, outFamily C.Pointer<Int32>) Int32
+	func nira_net_tcp_accept(listenFd Int32, outHost C.Pointer<Byte>, hostCap Int32, outPort C.Pointer<Int32>, outFamily C.Pointer<Int32>) Int32
+	func nira_net_recv(fd Int32, buf C.Pointer<Byte>, len Int64) Int64
+	func nira_net_send(fd Int32, buf C.Pointer<Byte>, len Int64) Int64
+	func nira_net_send_all(fd Int32, buf C.Pointer<Byte>, len Int64) Int32
+	func nira_net_udp_bind(host C.Pointer<Byte>, port Int32, outFamily C.Pointer<Int32>) Int32
+	func nira_net_udp_connect(fd Int32, host C.Pointer<Byte>, port Int32) Int32
+	func nira_net_udp_sendto(fd Int32, buf C.Pointer<Byte>, len Int64, host C.Pointer<Byte>, port Int32) Int64
+	func nira_net_udp_recvfrom(fd Int32, buf C.Pointer<Byte>, len Int64, outHost C.Pointer<Byte>, hostCap Int32, outPort C.Pointer<Int32>, outFamily C.Pointer<Int32>) Int64
+	func nira_net_local_addr(fd Int32, outHost C.Pointer<Byte>, hostCap Int32, outPort C.Pointer<Int32>, outFamily C.Pointer<Int32>) Int32
+	func nira_net_remote_addr(fd Int32, outHost C.Pointer<Byte>, hostCap Int32, outPort C.Pointer<Int32>, outFamily C.Pointer<Int32>) Int32
+}

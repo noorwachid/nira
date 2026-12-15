@@ -1,0 +1,30 @@
+(
+	id: "Network",
+	type: "library",
+
+	dependencies: [
+		"Conv",
+	],
+
+	sources: [
+		"source/Binding.nira",
+		"source/IP.nira",
+		"source/Socket.nira",
+		"source/Tcp.nira",
+		"source/Udp.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_network_shim.c",
+				],
+			),
+		),
+	),
+
+	repositories: [
+		"..",
+	],
+)

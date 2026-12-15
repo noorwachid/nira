@@ -7,5 +7,9 @@
   "Process": "../runtime/process",
   "Marshall.Wk": "../runtime/marshall-wk",
   "Marshall.Json": "../runtime/marshall-json",
-  "TestSuite": "/home/noor/.local/share/nira/runtime/TestSuite"
+  "TestSuite": "/home/noor/.local/share/nira/runtime/TestSuite",
+  "Time": "../runtime/time",
+  "Network": "../runtime/network",
+  "Network.Http": "../runtime/network-http",
+  "Network.Tls": "../runtime/network-tls"
 }

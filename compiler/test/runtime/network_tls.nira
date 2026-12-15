@@ -1,0 +1,91 @@
+import Disk
+import Network
+import Network.Tls
+import Process
+import TestSuite
+
+func runTlsEchoServer(listener TlsListener) Task<Bool> {
+	var client = await listener.accept()!
+	var msg = await client.readText(1024)!
+	await client.writeText("tls-echo:\{msg}")!
+	client.close()
+	return true
+}
+
+func testTlsHandshakeAndEcho() {
+	var certPath = "/tmp/nira_tls_test_cert.pem"
+	var keyPath = "/tmp/nira_tls_test_key.pem"
+
+	var rc = Process.execute("openssl", [
+		"req", "-x509", "-newkey", "rsa:2048", "-nodes",
+		"-keyout", keyPath,
+		"-out", certPath,
+		"-days", "1",
+		"-subj", "/CN=localhost"
+	])
+	assertEqInt(rc, 0, "openssl self-signed cert generation")
+
+	var srvCfg TlsConfig = (
+		alpnProtocols: ["h2", "http/1.1"],
+		certFile: certPath,
+		keyFile: keyPath,
+	)
+	var listener = TlsListener()
+	listener.listenSync("127.0.0.1", 0, srvCfg) or {
+		fail("TLS listenSync failed: \{error.message}")
+		return
+	}
+	var addr = listener.localAddress() or {
+		fail("TLS localAddress failed: \{error.message}")
+		listener.close()
+		return
+	}
+
+	var serverTask = runTlsEchoServer(listener)
+
+	var cliCfg TlsConfig = (
+		serverName: "localhost",
+		insecure: true,
+		alpnProtocols: ["h2", "http/1.1"],
+	)
+	var client = TlsStream()
+	await client.connect("127.0.0.1", addr.port, cliCfg) or {
+		fail("TLS connect failed: \{error.message}")
+		listener.close()
+		return
+	}
+	assertEqString(client.alpnProtocol(), "h2", "ALPN negotiated h2")
+	assertTrue(client.tlsVersion().count > 0, "TLS version populated")
+
+	await client.writeText("secret-nira") or {
+		fail("TLS write failed: \{error.message}")
+		client.close()
+		listener.close()
+		return
+	}
+	var reply = await client.readText(1024) or {
+		fail("TLS read failed: \{error.message}")
+		client.close()
+		listener.close()
+		return
+	}
+	assertEqString(reply, "tls-echo:secret-nira", "TLS echo response")
+	client.close()
+
+	var ok = await serverTask or {
+		fail("TLS serverTask failed: \{error.message}")
+		listener.close()
+		return
+	}
+	assertTrue(ok, "TLS serverTask succeeded")
+	listener.close()
+
+	Disk.removeFileSync(certPath)
+	Disk.removeFileSync(keyPath)
+}
+
+func main() {
+	testTlsHandshakeAndEcho()
+}
+
+main()

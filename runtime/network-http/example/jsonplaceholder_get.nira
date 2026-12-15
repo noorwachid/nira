@@ -1,0 +1,31 @@
+import Marshall.Json
+import Network.Http
+import TestSuite
+
+func testJsonPlaceholderGet() {
+	var resp = await Network.Http.get("https://jsonplaceholder.typicode.com/posts/1") or {
+		fail("GET failed: \{error.message}")
+		return
+	}
+
+	assertEqInt(resp.status, 200, "status should be 200")
+	assertTrue(resp.ok, "resp.ok should be true")
+
+	var body = resp.text()
+	assertTrue(body.count > 0, "response body should not be empty")
+
+	var parsed = Marshall.Json.parse(body) or {
+		fail("JSON parse failed: \{error.message}")
+		return
+	}
+	assertTrue(parsed is [String: Any], "response should be a JSON object")
+
+	print("Status: \{resp.status} (\{resp.version})")
+	print("Body:\n\{body}")
+}
+
+func main() {
+	testJsonPlaceholderGet()
+}
+
+main()

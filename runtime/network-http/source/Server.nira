@@ -1,0 +1,515 @@
+import Network
+import Network.Tls
+
+func _startsWithH2Preface(data [Byte]) Bool {
+	var preface = "PRI * HTTP/2.0"
+	if data.count < preface.count { return false }
+	var i = 0
+	while i < preface.count {
+		if data[i] != preface[i] { return false }
+		i += 1
+	}
+	return true
+}
+
+func _buildHttp1ResponseHead(resp HttpResponse) String {
+	var head = "HTTP/1.1 \{resp.status} \{resp.statusText}\r\n"
+	if !hasHeader(resp.headers, "Content-Length") {
+		head.append("Content-Length: \{resp.body.count}\r\n")
+	}
+	if !hasHeader(resp.headers, "Connection") {
+		head.append("Connection: close\r\n")
+	}
+	for h in resp.headers {
+		head.append("\{h.name}: \{h.value}\r\n")
+	}
+	head.append("\r\n")
+	return head
+}
+
+open class HttpHandler {
+	create() {}
+
+	open func handle(req HttpRequest) HttpResponse {
+		return textResponse(404, "Not Found")
+	}
+}
+
+class HttpServer {
+	var isTls Bool
+	var tcpListener TcpListener
+	var tlsListener TlsListener
+
+	create(isTls Bool = false, tcpListener TcpListener = TcpListener(), tlsListener TlsListener = TlsListener()) {
+		self.isTls = isTls
+		self.tcpListener = tcpListener
+		self.tlsListener = tlsListener
+	}
+
+	func localAddress() SocketAddress! {
+		if isTls {
+			return tlsListener.localAddress()!
+		}
+		return tcpListener.localAddress()!
+	}
+
+	func close() {
+		if isTls {
+			tlsListener.close()
+		} else {
+			tcpListener.close()
+		}
+	}
+
+	func listenSync(host String, port Int, backlog Int = 128) Bool! {
+		close()
+		var tcp = TcpListener()
+		tcp.listenSync(host, port, backlog)!
+		self.isTls = false
+		self.tcpListener = tcp
+		self.tlsListener = TlsListener()
+		return true
+	}
+
+	func listenTlsSync(host String, port Int, tlsConfig TlsConfig, backlog Int = 128) Bool! {
+		close()
+		var tls = TlsListener()
+		tls.listenSync(host, port, tlsConfig, backlog)!
+		self.isTls = true
+		self.tcpListener = tls.listener
+		self.tlsListener = tls
+		return true
+	}
+
+	func _serveTcpConn(tcp TcpStream, handler (HttpRequest) -> HttpResponse) Bool! {
+		var first = tcp.readSync(8192)!
+		if first.count == 0 {
+			return true
+		}
+
+		if _startsWithH2Preface(first) {
+			var h2 = Http2Session(true)
+			h2.memRecv(first) or {
+				h2.close()
+				return error
+			}
+			var initSend = h2.memSend()
+			if initSend.count > 0 {
+				tcp.writeAllSync(initSend) or {
+					h2.close()
+					return error
+				}
+			}
+
+			var sid = h2.findClosedStream()
+			while sid == 0 {
+				var chunk = tcp.readSync(8192) or {
+					h2.close()
+					return error
+				}
+				if chunk.count == 0 { break }
+				h2.memRecv(chunk) or {
+					h2.close()
+					return error
+				}
+				var ack = h2.memSend()
+				if ack.count > 0 {
+					tcp.writeAllSync(ack) or {
+						h2.close()
+						return error
+					}
+				}
+				sid = h2.findClosedStream()
+			}
+
+			if sid > 0 {
+				var req = HttpRequest(
+					h2.streamMethod(sid),
+					h2.streamPath(sid),
+					h2.streamHeaders(sid),
+					h2.streamBody(sid),
+					HttpVersion.http2
+				)
+				var resp = handler(req)
+				h2.submitResponse(sid, resp.status, resp.headers, resp.body) or {
+					h2.close()
+					return error
+				}
+				var out = h2.memSend()
+				if out.count > 0 {
+					tcp.writeAllSync(out) or {
+						h2.close()
+						return error
+					}
+				}
+				var _drain = tcp.readSync(256) or {
+					var empty [Byte] = []
+					empty
+				}
+			}
+			h2.close()
+			return true
+		}
+
+		var parser = Http1Parser(false)
+		var done = parser.execute(first) or {
+			parser.close()
+			return error
+		}
+		while !done {
+			var chunk = tcp.readSync(8192) or {
+				parser.close()
+				return error
+			}
+			if chunk.count == 0 { break }
+			done = parser.execute(chunk) or {
+				parser.close()
+				return error
+			}
+		}
+
+		var req = HttpRequest(
+			parser.method(),
+			parser.url(),
+			parser.headers(),
+			parser.body(),
+			HttpVersion.http1
+		)
+		parser.close()
+
+		var resp = handler(req)
+		tcp.writeTextSync(_buildHttp1ResponseHead(resp))!
+		if resp.body.count > 0 {
+			tcp.writeAllSync(resp.body)!
+		}
+		return true
+	}
+
+	func _serveTlsConn(tls TlsStream, handler (HttpRequest) -> HttpResponse) Bool! {
+		var alpn = tls.alpnProtocol()
+		if alpn == "h2" {
+			var h2 = Http2Session(true)
+			var initSend = h2.memSend()
+			if initSend.count > 0 {
+				tls.writeAllSync(initSend) or {
+					h2.close()
+					return error
+				}
+			}
+
+			var sid = h2.findClosedStream()
+			while sid == 0 {
+				var chunk = tls.readSync(8192) or {
+					h2.close()
+					return error
+				}
+				if chunk.count == 0 { break }
+				h2.memRecv(chunk) or {
+					h2.close()
+					return error
+				}
+				var ack = h2.memSend()
+				if ack.count > 0 {
+					tls.writeAllSync(ack) or {
+						h2.close()
+						return error
+					}
+				}
+				sid = h2.findClosedStream()
+			}
+
+			if sid > 0 {
+				var req = HttpRequest(
+					h2.streamMethod(sid),
+					h2.streamPath(sid),
+					h2.streamHeaders(sid),
+					h2.streamBody(sid),
+					HttpVersion.http2
+				)
+				var resp = handler(req)
+				h2.submitResponse(sid, resp.status, resp.headers, resp.body) or {
+					h2.close()
+					return error
+				}
+				var out = h2.memSend()
+				if out.count > 0 {
+					tls.writeAllSync(out) or {
+						h2.close()
+						return error
+					}
+				}
+				var _drain = tls.readSync(256) or {
+					var empty [Byte] = []
+					empty
+				}
+			}
+			h2.close()
+			return true
+		}
+
+		var parser = Http1Parser(false)
+		var done = false
+		while !done {
+			var chunk = tls.readSync(8192) or {
+				parser.close()
+				return error
+			}
+			if chunk.count == 0 { break }
+			done = parser.execute(chunk) or {
+				parser.close()
+				return error
+			}
+		}
+
+		var req = HttpRequest(
+			parser.method(),
+			parser.url(),
+			parser.headers(),
+			parser.body(),
+			HttpVersion.http1
+		)
+		parser.close()
+
+		var resp = handler(req)
+		tls.writeTextSync(_buildHttp1ResponseHead(resp))!
+		if resp.body.count > 0 {
+			tls.writeAllSync(resp.body)!
+		}
+		return true
+	}
+
+	func handleOneSync(handler (HttpRequest) -> HttpResponse) Bool! {
+		if isTls {
+			var tls = tlsListener.acceptSync()!
+			var ok = _serveTlsConn(tls, handler) or {
+				tls.close()
+				return error
+			}
+			tls.close()
+			return ok
+		}
+		var tcp = tcpListener.acceptSync()!
+		var ok = _serveTcpConn(tcp, handler) or {
+			tcp.close()
+			return error
+		}
+		tcp.close()
+		return ok
+	}
+
+	func _serveTcpConnAsync(tcp TcpStream, handler HttpHandler) Task<Bool> {
+		var first = await tcp.read(8192)!
+		if first.count == 0 {
+			return true
+		}
+
+		if Network.Http._startsWithH2Preface(first) {
+			var h2 = Http2Session(true)
+			h2.memRecv(first) or {
+				h2.close()
+				return error
+			}
+			var initSend = h2.memSend()
+			if initSend.count > 0 {
+				await tcp.writeAll(initSend) or {
+					h2.close()
+					return error
+				}
+			}
+
+			var sid = h2.findClosedStream()
+			while sid == 0 {
+				var chunk = await tcp.read(8192) or {
+					h2.close()
+					return error
+				}
+				if chunk.count == 0 { break }
+				h2.memRecv(chunk) or {
+					h2.close()
+					return error
+				}
+				var ack = h2.memSend()
+				if ack.count > 0 {
+					await tcp.writeAll(ack) or {
+						h2.close()
+						return error
+					}
+				}
+				sid = h2.findClosedStream()
+			}
+
+			if sid > 0 {
+				var req = HttpRequest(
+					h2.streamMethod(sid),
+					h2.streamPath(sid),
+					h2.streamHeaders(sid),
+					h2.streamBody(sid),
+					HttpVersion.http2
+				)
+				var resp = handler.handle(req)
+				h2.submitResponse(sid, resp.status, resp.headers, resp.body) or {
+					h2.close()
+					return error
+				}
+				var out = h2.memSend()
+				if out.count > 0 {
+					await tcp.writeAll(out) or {
+						h2.close()
+						return error
+					}
+				}
+				var _drain = await tcp.read(256) or {
+					var empty [Byte] = []
+					empty
+				}
+			}
+			h2.close()
+			return true
+		}
+
+		var parser = Http1Parser(false)
+		var done = parser.execute(first) or {
+			parser.close()
+			return error
+		}
+		while !done {
+			var chunk = await tcp.read(8192) or {
+				parser.close()
+				return error
+			}
+			if chunk.count == 0 { break }
+			done = parser.execute(chunk) or {
+				parser.close()
+				return error
+			}
+		}
+
+		var req = HttpRequest(
+			parser.method(),
+			parser.url(),
+			parser.headers(),
+			parser.body(),
+			HttpVersion.http1
+		)
+		parser.close()
+
+		var resp = handler.handle(req)
+		await tcp.writeText(Network.Http._buildHttp1ResponseHead(resp))!
+		if resp.body.count > 0 {
+			await tcp.writeAll(resp.body)!
+		}
+		return true
+	}
+
+	func _serveTlsConnAsync(tls TlsStream, handler HttpHandler) Task<Bool> {
+		var alpn = tls.alpnProtocol()
+		if alpn == "h2" {
+			var h2 = Http2Session(true)
+			var initSend = h2.memSend()
+			if initSend.count > 0 {
+				await tls.writeAll(initSend) or {
+					h2.close()
+					return error
+				}
+			}
+
+			var sid = h2.findClosedStream()
+			while sid == 0 {
+				var chunk = await tls.read(8192) or {
+					h2.close()
+					return error
+				}
+				if chunk.count == 0 { break }
+				h2.memRecv(chunk) or {
+					h2.close()
+					return error
+				}
+				var ack = h2.memSend()
+				if ack.count > 0 {
+					await tls.writeAll(ack) or {
+						h2.close()
+						return error
+					}
+				}
+				sid = h2.findClosedStream()
+			}
+
+			if sid > 0 {
+				var req = HttpRequest(
+					h2.streamMethod(sid),
+					h2.streamPath(sid),
+					h2.streamHeaders(sid),
+					h2.streamBody(sid),
+					HttpVersion.http2
+				)
+				var resp = handler.handle(req)
+				h2.submitResponse(sid, resp.status, resp.headers, resp.body) or {
+					h2.close()
+					return error
+				}
+				var out = h2.memSend()
+				if out.count > 0 {
+					await tls.writeAll(out) or {
+						h2.close()
+						return error
+					}
+				}
+				var _drain = await tls.read(256) or {
+					var empty [Byte] = []
+					empty
+				}
+			}
+			h2.close()
+			return true
+		}
+
+		var parser = Http1Parser(false)
+		var done = false
+		while !done {
+			var chunk = await tls.read(8192) or {
+				parser.close()
+				return error
+			}
+			if chunk.count == 0 { break }
+			done = parser.execute(chunk) or {
+				parser.close()
+				return error
+			}
+		}
+
+		var req = HttpRequest(
+			parser.method(),
+			parser.url(),
+			parser.headers(),
+			parser.body(),
+			HttpVersion.http1
+		)
+		parser.close()
+
+		var resp = handler.handle(req)
+		await tls.writeText(Network.Http._buildHttp1ResponseHead(resp))!
+		if resp.body.count > 0 {
+			await tls.writeAll(resp.body)!
+		}
+		return true
+	}
+
+	func handleOne(handler HttpHandler) Task<Bool> {
+		if self.isTls {
+			var tls = await self.tlsListener.accept()!
+			var ok = await self._serveTlsConnAsync(tls, handler) or {
+				tls.close()
+				return error
+			}
+			tls.close()
+			return ok
+		}
+		var tcp = await self.tcpListener.accept()!
+		var ok = await self._serveTcpConnAsync(tcp, handler) or {
+			tcp.close()
+			return error
+		}
+		tcp.close()
+		return ok
+	}
+}

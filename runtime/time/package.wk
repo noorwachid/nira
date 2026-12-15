@@ -1,0 +1,21 @@
+(
+	id: "Time",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Time.nira",
+		"source/Parse.nira",
+		"source/Format.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_time_shim.c",
+				],
+			),
+		),
+	),
+)

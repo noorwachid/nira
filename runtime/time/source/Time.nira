@@ -1,0 +1,547 @@
+class TimeError: Error {
+	var offset Int
+
+	create(message String, offset Int = -1) {
+		self.message = message
+		self.offset = offset
+	}
+}
+
+func floorDiv(a Int, b Int) Int {
+	var q = a / b
+	var r = a % b
+	if r < 0 {
+		q -= 1
+	}
+	return q
+}
+
+func floorMod(a Int, b Int) Int {
+	var r = a % b
+	if r < 0 {
+		r += b
+	}
+	return r
+}
+
+func isLeapYear(year Int) Bool {
+	return (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0))
+}
+
+func daysInMonth(year Int, month Int) Int {
+	if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
+		return 31
+	}
+	if month == 4 || month == 6 || month == 9 || month == 11 {
+		return 30
+	}
+	if month == 2 {
+		return if isLeapYear(year): 29 else: 28
+	}
+	return 0
+}
+
+func _daysFromCivil(y Int, m Int, d Int) Int {
+	var yr = y
+	if m <= 2 {
+		yr -= 1
+	}
+	var era = if yr >= 0: yr / 400 else: (yr - 399) / 400
+	var yoe = yr - era * 400
+	var mp = m + (if m > 2: -3 else: 9)
+	var doy = (153 * mp + 2) / 5 + d - 1
+	var doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+	return era * 146097 + doe - 719468
+}
+
+struct Duration {
+	var nanoseconds Int
+
+	create(nanoseconds Int = 0) {
+		self.nanoseconds = nanoseconds
+	}
+
+	func asNanoseconds() Int {
+		return nanoseconds
+	}
+
+	func asMicroseconds() Int {
+		return nanoseconds / 1000
+	}
+
+	func asMilliseconds() Int {
+		return nanoseconds / 1000000
+	}
+
+	func asSeconds() Int {
+		return nanoseconds / 1000000000
+	}
+
+	func asSecondsFloat() Float {
+		return (nanoseconds as Float) / 1000000000.0
+	}
+
+	func asMillisecondsFloat() Float {
+		return (nanoseconds as Float) / 1000000.0
+	}
+
+	func asMinutes() Float {
+		return (nanoseconds as Float) / 60000000000.0
+	}
+
+	func asHours() Float {
+		return (nanoseconds as Float) / 3600000000000.0
+	}
+
+	func add(other Duration) Duration {
+		return Duration(nanoseconds + other.nanoseconds)
+	}
+
+	func sub(other Duration) Duration {
+		return Duration(nanoseconds - other.nanoseconds)
+	}
+
+	func abs() Duration {
+		return Duration(if nanoseconds < 0: -nanoseconds else: nanoseconds)
+	}
+
+	func equals(other Duration) Bool {
+		return nanoseconds == other.nanoseconds
+	}
+}
+
+func durationNs(ns Int) Duration {
+	return Duration(ns)
+}
+
+func durationUs(us Int) Duration {
+	return Duration(us * 1000)
+}
+
+func durationMs(ms Int) Duration {
+	return Duration(ms * 1000000)
+}
+
+func durationSeconds(seconds Int) Duration {
+	return Duration(seconds * 1000000000)
+}
+
+func durationMinutes(minutes Int) Duration {
+	return Duration(minutes * 60000000000)
+}
+
+func durationHours(hours Int) Duration {
+	return Duration(hours * 3600000000000)
+}
+
+func durationDays(days Int) Duration {
+	return Duration(days * 86400000000000)
+}
+
+# --- Performance / Monotonic Clock (guaranteed never to go backwards) ---
+
+func monotonicNs() Int {
+	return nira_time_now_monotonic_ns() as Int
+}
+
+func monotonicUs() Int {
+	return monotonicNs() / 1000
+}
+
+func monotonicMs() Int {
+	return monotonicNs() / 1000000
+}
+
+func monotonicSeconds() Float {
+	return (monotonicNs() as Float) / 1000000000.0
+}
+
+struct Instant {
+	var nanoseconds Int
+
+	create(nanoseconds Int) {
+		self.nanoseconds = nanoseconds
+	}
+
+	func elapsedNs() Int {
+		var diff = monotonicNs() - nanoseconds
+		return if diff < 0: 0 else: diff
+	}
+
+	func elapsedUs() Int {
+		return elapsedNs() / 1000
+	}
+
+	func elapsedMs() Int {
+		return elapsedNs() / 1000000
+	}
+
+	func elapsedSeconds() Float {
+		return (elapsedNs() as Float) / 1000000000.0
+	}
+
+	func elapsed() Duration {
+		return Duration(elapsedNs())
+	}
+
+	func durationSince(earlier Instant) Duration {
+		var diff = nanoseconds - earlier.nanoseconds
+		return Duration(if diff < 0: 0 else: diff)
+	}
+}
+
+func nowInstant() Instant {
+	return Instant(monotonicNs())
+}
+
+class Stopwatch {
+	var _running Bool
+	var _startNs Int
+	var _accumulatedNs Int
+
+	create(autoStart Bool = false) {
+		_running = false
+		_startNs = 0
+		_accumulatedNs = 0
+		if autoStart {
+			start()
+		}
+	}
+
+	func start() {
+		if !_running {
+			_startNs = monotonicNs()
+			_running = true
+		}
+	}
+
+	func stop() {
+		if _running {
+			var diff = monotonicNs() - _startNs
+			if diff > 0 {
+				_accumulatedNs += diff
+			}
+			_running = false
+		}
+	}
+
+	func reset() {
+		_running = false
+		_startNs = 0
+		_accumulatedNs = 0
+	}
+
+	func restart() {
+		_accumulatedNs = 0
+		_startNs = monotonicNs()
+		_running = true
+	}
+
+	func isRunning() Bool {
+		return _running
+	}
+
+	func elapsedNs() Int {
+		if !_running {
+			return _accumulatedNs
+		}
+		var diff = monotonicNs() - _startNs
+		return _accumulatedNs + (if diff > 0: diff else: 0)
+	}
+
+	func elapsedUs() Int {
+		return elapsedNs() / 1000
+	}
+
+	func elapsedMs() Int {
+		return elapsedNs() / 1000000
+	}
+
+	func elapsedSeconds() Float {
+		return (elapsedNs() as Float) / 1000000000.0
+	}
+
+	func elapsed() Duration {
+		return Duration(elapsedNs())
+	}
+}
+
+func sleepNs(ns Int) {
+	if ns > 0 {
+		nira_time_sleep_ns(ns as Int64)
+	}
+}
+
+func sleepUs(us Int) {
+	sleepNs(us * 1000)
+}
+
+func sleepMs(ms Int) {
+	sleepNs(ms * 1000000)
+}
+
+func sleep(d Duration) {
+	sleepNs(d.nanoseconds)
+}
+
+# --- Wall Clock & Timestamp Conversion ---
+
+func nowUnixNs() Int {
+	return nira_time_now_realtime_ns() as Int
+}
+
+func nowUnixUs() Int {
+	return floorDiv(nowUnixNs(), 1000)
+}
+
+func nowUnixMs() Int {
+	return floorDiv(nowUnixNs(), 1000000)
+}
+
+func nowUnixSeconds() Int {
+	return floorDiv(nowUnixNs(), 1000000000)
+}
+
+func localUtcOffsetSeconds(unixSeconds Int = -1) Int {
+	var sec = if unixSeconds < 0: nowUnixSeconds() else: unixSeconds
+	return nira_time_local_offset_seconds(sec as Int64) as Int
+}
+
+struct DateTime {
+	var year Int
+	var month Int
+	var day Int
+	var hour Int
+	var minute Int
+	var second Int
+	var nanosecond Int
+	var offsetSeconds Int
+
+	create(
+		year Int,
+		month Int,
+		day Int,
+		hour Int = 0,
+		minute Int = 0,
+		second Int = 0,
+		nanosecond Int = 0,
+		offsetSeconds Int = 0
+	) {
+		self.year = year
+		self.month = month
+		self.day = day
+		self.hour = hour
+		self.minute = minute
+		self.second = second
+		self.nanosecond = nanosecond
+		self.offsetSeconds = offsetSeconds
+	}
+
+	func toUnixSeconds() Int {
+		var days = _daysFromCivil(year, month, day)
+		var localSec = days * 86400 + hour * 3600 + minute * 60 + second
+		return localSec - offsetSeconds
+	}
+
+	func toUnixMs() Int {
+		return toUnixSeconds() * 1000 + (nanosecond / 1000000)
+	}
+
+	func toUnixUs() Int {
+		return toUnixSeconds() * 1000000 + (nanosecond / 1000)
+	}
+
+	func toUnixNs() Int {
+		return toUnixSeconds() * 1000000000 + nanosecond
+	}
+
+	func toUtc() DateTime {
+		if offsetSeconds == 0 {
+			return DateTime(year, month, day, hour, minute, second, nanosecond, 0)
+		}
+		return fromUnixNs(toUnixNs(), 0)
+	}
+
+	func withOffset(newOffsetSeconds Int) DateTime {
+		if offsetSeconds == newOffsetSeconds {
+			return DateTime(year, month, day, hour, minute, second, nanosecond, newOffsetSeconds)
+		}
+		return fromUnixNs(toUnixNs(), newOffsetSeconds)
+	}
+
+	func toLocal() DateTime {
+		var unixSec = toUnixSeconds()
+		var off = nira_time_local_offset_seconds(unixSec as Int64) as Int
+		return fromUnixNs(toUnixNs(), off)
+	}
+
+	# 0 = Sunday, 1 = Monday, ..., 6 = Saturday
+	func weekday() Int {
+		var days = _daysFromCivil(year, month, day)
+		return floorMod(days + 4, 7)
+	}
+
+	# 1-based day of year (1..366)
+	func dayOfYear() Int {
+		return _daysFromCivil(year, month, day) - _daysFromCivil(year, 1, 1) + 1
+	}
+
+	func isLeapYear() Bool {
+		return Time.isLeapYear(year)
+	}
+
+	func addSeconds(seconds Int) DateTime {
+		return fromUnixNs(toUnixNs() + seconds * 1000000000, offsetSeconds)
+	}
+
+	func addMilliseconds(ms Int) DateTime {
+		return fromUnixNs(toUnixNs() + ms * 1000000, offsetSeconds)
+	}
+
+	func addNanoseconds(ns Int) DateTime {
+		return fromUnixNs(toUnixNs() + ns, offsetSeconds)
+	}
+
+	func addDuration(d Duration) DateTime {
+		return addNanoseconds(d.nanoseconds)
+	}
+
+	func diff(other DateTime) Duration {
+		return Duration(toUnixNs() - other.toUnixNs())
+	}
+
+	func equals(other DateTime) Bool {
+		return toUnixNs() == other.toUnixNs()
+	}
+
+	func _val() DateTime {
+		return DateTime(year, month, day, hour, minute, second, nanosecond, offsetSeconds)
+	}
+
+	func formatDate() String {
+		return formatDateString(_val())
+	}
+
+	func formatTime() String {
+		return formatTimeString(_val())
+	}
+
+	func formatIso8601() String {
+		return formatIso8601String(_val())
+	}
+
+	func formatRfc3339() String {
+		return formatIso8601String(_val())
+	}
+
+	func format(pattern String) String {
+		return formatPatternString(_val(), pattern)
+	}
+}
+
+func validateDateTime(
+	year Int,
+	month Int,
+	day Int,
+	hour Int,
+	minute Int,
+	second Int,
+	nanosecond Int,
+	offsetSeconds Int
+)! {
+	if month < 1 || month > 12 {
+		return TimeError("invalid month \{month}, expected 1..12")
+	}
+	var maxDay = daysInMonth(year, month)
+	if day < 1 || day > maxDay {
+		return TimeError("invalid day \{day} for \{year}-\{month}, expected 1..\{maxDay}")
+	}
+	if hour < 0 || hour > 23 {
+		return TimeError("invalid hour \{hour}, expected 0..23")
+	}
+	if minute < 0 || minute > 59 {
+		return TimeError("invalid minute \{minute}, expected 0..59")
+	}
+	if second < 0 || second > 59 {
+		return TimeError("invalid second \{second}, expected 0..59")
+	}
+	if nanosecond < 0 || nanosecond >= 1000000000 {
+		return TimeError("invalid nanosecond \{nanosecond}, expected 0..999999999")
+	}
+	if offsetSeconds < -86400 || offsetSeconds > 86400 {
+		return TimeError("invalid UTC offset \{offsetSeconds}s")
+	}
+}
+
+func makeDateTime(
+	year Int,
+	month Int,
+	day Int,
+	hour Int = 0,
+	minute Int = 0,
+	second Int = 0,
+	nanosecond Int = 0,
+	offsetSeconds Int = 0
+) DateTime! {
+	validateDateTime(year, month, day, hour, minute, second, nanosecond, offsetSeconds)!
+	return DateTime(year, month, day, hour, minute, second, nanosecond, offsetSeconds)
+}
+
+func fromUnixSeconds(seconds Int, offsetSeconds Int = 0) DateTime {
+	return fromUnixNs(seconds * 1000000000, offsetSeconds)
+}
+
+func fromUnixMs(ms Int, offsetSeconds Int = 0) DateTime {
+	var sec = floorDiv(ms, 1000)
+	var remMs = floorMod(ms, 1000)
+	return _fromUnixSecAndNs(sec, remMs * 1000000, offsetSeconds)
+}
+
+func fromUnixUs(us Int, offsetSeconds Int = 0) DateTime {
+	var sec = floorDiv(us, 1000000)
+	var remUs = floorMod(us, 1000000)
+	return _fromUnixSecAndNs(sec, remUs * 1000, offsetSeconds)
+}
+
+func fromUnixNs(ns Int, offsetSeconds Int = 0) DateTime {
+	var sec = floorDiv(ns, 1000000000)
+	var remNs = floorMod(ns, 1000000000)
+	return _fromUnixSecAndNs(sec, remNs, offsetSeconds)
+}
+
+func _fromUnixSecAndNs(unixSec Int, nanosecond Int, offsetSeconds Int) DateTime {
+	var localSec = unixSec + offsetSeconds
+	var days = floorDiv(localSec, 86400)
+	var secOfDay = floorMod(localSec, 86400)
+
+	var hour = secOfDay / 3600
+	var rem = secOfDay % 3600
+	var minute = rem / 60
+	var second = rem % 60
+
+	var z = days + 719468
+	var era = if z >= 0: z / 146097 else: (z - 146096) / 146097
+	var doe = z - era * 146097
+	var yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+	var y = yoe + era * 400
+	var doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+	var mp = (5 * doy + 2) / 153
+	var d = doy - (153 * mp + 2) / 5 + 1
+	var m = mp + (if mp < 10: 3 else: -9)
+	if m <= 2 {
+		y += 1
+	}
+
+	return DateTime(y, m, d, hour, minute, second, nanosecond, offsetSeconds)
+}
+
+func nowUtc() DateTime {
+	return fromUnixNs(nowUnixNs(), 0)
+}
+
+func nowLocal() DateTime {
+	var ns = nowUnixNs()
+	var sec = floorDiv(ns, 1000000000)
+	var off = nira_time_local_offset_seconds(sec as Int64) as Int
+	return fromUnixNs(ns, off)
+}

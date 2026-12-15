@@ -1,0 +1,116 @@
+enum SocketType {
+	tcp = 1,
+	udp = 2,
+}
+
+func familyFromInt(fam Int) AddressFamily {
+	return if fam == 6: AddressFamily.ipv6 else: AddressFamily.ipv4
+}
+
+func _readSockAddr(fd Int, isLocal Bool) SocketAddress! {
+	var buf = ByteBuffer(128)
+	var ptr = C.byteBufferToPointer(buf)
+	var port Int32 = 0 as Int32
+	var fam Int32 = 4 as Int32
+	var rc Int32 = 0 as Int32
+	if isLocal {
+		rc = nira_net_local_addr(fd as Int32, ptr, 128 as Int32, C.addressOf(port), C.addressOf(fam))
+	} else {
+		rc = nira_net_remote_addr(fd as Int32, ptr, 128 as Int32, C.addressOf(port), C.addressOf(fam))
+	}
+	if rc < (0 as Int32) {
+		return netErrorFromCode("failed to query socket address", rc as Int)
+	}
+	var host = C.zPointerToString(ptr)
+	return SocketAddress(host, port as Int, familyFromInt(fam as Int))
+}
+
+class Socket {
+	var fd Int
+	var family AddressFamily
+	var socketType SocketType
+	var _closed Bool
+
+	create(fd Int, family AddressFamily = AddressFamily.ipv4, socketType SocketType = SocketType.tcp) {
+		self.fd = fd
+		self.family = family
+		self.socketType = socketType
+		self._closed = fd < 0
+	}
+
+	func isClosed() Bool {
+		return _closed || fd < 0
+	}
+
+	func close() {
+		if !_closed && fd >= 0 {
+			nira_net_close(fd as Int32)
+			fd = -1
+			_closed = true
+		}
+	}
+
+	func setReuseAddr(enabled Bool) Bool! {
+		var rc = nira_net_set_reuseaddr(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setReuseAddr failed", rc as Int)
+		}
+		return true
+	}
+
+	func setNoDelay(enabled Bool) Bool! {
+		var rc = nira_net_set_nodelay(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setNoDelay failed", rc as Int)
+		}
+		return true
+	}
+
+	func setNonBlocking(enabled Bool) Bool! {
+		var rc = nira_net_set_nonblocking(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setNonBlocking failed", rc as Int)
+		}
+		return true
+	}
+
+	func setRecvTimeoutMs(ms Int) Bool! {
+		var rc = nira_net_set_recv_timeout_ms(fd as Int32, ms as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setRecvTimeoutMs failed", rc as Int)
+		}
+		return true
+	}
+
+	func setSendTimeoutMs(ms Int) Bool! {
+		var rc = nira_net_set_send_timeout_ms(fd as Int32, ms as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setSendTimeoutMs failed", rc as Int)
+		}
+		return true
+	}
+
+	func localAddress() SocketAddress! {
+		if isClosed() {
+			return NetworkError("socket is closed")
+		}
+		return _readSockAddr(fd, true)!
+	}
+
+	func remoteAddress() SocketAddress! {
+		if isClosed() {
+			return NetworkError("socket is closed")
+		}
+		return _readSockAddr(fd, false)!
+	}
+}
+
+func createSocketSync(family AddressFamily = AddressFamily.ipv4, socketType SocketType = SocketType.tcp) Socket! {
+	var famVal = if family == AddressFamily.ipv6: 6 as Int32 else: 4 as Int32
+	var typeVal = if socketType == SocketType.udp: 2 as Int32 else: 1 as Int32
+	var fd = nira_net_socket(famVal, typeVal)
+	if fd < (0 as Int32) {
+		return netErrorFromCode("socket creation failed", fd as Int)
+	}
+	return Socket(fd as Int, family, socketType)
+}

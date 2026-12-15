@@ -1,0 +1,243 @@
+import Disk
+import Network
+import Network.Tls
+import Network.Http
+import Process
+import TestSuite
+
+class TestHandler: HttpHandler {
+	create() {}
+
+	override func handle(req HttpRequest) HttpResponse {
+		if req.method == "POST" && req.path == "/echo" {
+			return Network.Http.jsonResponse(201, "{\"echo\":\"\{req.bodyText()}\"}")
+		}
+		return Network.Http.textResponse(200, "hello \{req.method} \{req.path}")
+	}
+}
+
+func testEngineAndUrl() {
+	var vers = Network.Http.engineVersions()
+	assertTrue(vers.count > 0, "engineVersions non-empty")
+
+	var u1 = Network.Http.parseUrl("http://example.com/api/v1?x=1") or {
+		fail("parseUrl u1 failed: \{error.message}")
+		return
+	}
+	assertEqString(u1.scheme, "http", "u1 scheme")
+	assertEqString(u1.host, "example.com", "u1 host")
+	assertEqInt(u1.port, 80, "u1 port")
+	assertEqString(u1.path, "/api/v1?x=1", "u1 path")
+
+	var u2 = Network.Http.parseUrl("https://[::1]:8443/hello") or {
+		fail("parseUrl u2 failed: \{error.message}")
+		return
+	}
+	assertEqString(u2.scheme, "https", "u2 scheme")
+	assertEqString(u2.host, "::1", "u2 ipv6 host")
+	assertEqInt(u2.port, 8443, "u2 port")
+	assertEqString(u2.path, "/hello", "u2 path")
+}
+
+func testHttp1ServerAndFetch() {
+	var srv = HttpServer()
+	srv.listenSync("127.0.0.1", 0) or {
+		fail("listenSync failed: \{error.message}")
+		return
+	}
+	var addr = srv.localAddress() or {
+		fail("localAddress failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	# GET via fetch
+	var handler = TestHandler()
+	var srvTask1 = srv.handleOne(handler)
+	var resp1 = await Network.Http.fetch("http://127.0.0.1:\{addr.port}/ping") or {
+		fail("fetch GET failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqInt(resp1.status, 200, "h1 GET status")
+	assertTrue(resp1.ok, "h1 GET ok")
+	assertEqString(resp1.version, "HTTP/1.1", "h1 version")
+	assertEqString(resp1.text(), "hello GET /ping", "h1 GET body")
+	await srvTask1 or {
+		fail("srvTask1 failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	# POST via Network.Http.post
+	var srvTask2 = srv.handleOne(handler)
+	var resp2 = await Network.Http.post("http://127.0.0.1:\{addr.port}/echo", "nira-payload") or {
+		fail("fetch POST failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqInt(resp2.status, 201, "h1 POST status")
+	assertEqString(resp2.text(), "{\"echo\":\"nira-payload\"}", "h1 POST body")
+	await srvTask2 or {
+		fail("srvTask2 failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	srv.close()
+}
+
+func testHttp2ServerAndFetch() {
+	var srv = HttpServer()
+	srv.listenSync("127.0.0.1", 0) or {
+		fail("h2c listen failed: \{error.message}")
+		return
+	}
+	var addr = srv.localAddress() or {
+		fail("h2c localAddress failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	var srvTask = srv.handleOne(TestHandler())
+	# Out-of-order named tuple options
+	var resp = await Network.Http.fetch("http://127.0.0.1:\{addr.port}/echo", (
+		body: "h2-body",
+		version: HttpVersion.http2,
+		method: "POST",
+		headers: [Header("content-type", "text/plain")],
+	)) or {
+		fail("fetch h2c failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqInt(resp.status, 201, "h2c POST status")
+	assertEqString(resp.version, "HTTP/2", "h2c version")
+	assertEqString(resp.text(), "{\"echo\":\"h2-body\"}", "h2c POST body")
+	await srvTask or {
+		fail("h2c srvTask failed: \{error.message}")
+		srv.close()
+		return
+	}
+	srv.close()
+}
+
+func testHttpsH2AlpnAndFetch() {
+	var certPath = "/tmp/nira_http_test_cert.pem"
+	var keyPath = "/tmp/nira_http_test_key.pem"
+
+	var rc = Process.execute("openssl", [
+		"req", "-x509", "-newkey", "rsa:2048", "-nodes",
+		"-keyout", keyPath,
+		"-out", certPath,
+		"-days", "1",
+		"-subj", "/CN=localhost"
+	])
+	assertEqInt(rc, 0, "openssl cert gen")
+
+	var tlsCfg TlsConfig = (
+		certFile: certPath,
+		keyFile: keyPath,
+		alpnProtocols: ["h2", "http/1.1"],
+	)
+	var srv = HttpServer()
+	srv.listenTlsSync("127.0.0.1", 0, tlsCfg) or {
+		fail("listenTlsSync failed: \{error.message}")
+		return
+	}
+	var addr = srv.localAddress() or {
+		fail("https localAddress failed: \{error.message}")
+		srv.close()
+		return
+	}
+
+	var srvTask = srv.handleOne(TestHandler())
+	var resp = await Network.Http.fetch("https://127.0.0.1:\{addr.port}/secure", (insecureTls: true)) or {
+		fail("https fetch failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqInt(resp.status, 200, "https h2 status")
+	assertEqString(resp.version, "HTTP/2", "https ALPN negotiated HTTP/2")
+	assertEqString(resp.text(), "hello GET /secure", "https h2 body")
+	await srvTask or {
+		fail("https srvTask failed: \{error.message}")
+		srv.close()
+		return
+	}
+	srv.close()
+
+	Disk.removeFileSync(certPath)
+	Disk.removeFileSync(keyPath)
+}
+
+func _pumpH3(src Http3Session, dst Http3Session) {
+	while true {
+		var f = src.nextOutgoingFrame()
+		if f.streamId < 0 { break }
+		if f.data.count > 0 || f.fin {
+			dst.readStream(f.streamId, f.data, f.fin) or {
+				fail("nghttp3 readStream failed: \{error.message}")
+				return
+			}
+		}
+	}
+}
+
+func testHttp3SessionExchange() {
+	var cli = Http3Session(false)
+	var srv = Http3Session(true)
+
+	# Pump initial control/QPACK streams
+	_pumpH3(cli, srv)
+	_pumpH3(srv, cli)
+
+	var reqBody [Byte] = []
+	cli.submitRequest(0, "GET", "https", "localhost", "/h3-test", [], reqBody) or {
+		fail("h3 submitRequest failed: \{error.message}")
+		cli.close()
+		srv.close()
+		return
+	}
+	_pumpH3(cli, srv)
+
+	var srvSid = srv.findClosedStream()
+	assertEqInt(srvSid, 0, "h3 server received stream 0")
+	assertEqString(srv.streamMethod(0), "GET", "h3 method")
+	assertEqString(srv.streamPath(0), "/h3-test", "h3 path")
+
+	var respBytes [Byte] = []
+	var msg = "hello-http3"
+	var i = 0
+	while i < msg.count {
+		respBytes.append(msg[i])
+		i += 1
+	}
+	srv.submitResponse(0, 200, [Header("x-proto", "h3")], respBytes) or {
+		fail("h3 submitResponse failed: \{error.message}")
+		cli.close()
+		srv.close()
+		return
+	}
+	_pumpH3(srv, cli)
+
+	var cliSid = cli.findClosedStream()
+	assertEqInt(cliSid, 0, "h3 client received stream 0")
+	assertEqInt(cli.streamStatus(0), 200, "h3 response status")
+	var resp = HttpResponse(cli.streamStatus(0), cli.streamBody(0), cli.streamHeaders(0), "", "HTTP/3")
+	assertEqString(resp.text(), "hello-http3", "h3 response body")
+	assertEqString(resp.header("x-proto"), "h3", "h3 response header")
+
+	cli.close()
+	srv.close()
+}
+
+func main() {
+	testEngineAndUrl()
+	testHttp1ServerAndFetch()
+	testHttp2ServerAndFetch()
+	testHttpsH2AlpnAndFetch()
+	testHttp3SessionExchange()
+}
+
+main()
