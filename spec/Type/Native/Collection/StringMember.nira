@@ -22,6 +22,24 @@ x.clear()
 "hello world".endsWith("world")
 # true
 
+"hello world".contains("lo wo")
+# true
+
+"hello world".find("lo")
+# 3
+
+"hello world".find("xyz")
+# -1
+
+"hello world".findAll("l")
+# [2, 3, 9]
+
+"hello world".replace("l", "L")
+# "heLlo world"
+
+"hello world".replaceAll("l", "L")
+# "heLLo worLd"
+
 "abc".compare("abd")
 # -1
 

@@ -123,6 +123,7 @@ class _CGen {
 	var inTopLevelMain Bool
 	var emittedCToBytes Bool
 	var emittedStringToBytes Bool
+	var emittedStringFindAll Bool
 	var emittedStringFromByte Bool
 	var emittedStringFromBytes Bool
 	var emittedCBytesPointer Bool
@@ -188,6 +189,7 @@ class _CGen {
 		self.inTopLevelMain = false
 		self.emittedCToBytes = false
 		self.emittedStringToBytes = false
+		self.emittedStringFindAll = false
 		self.emittedStringFromByte = false
 		self.emittedStringFromBytes = false
 		self.emittedCBytesPointer = false
@@ -3738,9 +3740,11 @@ class _CGen {
 				res.append(s.slice(i, 1))
 			} else {
 				var bi = (b as Int) & 255
-				res.append("\\x")
-				res.append(hexDigits.slice((bi >> 4) & 15, 1))
-				res.append(hexDigits.slice(bi & 15, 1))
+				var octDigits = "01234567"
+				res.append("\\")
+				res.append(octDigits.slice((bi >> 6) & 7, 1))
+				res.append(octDigits.slice((bi >> 3) & 7, 1))
+				res.append(octDigits.slice(bi & 7, 1))
 			}
 			i += 1
 		}
@@ -4899,6 +4903,47 @@ class _CGen {
 				if baseCallee.member == "endsWith" && c.args.count == 1 {
 					return "NrxStringEndsWith(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
+				if baseCallee.member == "contains" && c.args.count == 1 {
+					return "NrxStringContains(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "find" && c.args.count == 1 {
+					return "NrxStringFind(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "findAll" && c.args.count == 1 {
+					ensureArrayType("NrA3Int", UnitType("Int"))
+					if !emittedStringFindAll {
+						emittedStringFindAll = true
+						extraProtos.append("static NrA3Int NrxStringFindAll(Nr_String s, Nr_String sub);\n")
+						extraHelpers.append("static NrA3Int NrxStringFindAll(Nr_String s, Nr_String sub) {\n")
+						extraHelpers.append("    NrA3Int res = { NULL };\n")
+						extraHelpers.append("    Nr_Int ls = NrxStringCount(s);\n")
+						extraHelpers.append("    Nr_Int lsub = NrxStringCount(sub);\n")
+						extraHelpers.append("    if (lsub <= 0 || ls < lsub) return res;\n")
+						extraHelpers.append("    const char* text = NrxStringDataPtr(&s);\n")
+						extraHelpers.append("    const char* pat = NrxStringDataPtr(&sub);\n")
+						extraHelpers.append("    Nr_Int lps_stack[256];\n")
+						extraHelpers.append("    Nr_Int* lps = lsub <= 256 ? lps_stack : (Nr_Int*)malloc((size_t)lsub * sizeof(Nr_Int));\n")
+						extraHelpers.append("    if (!lps) return res;\n")
+						extraHelpers.append("    NrxStringBuildLps(pat, lsub, lps);\n")
+						extraHelpers.append("    Nr_Int pos = 0;\n")
+						extraHelpers.append("    while (pos <= ls - lsub) {\n")
+						extraHelpers.append("        Nr_Int idx = NrxStringKmpSearch(text, ls, pos, pat, lsub, lps);\n")
+						extraHelpers.append("        if (idx < 0) break;\n")
+						extraHelpers.append("        NrA3Int_append(&res, idx);\n")
+						extraHelpers.append("        pos = idx + lsub;\n")
+						extraHelpers.append("    }\n")
+						extraHelpers.append("    if (lps != lps_stack) free(lps);\n")
+						extraHelpers.append("    return res;\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxStringFindAll(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "replace" && c.args.count == 2 {
+					return "NrxStringReplace(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+				}
+				if baseCallee.member == "replaceAll" && c.args.count == 2 {
+					return "NrxStringReplaceAll(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
+				}
 				if baseCallee.member == "compare" && c.args.count == 1 {
 					return "NrxStringCompare(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
@@ -5049,6 +5094,33 @@ class _CGen {
 				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
 					return emitArrMutHelper(arrM, baseCallee.target, tt, "_clear", "", "", "", c.isUniqueTarget)
+				}
+				if baseCallee.member == "find" && c.args.count == 1 {
+					var elemC = cType(elT)
+					var hName = "\{arrM}_find"
+					if !emittedFlagsHelpers.has(hName) {
+						emittedFlagsHelpers[hName] = true
+						var u = unwrapUnionType(elT)
+						var eqExpr = if u != null: "\{ensureUnionEq(u)}(a.heap->items[i], target)" else: emitKeyEqExpr(elT, "a.heap->items[i]", "target")
+						extraProtos.append("static Nr_Int \{hName}(\{arrM} a, \{elemC} target);\n")
+						extraHelpers.append("static Nr_Int \{hName}(\{arrM} a, \{elemC} target) {\n    if (!a.heap) return -1;\n    for (uint64_t i = 0; i < a.heap->count; i++) {\n        if (\{eqExpr}) return (Nr_Int)i;\n    }\n    return -1;\n}\n\n")
+					}
+					var valExpr = wrapAssignValue(elT, c.args[0], emitExpr(c.args[0]))
+					return "\{hName}(\{emitExpr(baseCallee.target)}, \{valExpr})"
+				}
+				if baseCallee.member == "findAll" && c.args.count == 1 {
+					ensureArrayType("NrA3Int", UnitType("Int"))
+					var elemC = cType(elT)
+					var hName = "\{arrM}_findAll"
+					if !emittedFlagsHelpers.has(hName) {
+						emittedFlagsHelpers[hName] = true
+						var u = unwrapUnionType(elT)
+						var eqExpr = if u != null: "\{ensureUnionEq(u)}(a.heap->items[i], target)" else: emitKeyEqExpr(elT, "a.heap->items[i]", "target")
+						extraProtos.append("static NrA3Int \{hName}(\{arrM} a, \{elemC} target);\n")
+						extraHelpers.append("static NrA3Int \{hName}(\{arrM} a, \{elemC} target) {\n    NrA3Int res = { NULL };\n    if (!a.heap) return res;\n    for (uint64_t i = 0; i < a.heap->count; i++) {\n        if (\{eqExpr}) NrA3Int_append(&res, (Nr_Int)i);\n    }\n    return res;\n}\n\n")
+					}
+					var valExpr = wrapAssignValue(elT, c.args[0], emitExpr(c.args[0]))
+					return "\{hName}(\{emitExpr(baseCallee.target)}, \{valExpr})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"

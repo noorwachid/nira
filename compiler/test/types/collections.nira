@@ -28,6 +28,17 @@ func main() {
 	assertEqString(longStr.slice(2, 20), "cdefghijklmnopqrstuv", "longStr slice(2, 20)")
 	assertEqString(longStr.slice(20, 10), "uvwxyz", "longStr slice(20, 10)")
 
+	# String.slice UTF-8 round-down on mid-codepoint indices
+	var utf8Str = "€a😀b"
+	assertEqString(utf8Str.slice(0, 2), "", "utf8 slice(0, 2) rounds end down")
+	assertEqString(utf8Str.slice(0, 3), "€", "utf8 slice(0, 3)")
+	assertEqString(utf8Str.slice(1, 3), "€", "utf8 slice(1, 3) rounds start down")
+	assertEqString(utf8Str.slice(2, 2), "", "utf8 slice(2, 2) rounds start & end down")
+	assertEqString(utf8Str.slice(1, 4), "€a", "utf8 slice(1, 4)")
+	assertEqString(utf8Str.slice(5, 4), "😀", "utf8 slice(5, 4) rounds start down")
+	assertEqString(utf8Str.slice(6, 4), "😀", "utf8 slice(6, 4) rounds start down")
+	assertEqString(utf8Str.slice(3, 3), "a", "utf8 slice(3, 3) rounds end down")
+
 	# Array<Int>.slice(start, length)
 	var a = [10, 20, 30, 40, 50]
 	var a1 = a.slice(1, 2)
@@ -163,6 +174,30 @@ func main() {
 	assertEqInt(total, 20, "reduce<Int> sum")
 	var joined = mStrings.reduce<String>("", (acc, s) -> if acc.count == 0: s else: "\{acc},\{s}")
 	assertEqString(joined, "item-1,item-2,item-3,item-4", "reduce<String> join")
+
+	# Array find & findAll
+	var fArr = [10, 20, 30, 20, 40, 20]
+	assertEqInt(fArr.find(20), 1, "arr.find(20)")
+	assertEqInt(fArr.find(40), 4, "arr.find(40)")
+	assertEqInt(fArr.find(99), -1, "arr.find(99)")
+	assertEqInt(emptyArr.find(1), -1, "emptyArr.find(1)")
+
+	var fIdx = fArr.findAll(20)
+	assertEqInt(fIdx.count, 3, "arr.findAll(20) count")
+	assertEqInt(fIdx[0], 1, "arr.findAll(20)[0]")
+	assertEqInt(fIdx[1], 3, "arr.findAll(20)[1]")
+	assertEqInt(fIdx[2], 5, "arr.findAll(20)[2]")
+	assertEqInt(fArr.findAll(99).count, 0, "arr.findAll(99) empty")
+	assertEqInt(emptyArr.findAll(1).count, 0, "emptyArr.findAll(1) empty")
+
+	var fStrs = ["alpha", "beta", "gamma", "beta", "a very long heap string"]
+	assertEqInt(fStrs.find("beta"), 1, "strArr.find(beta)")
+	assertEqInt(fStrs.find("a very long heap string"), 4, "strArr.find(heap)")
+	assertEqInt(fStrs.find("delta"), -1, "strArr.find(delta)")
+	var fStrIdx = fStrs.findAll("beta")
+	assertEqInt(fStrIdx.count, 2, "strArr.findAll(beta) count")
+	assertEqInt(fStrIdx[0], 1, "strArr.findAll(beta)[0]")
+	assertEqInt(fStrIdx[1], 3, "strArr.findAll(beta)[1]")
 }
 
 main()

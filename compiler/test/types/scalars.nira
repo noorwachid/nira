@@ -30,6 +30,75 @@ func main() {
 	assertEqInt(s.count, 5, "string count")
 	assertTrue(s.startsWith("he"), "startsWith")
 	assertTrue(s.endsWith("lo"), "endsWith")
+	assertTrue(s.contains("ell"), "contains middle")
+	assertTrue(s.contains("he"), "contains prefix")
+	assertTrue(s.contains("lo"), "contains suffix")
+	assertTrue(s.contains("hello"), "contains exact")
+	assertTrue(s.contains(""), "contains empty")
+	assertTrue("".contains(""), "empty contains empty")
+	assertFalse("".contains("a"), "empty contains non-empty")
+	assertFalse(s.contains("world"), "contains missing")
+	assertFalse("hi".contains("hello"), "needle longer than haystack")
+	assertTrue("ababcabcabababd".contains("ababd"), "contains kmp backtrack")
+	assertTrue("aaaaab".contains("aaab"), "contains kmp repeated prefix")
+	assertFalse("ababcabcabababd".contains("ababe"), "contains kmp mismatch")
+
+	# Long pattern (> 256 bytes) to exercise heap-allocated LPS table
+	var pat = ""
+	var idx = 0
+	while idx < 260 {
+		pat.append("a")
+		idx += 1
+	}
+	pat.append("b")
+	var hay = "xx"
+	idx = 0
+	while idx < 270 {
+		hay.append("a")
+		idx += 1
+	}
+	hay.append("byy")
+	assertTrue(hay.contains(pat), "contains long pattern > 256")
+	assertFalse(hay.contains("\{pat}z"), "contains long pattern mismatch")
+
+	# String.find
+	assertEqInt(s.find("he"), 0, "find prefix")
+	assertEqInt(s.find("ell"), 1, "find middle")
+	assertEqInt(s.find("lo"), 3, "find suffix")
+	assertEqInt(s.find("xyz"), -1, "find missing")
+	assertEqInt(s.find(""), 0, "find empty")
+	assertEqInt("".find(""), 0, "empty find empty")
+	assertEqInt("".find("a"), -1, "empty find non-empty")
+	assertEqInt("hi".find("hello"), -1, "find needle longer than haystack")
+	assertEqInt("ababcabcabababd".find("ababd"), 10, "find kmp backtrack")
+
+	# String.findAll
+	var fa1 = "hello world".findAll("l")
+	assertEqInt(fa1.count, 3, "findAll count")
+	assertEqInt(fa1[0], 2, "findAll[0]")
+	assertEqInt(fa1[1], 3, "findAll[1]")
+	assertEqInt(fa1[2], 9, "findAll[2]")
+	var fa2 = "aaaa".findAll("aa")
+	assertEqInt(fa2.count, 2, "findAll non-overlapping count")
+	assertEqInt(fa2[0], 0, "findAll non-overlapping[0]")
+	assertEqInt(fa2[1], 2, "findAll non-overlapping[1]")
+	assertEqInt("hello".findAll("z").count, 0, "findAll missing")
+	assertEqInt("hello".findAll("").count, 0, "findAll empty")
+
+	# String.replace
+	assertEqString("hello world".replace("l", "L"), "heLlo world", "replace first")
+	assertEqString("hello world".replace("world", "nira"), "hello nira", "replace word")
+	assertEqString("hello world".replace("xyz", "abc"), "hello world", "replace missing")
+	assertEqString("hello world".replace("world", "a very long replacement string"), "hello a very long replacement string", "replace inline to heap")
+	assertEqString("a very long original string".replace("a very long original ", ""), "string", "replace heap to inline")
+
+	# String.replaceAll
+	assertEqString("hello world".replaceAll("l", "L"), "heLLo worLd", "replaceAll chars")
+	assertEqString("aaaa".replaceAll("aa", "b"), "bb", "replaceAll non-overlapping")
+	assertEqString("aaa".replaceAll("a", ""), "", "replaceAll to empty")
+	assertEqString("hello".replaceAll("xyz", "abc"), "hello", "replaceAll missing")
+	assertEqString("hello".replaceAll("", "x"), "hello", "replaceAll empty target")
+	assertEqString("a-b-c-d".replaceAll("-", "---long---"), "a---long---b---long---c---long---d", "replaceAll heap")
 }
 
 main()
