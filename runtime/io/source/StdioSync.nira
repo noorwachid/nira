@@ -1,5 +1,5 @@
 func readSync(maxBytes Int = 4096) [Byte]! {
-	return IO.stdin().readSync(maxBytes)!
+	return IO.readHandleSync(nira_io_stdin_handle() as Int, maxBytes)!
 }
 
 func readLineSync() [Byte] {
@@ -16,5 +16,5 @@ func readExactSync(count Int) [Byte] {
 }
 
 func writeSync(data [Byte]) Int! {
-	return IO.stdout().writeSync(data)!
+	return IO.writeHandleSync(nira_io_stdout_handle() as Int, data)!
 }

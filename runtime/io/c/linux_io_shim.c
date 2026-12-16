@@ -363,23 +363,14 @@ int32_t nira_process_kill(int32_t pid, int32_t sig) {
 	return kill((pid_t)pid, (int)sig) == 0 ? 0 : -1;
 }
 
-static void* g_cached_streams[3] = { NULL, NULL, NULL };
+static _Atomic int32_t g_stdin_reading = 0;
 
-void* nira_io_get_cached_stream(int32_t kind) {
-	if (kind < 0 || kind > 2) return NULL;
-	void* s = g_cached_streams[kind];
-	if (s != NULL) {
-		atomic_fetch_add((_Atomic int64_t*)s, 1);
-	}
-	return s;
+int32_t nira_io_stdin_reading(void) {
+	return atomic_load(&g_stdin_reading);
 }
 
-void nira_io_set_cached_stream(int32_t kind, void* stream) {
-	if (kind < 0 || kind > 2) return;
-	if (g_cached_streams[kind] == NULL && stream != NULL) {
-		atomic_fetch_add((_Atomic int64_t*)stream, 1);
-		g_cached_streams[kind] = stream;
-	}
+void nira_io_set_stdin_reading(int32_t reading) {
+	atomic_store(&g_stdin_reading, reading ? 1 : 0);
 }
 
 #define NIRA_MAX_SIGNALS 64

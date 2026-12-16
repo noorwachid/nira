@@ -11,8 +11,8 @@ foreign C {
 	func nira_io_stdin_handle() Int64
 	func nira_io_stdout_handle() Int64
 	func nira_io_stderr_handle() Int64
-	func nira_io_get_cached_stream(kind Int32) C.AnyPointer
-	func nira_io_set_cached_stream(kind Int32, stream C.AnyPointer)
+	func nira_io_stdin_reading() Int32
+	func nira_io_set_stdin_reading(reading Int32)
 	func nira_io_strerror(err Int32) C.Pointer<Byte>
 	func nira_process_argc() Int32
 	func nira_process_argv_at(idx Int32) C.Pointer<Byte>

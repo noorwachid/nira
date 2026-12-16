@@ -156,10 +156,6 @@ func testIOStreams() Task<Bool> {
 	var sErr = IO.writeErrorSync([]) or { fail("writeErrorSync empty"); return false }
 	assertEqInt(sOut, 0, "sync IO.writeSync empty")
 	assertEqInt(sErr, 0, "sync IO.writeErrorSync empty")
-
-	assertFalse(IO.stdin().isClosed(), "stdin open")
-	assertFalse(IO.stdout().isClosed(), "stdout open")
-	assertFalse(IO.stderr().isClosed(), "stderr open")
 	return true
 }
 

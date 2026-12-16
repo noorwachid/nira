@@ -1,13 +1,3 @@
-func stderr() Stream {
-	var ptr = nira_io_get_cached_stream(2 as Int32)
-	if ptr != null {
-		return ptr as Stream
-	}
-	var s = Stream(nira_io_stderr_handle() as Int, false)
-	nira_io_set_cached_stream(2 as Int32, s as C.AnyPointer)
-	return s
-}
-
 func writeError(data [Byte]) Task<Int> {
-	return await IO.stderr().write(data)!
+	return await IO.writeHandle(nira_io_stderr_handle() as Int, data)!
 }

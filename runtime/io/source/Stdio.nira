@@ -1,35 +1,32 @@
-func stdin() Stream {
-	var ptr = nira_io_get_cached_stream(0 as Int32)
-	if ptr != null {
-		return ptr as Stream
-	}
-	var s = Stream(nira_io_stdin_handle() as Int, false)
-	nira_io_set_cached_stream(0 as Int32, s as C.AnyPointer)
-	return s
-}
-
-func stdout() Stream {
-	var ptr = nira_io_get_cached_stream(1 as Int32)
-	if ptr != null {
-		return ptr as Stream
-	}
-	var s = Stream(nira_io_stdout_handle() as Int, false)
-	nira_io_set_cached_stream(1 as Int32, s as C.AnyPointer)
-	return s
-}
-
 func read(maxBytes Int = 4096) Task<[Byte]> {
-	return await IO.stdin().read(maxBytes)!
+	return await IO.readHandle(nira_io_stdin_handle() as Int, maxBytes)!
+}
+
+func _stdinReadLoop(callback ([Byte]) -> Task<Void>, maxBytes Int) Task<Void> {
+	while nira_io_stdin_reading() != (0 as Int32) {
+		var chunk = await IO.read(maxBytes) or {
+			break
+		}
+		if nira_io_stdin_reading() == (0 as Int32) || chunk.count == 0 {
+			break
+		}
+		await callback(chunk) or { }
+	}
+	nira_io_set_stdin_reading(0 as Int32)
 }
 
 func onRead(callback ([Byte]) -> Task<Void>, maxBytes Int = 4096) {
-	IO.stdin().onRead(callback, maxBytes)
+	if nira_io_stdin_reading() != (0 as Int32) {
+		return
+	}
+	nira_io_set_stdin_reading(1 as Int32)
+	_stdinReadLoop(callback, maxBytes)
 }
 
 func stopRead() {
-	IO.stdin().stopRead()
+	nira_io_set_stdin_reading(0 as Int32)
 }
 
 func write(data [Byte]) Task<Int> {
-	return await IO.stdout().write(data)!
+	return await IO.writeHandle(nira_io_stdout_handle() as Int, data)!
 }
