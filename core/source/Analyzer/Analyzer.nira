@@ -122,9 +122,14 @@ func analyzeModuleWithDiagnostics(
 	if ctx.errors.count == 0 {
 		var closurePass = PassLowerClosure(ctx)
 		for m in ctx.loadedModules {
-			closurePass.runFiles(m.astRoots)
+			var prefix = ""
+			for seg in m.path {
+				if prefix.count > 0 { prefix.append("_") }
+				prefix.append(seg)
+			}
+			closurePass.runFiles(m.astRoots, prefix)
 		}
-		closurePass.runFiles(rootAsts)
+		closurePass.runFiles(rootAsts, "_root_")
 		if stopStage == AstStage.closure || stopStage == AstStage.all {
 			if stageCb != null {
 				stageCb("closure", rootFiles, collectImportedFiles(ctx))

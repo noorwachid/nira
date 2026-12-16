@@ -274,7 +274,7 @@ class HttpRequest {
 
 	func bodyText() String {
 		if body.count == 0 { return "" }
-		return Conv.bytesToString(body)
+		return String.fromBytes(body) or { "" }
 	}
 }
 
@@ -310,7 +310,7 @@ class HttpResponse {
 
 	func text() String {
 		if body.count == 0 { return "" }
-		return Conv.bytesToString(body)
+		return String.fromBytes(body) or { "" }
 	}
 
 	func bytes() [Byte] {

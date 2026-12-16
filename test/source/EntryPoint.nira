@@ -182,7 +182,7 @@ func _runCaptured(cmdLine String, logPath String) Int {
 
 func _readLog(logPath String) String {
 	if !Disk.isFileSync(logPath) { return "" }
-	return Conv.bytesToString(Disk.readFileSync(logPath))
+	return String.fromBytes(Disk.readFileSync(logPath)) or { "" }
 }
 
 func _printLogFile(logPath String) {
@@ -199,7 +199,7 @@ func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowM
 	if tc.expectedOutPath.count == 0 { return true }
 	var expected = ""
 	if Disk.isFileSync(tc.expectedOutPath) {
-		expected = _normalizeOutput(Conv.bytesToString(Disk.readFileSync(tc.expectedOutPath)))
+		expected = _normalizeOutput(String.fromBytes(Disk.readFileSync(tc.expectedOutPath)) or { "" })
 	} else if !allowMissingAsEmpty {
 		print("[\{kindLabel} FAIL] \{tc.displayName} (missing expected output file: \{tc.expectedOutPath})")
 		return false

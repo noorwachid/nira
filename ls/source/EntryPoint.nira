@@ -81,7 +81,7 @@ class _LspServer {
 		var contentLength = -1
 		while true {
 			var lineBytes = IO.readLineSync()
-			var line = Conv.bytesToString(lineBytes)
+			var line = String.fromBytes(lineBytes) or { "" }
 			if line.count == 0 {
 				return null
 			}
@@ -108,7 +108,7 @@ class _LspServer {
 			return null
 		}
 		var bodyBytes = IO.readExactSync(contentLength)
-		var body = Conv.bytesToString(bodyBytes)
+		var body = String.fromBytes(bodyBytes) or { "" }
 		if body.count == 0 {
 			return null
 		}

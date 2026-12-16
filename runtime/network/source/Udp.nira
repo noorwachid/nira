@@ -11,7 +11,7 @@ struct UdpPacket {
 
 	func text() String {
 		if data.count == 0 { return "" }
-		return Conv.bytesToString(data)
+		return String.fromBytes(data) or { "" }
 	}
 }
 

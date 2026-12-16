@@ -367,7 +367,11 @@ static void* g_cached_streams[3] = { NULL, NULL, NULL };
 
 void* nira_io_get_cached_stream(int32_t kind) {
 	if (kind < 0 || kind > 2) return NULL;
-	return g_cached_streams[kind];
+	void* s = g_cached_streams[kind];
+	if (s != NULL) {
+		atomic_fetch_add((_Atomic int64_t*)s, 1);
+	}
+	return s;
 }
 
 void nira_io_set_cached_stream(int32_t kind, void* stream) {

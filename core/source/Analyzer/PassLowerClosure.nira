@@ -71,6 +71,7 @@ class PassLowerClosure {
 	var ctx AnalyzerContext
 	var nextClosureId Int
 	var nextNodeId Int
+	var currentPrefix String
 	var hasAnyCapture Bool
 
 	var idToBinding [Int: _VarBinding]
@@ -90,6 +91,7 @@ class PassLowerClosure {
 	create(ctx AnalyzerContext) {
 		self.nextClosureId = 0
 		self.nextNodeId = 0
+		self.currentPrefix = ""
 		self.hasAnyCapture = false
 		self.idToBinding = [:]
 		self.declToBinding = [:]
@@ -466,7 +468,7 @@ class PassLowerClosure {
 			var info = _ClosureInfo(expr)
 			info.id = nextClosureId
 			nextClosureId += 1
-			info.className = "__Closure_\{info.id}"
+			info.className = if currentPrefix.count > 0: "__Closure_\{currentPrefix}_\{info.id}" else: "__Closure_\{info.id}"
 			info.depth = depth + 1
 			info.parent = curClosure
 			closureMap[nodeKey(expr)] = info
@@ -1491,7 +1493,9 @@ class PassLowerClosure {
 		emittedBoxTypes = [:]
 	}
 
-	func runFiles(roots [Node]) {
+	func runFiles(roots [Node], prefix String = "") {
+		currentPrefix = prefix
+		nextClosureId = 0
 		runOnSources(roots)
 	}
 

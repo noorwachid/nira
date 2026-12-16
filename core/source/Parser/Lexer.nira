@@ -701,7 +701,7 @@ class Lexer {
 
 func lex(content [Byte]) [Token] {
 	var l = Lexer()
-	l.setSource(Conv.bytesToString(content))
+	l.setSource(String.fromBytes(content) or { "" })
 	while l.inBound() {
 		l.parseOne()
 	}

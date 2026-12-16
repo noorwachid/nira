@@ -1,12 +1,3 @@
-func bytesToString(bytes [Byte]) String {
-	if bytes.count == 0 { return "" }
-	return C.pointerToString(C.bytesToPointer(bytes), bytes.count)
-}
-
-func byteToString(b Byte) String {
-	return C.pointerToString(C.addressOf(b), 1)
-}
-
 func parseInt(s String) Int {
 	return nira_conv_parse_int(C.stringToZPointer(s)) as Int
 }
