@@ -10,15 +10,6 @@ x.count
 x.append("!")
 # "hello world!"
 
-x.appendByte('!' as Byte)
-# "hello world!!"
-
-var buf = ByteBuffer(2)
-buf[0] = 'o' as Byte
-buf[1] = 'k' as Byte
-x.appendBytes(buf, 2)
-x.appendByteBuffer(buf)
-
 x.clear()
 # "" (keeps heap capacity for reuse if unique)
 
@@ -33,3 +24,15 @@ x.clear()
 
 "abc".compare("abd")
 # -1
+
+# Byte conversion (UTF-8)
+var bytes = "hello".toBytes()
+var bytes2 = String.toBytes("hello")
+var text = String.fromBytes(bytes) or {
+	print("invalid UTF-8: \{error.message}")
+	return
+}
+var single = String.fromByte('A' as Byte) or {
+	print("invalid UTF-8 byte: \{error.message}")
+	return
+}

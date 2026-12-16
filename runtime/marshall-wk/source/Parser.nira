@@ -165,12 +165,12 @@ class _WkParser {
 			return _fail("expected '\"'")
 		}
 		_pos += 1
-		var out = ""
+		var out [Byte] = []
 		while _pos < _input.count {
 			var b = _input[_pos]
 			_pos += 1
 			if b == '"' {
-				return out
+				return String.fromBytes(out)!
 			}
 			if b == '\\' {
 				if _isAtEnd() {
@@ -179,15 +179,15 @@ class _WkParser {
 				var esc = _input[_pos]
 				_pos += 1
 				if esc == '"' {
-					out.appendByte('"')
+					out.append('"' as Byte)
 				} else if esc == '\\' {
-					out.appendByte('\\')
+					out.append('\\' as Byte)
 				} else if esc == 't' {
-					out.appendByte('\t')
+					out.append('\t' as Byte)
 				} else if esc == 'r' {
-					out.appendByte('\r')
+					out.append('\r' as Byte)
 				} else if esc == 'n' {
-					out.appendByte('\n')
+					out.append('\n' as Byte)
 				} else if esc == 'x' {
 					if _pos + 2 > _input.count {
 						return _fail("incomplete \\x escape")
@@ -195,21 +195,21 @@ class _WkParser {
 					var hi = _parseHexDigit(_input[_pos])!
 					var lo = _parseHexDigit(_input[_pos + 1])!
 					_pos += 2
-					out.appendByte(((hi << 4) | lo) as Byte)
+					out.append(((hi << 4) | lo) as Byte)
 				} else {
 					return _fail("unknown escape character")
 				}
 			} else {
-				out.appendByte(b)
+				out.append(b)
 			}
 		}
 		return _fail("unterminated string")
 	}
 
 	func _parseNumber() Any! {
-		var clean = ""
+		var clean [Byte] = []
 		if _peek() == '-' {
-			clean.appendByte('-')
+			clean.append('-' as Byte)
 			_pos += 1
 		}
 		if _isAtEnd() || !_isDigit(_peek()) {
@@ -219,13 +219,13 @@ class _WkParser {
 			var b = _peek()
 			_pos += 1
 			if b != '\'' {
-				clean.appendByte(b)
+				clean.append(b)
 			}
 		}
 		var isFloat = false
 		if !_isAtEnd() && _peek() == '.' {
 			isFloat = true
-			clean.appendByte('.')
+			clean.append('.' as Byte)
 			_pos += 1
 			if _isAtEnd() || !_isDigit(_peek()) {
 				return _fail("expected digits after '.'")
@@ -234,15 +234,16 @@ class _WkParser {
 				var b = _peek()
 				_pos += 1
 				if b != '\'' {
-					clean.appendByte(b)
+					clean.append(b)
 				}
 			}
 		}
+		var cleanStr = String.fromBytes(clean) or { "" }
 		if isFloat {
-			var v Any = Conv.parseFloat(clean)
+			var v Any = Conv.parseFloat(cleanStr)
 			return v
 		}
-		var v Any = Conv.parseInt(clean)
+		var v Any = Conv.parseInt(cleanStr)
 		return v
 	}
 

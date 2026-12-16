@@ -106,7 +106,8 @@ func resolveHostSync(host String, port Int = 0) [SocketAddress]! {
 			var ipStr = ""
 			var j = i + 2
 			while j < lineEnd {
-				ipStr.appendByte(raw[j])
+				var ch = raw[j]
+				ipStr.append(C.pointerToString(C.addressOf(ch), 1))
 				j += 1
 			}
 			out.append(SocketAddress(ipStr, port, fam))

@@ -8,13 +8,17 @@ func main() {
 	var nested = Disk.joinPath(root, "a/b")
 	assertTrue(Disk.createDirectorySync(nested) && Disk.isDirectorySync(nested) && Disk.existsSync(nested), "createDirectorySync/isDirectorySync")
 
-	# Sync text file read/write
+	# Sync file read/write with String.toBytes / String.fromBytes
 	var f1 = Disk.joinPath(nested, "hello.txt")
 	var payload = "hello disk runtime!"
-	assertTrue(Disk.writeTextFileSync(f1, payload) && Disk.isFileSync(f1), "writeTextFileSync/isFileSync")
+	assertTrue(Disk.writeFileSync(f1, payload.toBytes()) && Disk.isFileSync(f1), "writeFileSync/isFileSync")
 	assertEqInt(Disk.getFileSizeSync(f1), payload.count, "getFileSizeSync")
 	assertTrue(Disk.getModifiedTimeSync(f1) > 0, "getModifiedTimeSync")
-	assertEqString(Disk.readTextFileSync(f1), payload, "readTextFileSync")
+	var readText = String.fromBytes(Disk.readFileSync(f1)) or {
+		fail("fromBytes: \{error.message}")
+		return
+	}
+	assertEqString(readText, payload, "readFileSync")
 
 	# Sync binary file read/write
 	var fBin = Disk.joinPath(nested, "data.bin")
@@ -24,19 +28,23 @@ func main() {
 	assertEqInt(binRead.count, 4, "readFileSync count")
 	assertTrue(binRead[0] == (0x4E as Byte) && binRead[1] == (0x00 as Byte) && binRead[3] == (0x41 as Byte), "readFileSync bytes")
 
-	# Async text write/read (AsyncIO)
+	# Async text-via-bytes write/read (AsyncIO)
 	var fAsyncText = Disk.joinPath(nested, "async.txt")
 	var asyncPayload = "async disk read/write ok!"
-	var wroteText = await Disk.writeTextFile(fAsyncText, asyncPayload) or {
-		fail("writeTextFile: \{error.message}")
+	var wroteText = await Disk.writeFile(fAsyncText, asyncPayload.toBytes()) or {
+		fail("writeFile: \{error.message}")
 		return
 	}
-	assertTrue(wroteText, "writeTextFile")
-	var readBack = await Disk.readTextFile(fAsyncText) or {
-		fail("readTextFile: \{error.message}")
+	assertTrue(wroteText, "writeFile")
+	var readBackBytes = await Disk.readFile(fAsyncText) or {
+		fail("readFile: \{error.message}")
 		return
 	}
-	assertEqString(readBack, asyncPayload, "readTextFile")
+	var readBack = String.fromBytes(readBackBytes) or {
+		fail("fromBytes async: \{error.message}")
+		return
+	}
+	assertEqString(readBack, asyncPayload, "readFile text")
 
 	# Async binary write/read (AsyncIO)
 	var fAsyncBin = Disk.joinPath(nested, "async.bin")

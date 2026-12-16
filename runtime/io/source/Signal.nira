@@ -1,0 +1,116 @@
+enum KernelSignal {
+	interrupt,
+	terminate,
+	hangup,
+	quit,
+	user1,
+	user2,
+	child,
+	pipe,
+	alarm,
+}
+
+class Signal {
+	var _kind KernelSignal
+	var _code Int
+	var _watching Bool
+	var _watchTask Task<Void>?
+
+	var code Int {
+		get { return _code }
+	}
+
+	var kind KernelSignal {
+		get { return _kind }
+	}
+
+	create(kind KernelSignal) {
+		self._kind = kind
+		self._code = nira_signal_number(kind as Int as Int32) as Int
+		self._watching = false
+		self._watchTask = null
+	}
+
+	func _watchLoop(callback (Int) -> Task<Void>) Task<Void> {
+		var fd = nira_signal_watch(_code as Int32) as Int
+		if fd < 0 {
+			_watching = false
+			_watchTask = null
+			return
+		}
+		var buf = ByteBuffer(16)
+		while _watching {
+			var n = await AsyncIO.read(fd, -1, buf) or {
+				break
+			}
+			if !_watching || n <= 0 {
+				break
+			}
+			var bytes = C.pointerToBytes(C.byteBufferToPointer(buf), n)
+			var bi = 0
+			while bi < bytes.count {
+				if !_watching { break }
+				await callback(bytes[bi] as Int) or { }
+				bi += 1
+			}
+		}
+		_watching = false
+		_watchTask = null
+	}
+
+	func on(callback (Int) -> Task<Void>) {
+		if _watching || _code <= 0 {
+			return
+		}
+		_watching = true
+		_watchTask = _watchLoop(callback)
+	}
+
+	func wait() Task<Int> {
+		if _code <= 0 {
+			return Error("invalid signal")
+		}
+		var fd = nira_signal_watch(_code as Int32) as Int
+		if fd < 0 {
+			return IO.ioErrorFromCode("signal watch failed", fd)
+		}
+		var buf = ByteBuffer(16)
+		var n = await AsyncIO.read(fd, -1, buf)!
+		if n <= 0 {
+			return Error("signal watch closed")
+		}
+		var bytes = C.pointerToBytes(C.byteBufferToPointer(buf), n)
+		return bytes[0] as Int
+	}
+
+	func stop() {
+		_watching = false
+		if _watchTask != null {
+			TaskScheduler.cancel(_watchTask)
+			_watchTask = null
+		}
+		if _code > 0 {
+			nira_signal_unwatch(_code as Int32)
+		}
+	}
+
+	func ignore() Bool {
+		if _code <= 0 { return false }
+		return nira_signal_ignore(_code as Int32) == (0 as Int32)
+	}
+
+	func reset() Bool {
+		if _code <= 0 { return false }
+		return nira_signal_reset(_code as Int32) == (0 as Int32)
+	}
+
+	func raise() Bool {
+		if _code <= 0 { return false }
+		return nira_signal_raise(_code as Int32) == (0 as Int32)
+	}
+
+	func send(pid Int) Bool {
+		if _code <= 0 || pid <= 0 { return false }
+		return nira_signal_send(pid as Int32, _code as Int32) == (0 as Int32)
+	}
+}

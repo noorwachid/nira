@@ -206,7 +206,7 @@ func lspSanitizeIncompleteText(text String) String {
 				out.append(line)
 			}
 			if i < text.count {
-				out.appendByte('\n')
+				out.append("\n")
 			}
 			lineStart = i + 1
 		}

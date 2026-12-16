@@ -201,3 +201,18 @@ int32_t nira_disk_dir_next(void* handle, uint8_t* nameBuf, int32_t maxLen) {
 void nira_disk_dir_close(void* handle) {
 	if (handle) closedir((DIR*)handle);
 }
+
+int64_t nira_disk_open_file(uint8_t* path, int32_t flags) {
+	if (!path || !path[0]) return -1;
+	int rd = (flags & 1) != 0;
+	int wr = (flags & 2) != 0;
+	int oflags = (rd && wr) ? O_RDWR : (wr ? O_WRONLY : O_RDONLY);
+	if (flags & 4) oflags |= O_CREAT;
+	if (flags & 8) oflags |= O_APPEND;
+	if (flags & 16) oflags |= O_TRUNC;
+	return (int64_t)open((const char*)path, oflags, 0644);
+}
+
+void nira_disk_close_file(int64_t handle) {
+	if (handle >= 0) close((int)handle);
+}

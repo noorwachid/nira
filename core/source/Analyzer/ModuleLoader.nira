@@ -33,7 +33,8 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 		while k < settled.count {
 			var sp = specs[idx + k]
 			var bytes = settled[k].value or {
-				IO.writeStderrTextSync("error: \{error.message}\n")
+				var errMsg = "error: \{error.message}\n"
+				IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
 				results.append(ModuleSourceInput(sp.filePath, null, sp.modulePath))
 				k += 1
 				continue

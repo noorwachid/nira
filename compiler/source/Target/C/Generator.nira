@@ -18,10 +18,6 @@ class _StringBuf {
 	func append(x String) {
 		s.append(x)
 	}
-
-	func appendByte(b Byte) {
-		s.appendByte(b)
-	}
 }
 
 class _BoolSet {
@@ -126,6 +122,9 @@ class _CGen {
 	var curCanThrow Bool
 	var inTopLevelMain Bool
 	var emittedCToBytes Bool
+	var emittedStringToBytes Bool
+	var emittedStringFromByte Bool
+	var emittedStringFromBytes Bool
 	var emittedCBytesPointer Bool
 	var loopStack [_LoopLabels]
 	var enumMemberToFull [String: String]
@@ -188,6 +187,9 @@ class _CGen {
 		self.curCanThrow = false
 		self.inTopLevelMain = false
 		self.emittedCToBytes = false
+		self.emittedStringToBytes = false
+		self.emittedStringFromByte = false
+		self.emittedStringFromBytes = false
 		self.emittedCBytesPointer = false
 		self.loopStack = []
 		self.enumMemberToFull = [:]
@@ -1398,7 +1400,8 @@ class _CGen {
 				if tt.elements[i].name.count > 0 {
 					fn.append(tt.elements[i].name)
 				} else {
-					fn.appendByte((('a' as Int) + i) as Byte)
+					var ch = (('a' as Int) + i) as Byte
+					fn.append(C.pointerToString(C.addressOf(ch), 1))
 				}
 				emitHashKeyCode(buf, tt.elements[i].elemType, "(\{varExpr}.\{fn})", depth + i + 1)
 				i += 1
@@ -1463,7 +1466,8 @@ class _CGen {
 				if tt.elements[i].name.count > 0 {
 					fn.append(tt.elements[i].name)
 				} else {
-					fn.appendByte((('a' as Int) + i) as Byte)
+					var ch = (('a' as Int) + i) as Byte
+					fn.append(C.pointerToString(C.addressOf(ch), 1))
 				}
 				res.append(emitKeyEqExpr(tt.elements[i].elemType, "\{aExpr}.\{fn}", "\{bExpr}.\{fn}"))
 				i += 1
@@ -1568,7 +1572,8 @@ class _CGen {
 				if tt.elements[i].name.count > 0 {
 					fn.append(tt.elements[i].name)
 				} else {
-					fn.appendByte((('a' as Int) + i) as Byte)
+					var ch = (('a' as Int) + i) as Byte
+					fn.append(C.pointerToString(C.addressOf(ch), 1))
 				}
 				outTypes.append("    \{cDeclVar(tt.elements[i].elemType, fn)};\n")
 				i += 1
@@ -1959,7 +1964,10 @@ class _CGen {
 				if isManagedType(tt.elements[i].elemType) {
 					var fn = "Nr_"
 					if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
-					else { fn.appendByte((('a' as Int) + i) as Byte) }
+					else {
+						var ch = (('a' as Int) + i) as Byte
+						fn.append(C.pointerToString(C.addressOf(ch), 1))
+					}
 					typeHelpers.append("    \{emitReleaseStmt(tt.elements[i].elemType, "_self->\{fn}")}\n")
 				}
 				i -= 1
@@ -1972,7 +1980,10 @@ class _CGen {
 				if isManagedType(tt.elements[i].elemType) {
 					var fn = "Nr_"
 					if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
-					else { fn.appendByte((('a' as Int) + i) as Byte) }
+					else {
+						var ch = (('a' as Int) + i) as Byte
+						fn.append(C.pointerToString(C.addressOf(ch), 1))
+					}
 					var fld = "_v.\{fn}"
 					typeHelpers.append("    \{fld} = \{emitRetainExpr(tt.elements[i].elemType, fld)};\n")
 				}
@@ -3724,12 +3735,12 @@ class _CGen {
 			else if b == '"' { res.append("\\\"") }
 			else if b == '\0' { res.append("\\0") }
 			else if (b as Int) >= 32 && (b as Int) < 127 {
-				res.appendByte(b)
+				res.append(s.slice(i, 1))
 			} else {
 				var bi = (b as Int) & 255
 				res.append("\\x")
-				res.appendByte(hexDigits[(bi >> 4) & 15])
-				res.appendByte(hexDigits[bi & 15])
+				res.append(hexDigits.slice((bi >> 4) & 15, 1))
+				res.append(hexDigits.slice(bi & 15, 1))
 			}
 			i += 1
 		}
@@ -4046,13 +4057,6 @@ class _CGen {
 			}
 			return "(\{emitExpr(expr.left)} \{opStr} \{emitExpr(expr.right)})"
 		} else if expr is MemberAccess {
-			if expr.target is MemberAccess && expr.target.target is ID && expr.target.target.symbol == "AsyncIO" && expr.target.member == "Mode" {
-				if expr.member == "read" { return "0" }
-				if expr.member == "write" { return "1" }
-				if expr.member == "create" { return "2" }
-				if expr.member == "append" { return "3" }
-				if expr.member == "truncate" { return "4" }
-			}
 			var mc = tryExtractModuleChain(expr.target)
 			if mc.ok {
 				return mangleSymbol(mc.items, expr.member)
@@ -4087,13 +4091,6 @@ class _CGen {
 					if enumMemberToFull.has(sKey) { return enumMemberToFull[sKey] }
 					if tName == "TaskStatus" {
 						return "Nr_TaskStatus_\{expr.member}"
-					}
-					if tName == "AsyncIO" {
-						if expr.member == "Read" { return "0" }
-						if expr.member == "Write" { return "1" }
-						if expr.member == "Create" { return "2" }
-						if expr.member == "Append" { return "3" }
-						if expr.member == "Truncate" { return "4" }
 					}
 				}
 			}
@@ -4630,6 +4627,84 @@ class _CGen {
 
 		# 5. MemberAccess calls
 		if baseCallee is MemberAccess {
+			if baseCallee.target is ID && baseCallee.target.symbol == "String" {
+				if baseCallee.member == "fromByte" && c.args.count == 1 {
+					var resCType = cType(ErrorType(UnitType("String")))
+					if !emittedStringFromByte {
+						emittedStringFromByte = true
+						extraProtos.append("static \{resCType} NrxStringFromByte(Nr_Byte b);\n")
+						extraHelpers.append("static \{resCType} NrxStringFromByte(Nr_Byte b) {\n")
+						extraHelpers.append("    if ((uint8_t)b > 0x7F) {\n")
+						extraHelpers.append("        return (\{resCType}){ .is_error = 1, .error = Nrn_Error(NrxString(\"invalid UTF-8 byte\")) };\n")
+						extraHelpers.append("    }\n")
+						extraHelpers.append("    char ch = (char)b;\n")
+						extraHelpers.append("    return (\{resCType}){ .is_error = 0, .value = NrxInlineString(&ch, 1) };\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxStringFromByte(\{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "fromBytes" && c.args.count == 1 {
+					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					var resCType = cType(ErrorType(UnitType("String")))
+					if !emittedStringFromBytes {
+						emittedStringFromBytes = true
+						extraProtos.append("static \{resCType} NrxStringFromBytes(NrA4Byte bytes);\n")
+						extraHelpers.append("static bool NrxIsValidUtf8(const uint8_t* p, Nr_Int len) {\n")
+						extraHelpers.append("    Nr_Int i = 0;\n")
+						extraHelpers.append("    while (i < len) {\n")
+						extraHelpers.append("        uint8_t b = p[i];\n")
+						extraHelpers.append("        if (b <= 0x7F) { i += 1; continue; }\n")
+						extraHelpers.append("        if (b >= 0xC2 && b <= 0xDF) {\n")
+						extraHelpers.append("            if (i + 1 >= len || (p[i+1] & 0xC0) != 0x80) return false;\n")
+						extraHelpers.append("            i += 2;\n")
+						extraHelpers.append("        } else if (b >= 0xE0 && b <= 0xEF) {\n")
+						extraHelpers.append("            if (i + 2 >= len) return false;\n")
+						extraHelpers.append("            uint8_t b1 = p[i+1], b2 = p[i+2];\n")
+						extraHelpers.append("            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return false;\n")
+						extraHelpers.append("            if ((b == 0xE0 && b1 < 0xA0) || (b == 0xED && b1 >= 0xA0)) return false;\n")
+						extraHelpers.append("            i += 3;\n")
+						extraHelpers.append("        } else if (b >= 0xF0 && b <= 0xF4) {\n")
+						extraHelpers.append("            if (i + 3 >= len) return false;\n")
+						extraHelpers.append("            uint8_t b1 = p[i+1], b2 = p[i+2], b3 = p[i+3];\n")
+						extraHelpers.append("            if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return false;\n")
+						extraHelpers.append("            if ((b == 0xF0 && b1 < 0x90) || (b == 0xF4 && b1 > 0x8F)) return false;\n")
+						extraHelpers.append("            i += 4;\n")
+						extraHelpers.append("        } else {\n")
+						extraHelpers.append("            return false;\n")
+						extraHelpers.append("        }\n")
+						extraHelpers.append("    }\n")
+						extraHelpers.append("    return true;\n")
+						extraHelpers.append("}\n\n")
+						extraHelpers.append("static \{resCType} NrxStringFromBytes(NrA4Byte bytes) {\n")
+						extraHelpers.append("    Nr_Int len = (bytes.heap) ? (Nr_Int)bytes.heap->count : 0;\n")
+						extraHelpers.append("    if (len == 0) return (\{resCType}){ .is_error = 0, .value = NrxInlineString(NULL, 0) };\n")
+						extraHelpers.append("    const uint8_t* ptr = (const uint8_t*)bytes.heap->items;\n")
+						extraHelpers.append("    if (!NrxIsValidUtf8(ptr, len)) {\n")
+						extraHelpers.append("        return (\{resCType}){ .is_error = 1, .error = Nrn_Error(NrxString(\"invalid UTF-8\")) };\n")
+						extraHelpers.append("    }\n")
+						extraHelpers.append("    return (\{resCType}){ .is_error = 0, .value = NrxInlineString((const char*)ptr, len) };\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxStringFromBytes(\{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "toBytes" && c.args.count == 1 {
+					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					if !emittedStringToBytes {
+						emittedStringToBytes = true
+						extraProtos.append("static NrA4Byte NrxStringToBytes(Nr_String s);\n")
+						extraHelpers.append("static NrA4Byte NrxStringToBytes(Nr_String s) {\n")
+						extraHelpers.append("    Nr_Int len = NrxStringCount(s);\n")
+						extraHelpers.append("    NrA4Byte res = { NULL };\n")
+						extraHelpers.append("    if (len <= 0) return res;\n")
+						extraHelpers.append("    res.heap = NrxHeapA4Byte_alloc((uint64_t)len);\n")
+						extraHelpers.append("    NrxStringCopyBytes((char*)res.heap->items, &s, len);\n")
+						extraHelpers.append("    res.heap->count = (uint64_t)len;\n")
+						extraHelpers.append("    return res;\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxStringToBytes(\{emitExpr(c.args[0])})"
+				}
+			}
 			if baseCallee.target is ID && baseCallee.target.symbol == "AsyncIO" {
 				if baseCallee.member == "read" && c.args.count == 3 {
 					var taskPtrC = cType(c.type)
@@ -4808,15 +4883,6 @@ class _CGen {
 				if baseCallee.member == "append" && c.args.count == 1 {
 					return emitStringMutHelper("NrxStringAppend", baseCallee.target, ", Nr_String other", "other", emitExpr(c.args[0]), c.isUniqueTarget)
 				}
-				if baseCallee.member == "appendByte" && c.args.count == 1 {
-					return emitStringMutHelper("NrxStringAppendByte", baseCallee.target, ", Nr_Byte b", "b", emitExpr(c.args[0]), c.isUniqueTarget)
-				}
-				if baseCallee.member == "appendBytes" && c.args.count == 2 {
-					return emitStringMutHelper("NrxStringAppendBytes", baseCallee.target, ", Nr_ByteBuffer* buf, Nr_Int cnt", "buf, cnt", "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", c.isUniqueTarget)
-				}
-				if baseCallee.member == "appendByteBuffer" && c.args.count == 1 {
-					return emitStringMutHelper("NrxStringAppendByteBuffer", baseCallee.target, ", Nr_ByteBuffer* buf", "buf", emitExpr(c.args[0]), c.isUniqueTarget)
-				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
 					return emitStringMutHelper("NrxStringClear", baseCallee.target, "", "", "", c.isUniqueTarget)
 				}
@@ -4831,6 +4897,23 @@ class _CGen {
 				}
 				if baseCallee.member == "compare" && c.args.count == 1 {
 					return "NrxStringCompare(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
+				}
+				if baseCallee.member == "toBytes" && c.args.count == 0 {
+					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					if !emittedStringToBytes {
+						emittedStringToBytes = true
+						extraProtos.append("static NrA4Byte NrxStringToBytes(Nr_String s);\n")
+						extraHelpers.append("static NrA4Byte NrxStringToBytes(Nr_String s) {\n")
+						extraHelpers.append("    Nr_Int len = NrxStringCount(s);\n")
+						extraHelpers.append("    NrA4Byte res = { NULL };\n")
+						extraHelpers.append("    if (len <= 0) return res;\n")
+						extraHelpers.append("    res.heap = NrxHeapA4Byte_alloc((uint64_t)len);\n")
+						extraHelpers.append("    NrxStringCopyBytes((char*)res.heap->items, &s, len);\n")
+						extraHelpers.append("    res.heap->count = (uint64_t)len;\n")
+						extraHelpers.append("    return res;\n")
+						extraHelpers.append("}\n\n")
+					}
+					return "NrxStringToBytes(\{emitExpr(baseCallee.target)})"
 				}
 			}
 
@@ -4962,30 +5045,6 @@ class _CGen {
 				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
 					return emitArrMutHelper(arrM, baseCallee.target, tt, "_clear", "", "", "", c.isUniqueTarget)
-				}
-				if baseCallee.member == "appendBytes" && c.args.count == 2 {
-					if isSubscriptBasedLValue(baseCallee.target) {
-						return "NrxStringAppendBytes(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
-					}
-					if isAddressableLValue(baseCallee.target) {
-						return "NrxStringAppendBytes(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
-					}
-					var hName = "NryStrappbs_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf, Nr_Int cnt) { NrxStringAppendBytes(&s, buf, cnt); Nrrr6String(s); }\n\n")
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
-				}
-				if baseCallee.member == "appendByteBuffer" && c.args.count == 1 {
-					if isSubscriptBasedLValue(baseCallee.target) {
-						return "NrxStringAppendByteBuffer(&(\{emitMutLValueExpr(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					if isAddressableLValue(baseCallee.target) {
-						return "NrxStringAppendByteBuffer(&(\{emitLValue(baseCallee.target)}), \{emitExpr(c.args[0])})"
-					}
-					var hName = "NryStrappbb_\{nextTmp()}"
-					extraProtos.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf);\n")
-					extraHelpers.append("static void \{hName}(Nr_String s, Nr_ByteBuffer* buf) { NrxStringAppendByteBuffer(&s, buf); Nrrr6String(s); }\n\n")
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"

@@ -17,4 +17,6 @@ foreign C {
 	func nira_disk_dir_open(path C.Pointer<Byte>) C.AnyPointer
 	func nira_disk_dir_next(handle C.AnyPointer, nameBuf C.Pointer<Byte>, maxLen Int32) Int32
 	func nira_disk_dir_close(handle C.AnyPointer)
+	func nira_disk_open_file(path C.Pointer<Byte>, flags Int32) Int64
+	func nira_disk_close_file(handle Int64)
 }

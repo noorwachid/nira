@@ -53,7 +53,7 @@ struct PackageSourceFile {
 }
 
 func toKebabCase(name String) String {
-	var out = ""
+	var out [Byte] = []
 	var i = 0
 	while i < name.count {
 		var b = name[i]
@@ -61,18 +61,19 @@ func toKebabCase(name String) String {
 			if i > 0 {
 				var prev = name[i - 1]
 				if prev != '-' && prev != '_' && prev != '.' && !(prev >= 'A' && prev <= 'Z') {
-					out.appendByte('-')
+					out.append('-' as Byte)
 				}
 			}
-			out.appendByte(((b as Int) + 32) as Byte)
+			out.append(((b as Int) + 32) as Byte)
 		} else if b == '_' || b == '.' {
-			out.appendByte('-')
+			out.append('-' as Byte)
 		} else {
-			out.appendByte(b)
+			out.append(b)
 		}
 		i += 1
 	}
-	return out
+	if out.count == 0 { return "" }
+	return C.pointerToString(C.bytesToPointer(out), out.count)
 }
 
 func _readStringList(val Any) [String] {
@@ -108,7 +109,8 @@ func joinPackagePath(baseDir String, rel String) String {
 }
 
 func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
-	var text = Disk.readTextFileSync(wkPath)
+	var rawBytes = Disk.readFileSync(wkPath)
+	var text = if rawBytes.count > 0: C.pointerToString(C.bytesToPointer(rawBytes), rawBytes.count) else: ""
 	if text.count == 0 {
 		return Error("cannot read package file: \{wkPath}")
 	}
@@ -425,7 +427,8 @@ func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
 		}
 		var fullPath = joinPackagePath(manifest.packageDir, srcEntry)
 		if Disk.isDirectorySync(fullPath) {
-			IO.writeStderrTextSync("error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n")
+			var errMsg = "error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n"
+			IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
 			continue
 		}
 		if fullPath.endsWith(".nira") {
@@ -438,7 +441,8 @@ func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
 
 func loadVendorCache(cachePath String) [String: String] {
 	var out [String: String] = [:]
-	var text = Disk.readTextFileSync(cachePath)
+	var rawBytes = Disk.readFileSync(cachePath)
+	var text = if rawBytes.count > 0: C.pointerToString(C.bytesToPointer(rawBytes), rawBytes.count) else: ""
 	if text.count == 0 { return out }
 	var doc = Marshall.Wk.parse(text) or {
 		return out
@@ -463,7 +467,7 @@ func saveVendorCache(cachePath String, cache [String: String]) {
 	var text = Marshall.Wk.compose(m, true) or {
 		return
 	}
-	Disk.writeTextFileSync(cachePath, text)
+	Disk.writeFileSync(cachePath, C.pointerToBytes(C.stringToPointer(text), text.count))
 }
 
 func scanRepositoriesForVendors(repoDirs [String], vendorCache [String: String]) [String: String] {

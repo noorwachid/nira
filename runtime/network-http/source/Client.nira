@@ -45,7 +45,7 @@ func _buildHttp1RequestHead(parsed ParsedUrl, method String, headers [Header], b
 
 func _fetchH1Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
 	var head = _buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	tcp.writeTextSync(head)!
+	tcp.writeSync(head.toBytes())!
 	if bodyBytes.count > 0 {
 		tcp.writeAllSync(bodyBytes)!
 	}
@@ -84,7 +84,7 @@ func _fetchH1Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, hea
 
 func _fetchH1Tls(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
 	var head = _buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	tls.writeTextSync(head)!
+	tls.writeSync(head.toBytes())!
 	if bodyBytes.count > 0 {
 		tls.writeAllSync(bodyBytes)!
 	}
@@ -300,7 +300,7 @@ func fetchSync(url String, options FetchOptions = (:)) HttpResponse! {
 
 func _fetchH1TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
 	var head = Network.Http._buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	await tcp.writeText(head)!
+	await tcp.write(head.toBytes())!
 	if bodyBytes.count > 0 {
 		await tcp.writeAll(bodyBytes)!
 	}
@@ -339,7 +339,7 @@ func _fetchH1TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 
 func _fetchH1TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
 	var head = Network.Http._buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	await tls.writeText(head)!
+	await tls.write(head.toBytes())!
 	if bodyBytes.count > 0 {
 		await tls.writeAll(bodyBytes)!
 	}

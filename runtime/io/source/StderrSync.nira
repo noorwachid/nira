@@ -1,8 +1,3 @@
-func writeStderrSync(data [Byte]) Int! {
+func writeErrorSync(data [Byte]) Int! {
 	return IO.stderr().writeSync(data)!
-}
-
-func writeStderrTextSync(text String) {
-	if text.count == 0 { return }
-	nira_io_write_stderr(C.stringToPointer(text), text.count as Int64)
 }

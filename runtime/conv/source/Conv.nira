@@ -4,9 +4,7 @@ func bytesToString(bytes [Byte]) String {
 }
 
 func byteToString(b Byte) String {
-	var out = ""
-	out.appendByte(b)
-	return out
+	return C.pointerToString(C.addressOf(b), 1)
 }
 
 func parseInt(s String) Int {

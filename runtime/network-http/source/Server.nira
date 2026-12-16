@@ -178,7 +178,7 @@ class HttpServer {
 		parser.close()
 
 		var resp = handler(req)
-		tcp.writeTextSync(_buildHttp1ResponseHead(resp))!
+		tcp.writeSync(_buildHttp1ResponseHead(resp).toBytes())!
 		if resp.body.count > 0 {
 			tcp.writeAllSync(resp.body)!
 		}
@@ -271,7 +271,7 @@ class HttpServer {
 		parser.close()
 
 		var resp = handler(req)
-		tls.writeTextSync(_buildHttp1ResponseHead(resp))!
+		tls.writeSync(_buildHttp1ResponseHead(resp).toBytes())!
 		if resp.body.count > 0 {
 			tls.writeAllSync(resp.body)!
 		}
@@ -394,7 +394,7 @@ class HttpServer {
 		parser.close()
 
 		var resp = handler.handle(req)
-		await tcp.writeText(Network.Http._buildHttp1ResponseHead(resp))!
+		await tcp.write(Network.Http._buildHttp1ResponseHead(resp).toBytes())!
 		if resp.body.count > 0 {
 			await tcp.writeAll(resp.body)!
 		}
@@ -487,7 +487,7 @@ class HttpServer {
 		parser.close()
 
 		var resp = handler.handle(req)
-		await tls.writeText(Network.Http._buildHttp1ResponseHead(resp))!
+		await tls.write(Network.Http._buildHttp1ResponseHead(resp).toBytes())!
 		if resp.body.count > 0 {
 			await tls.writeAll(resp.body)!
 		}

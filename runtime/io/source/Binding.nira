@@ -37,6 +37,13 @@ foreign C {
 	) Int64
 	func nira_process_wait(pid Int32, noHang Int32, outExitCode C.Pointer<Int32>) Int32
 	func nira_process_kill(pid Int32, sig Int32) Int32
+	func nira_signal_number(kind Int32) Int32
+	func nira_signal_watch(sig Int32) Int64
+	func nira_signal_unwatch(sig Int32)
+	func nira_signal_ignore(sig Int32) Int32
+	func nira_signal_reset(sig Int32) Int32
+	func nira_signal_raise(sig Int32) Int32
+	func nira_signal_send(pid Int32, sig Int32) Int32
 }
 
 func packArgStrings(args [String]) [Byte] {
@@ -55,9 +62,9 @@ func packArgStrings(args [String]) [Byte] {
 	return packed
 }
 
-func readAndFreeBytes(ptr C.Pointer<Byte>, len Int) String {
-	if ptr == null { return "" }
-	var out = C.pointerToString(ptr, len)
+func readAndFreeBytes(ptr C.Pointer<Byte>, len Int) [Byte] {
+	if ptr == null { return [] }
+	var out = C.pointerToBytes(ptr, len)
 	nira_io_free(ptr as C.AnyPointer)
 	return out
 }

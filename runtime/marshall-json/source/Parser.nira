@@ -132,18 +132,17 @@ class _JsonParser {
 		return _fail("invalid hex digit in unicode escape")
 	}
 
-	func _appendUtf8(out String, code Int) String {
+	func _appendUtf8(out [Byte], code Int) {
 		if code <= 127 {
-			out.appendByte(code as Byte)
+			out.append(code as Byte)
 		} else if code <= 2047 {
-			out.appendByte((192 | (code >> 6)) as Byte)
-			out.appendByte((128 | (code & 63)) as Byte)
+			out.append((192 | (code >> 6)) as Byte)
+			out.append((128 | (code & 63)) as Byte)
 		} else {
-			out.appendByte((224 | (code >> 12)) as Byte)
-			out.appendByte((128 | ((code >> 6) & 63)) as Byte)
-			out.appendByte((128 | (code & 63)) as Byte)
+			out.append((224 | (code >> 12)) as Byte)
+			out.append((128 | ((code >> 6) & 63)) as Byte)
+			out.append((128 | (code & 63)) as Byte)
 		}
-		return out
 	}
 
 	func _parseStringRaw() String! {
@@ -151,12 +150,12 @@ class _JsonParser {
 			return _fail("expected '\"'")
 		}
 		_pos += 1
-		var out = ""
+		var out [Byte] = []
 		while _pos < _input.count {
 			var b = _input[_pos]
 			_pos += 1
 			if b == '"' {
-				return out
+				return String.fromBytes(out)!
 			}
 			if b == '\\' {
 				if _isAtEnd() {
@@ -165,21 +164,21 @@ class _JsonParser {
 				var esc = _input[_pos]
 				_pos += 1
 				if esc == '"' {
-					out.appendByte('"')
+					out.append('"' as Byte)
 				} else if esc == '\\' {
-					out.appendByte('\\')
+					out.append('\\' as Byte)
 				} else if esc == '/' {
-					out.appendByte('/')
+					out.append('/' as Byte)
 				} else if esc == 'b' {
-					out.appendByte(8 as Byte)
+					out.append(8 as Byte)
 				} else if esc == 'f' {
-					out.appendByte(12 as Byte)
+					out.append(12 as Byte)
 				} else if esc == 'n' {
-					out.appendByte('\n')
+					out.append('\n' as Byte)
 				} else if esc == 'r' {
-					out.appendByte('\r')
+					out.append('\r' as Byte)
 				} else if esc == 't' {
-					out.appendByte('\t')
+					out.append('\t' as Byte)
 				} else if esc == 'u' {
 					if _pos + 4 > _input.count {
 						return _fail("incomplete unicode escape")
@@ -190,14 +189,14 @@ class _JsonParser {
 					var d3 = _parseHexDigit(_input[_pos + 3])!
 					_pos += 4
 					var code = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3
-					out = _appendUtf8(out, code)
+					_appendUtf8(out, code)
 				} else {
 					return _fail("unknown escape character")
 				}
 			} else if (b as Int) < 32 {
 				return _fail("unescaped control character in string")
 			} else {
-				out.appendByte(b)
+				out.append(b)
 			}
 		}
 		return _fail("unterminated string")

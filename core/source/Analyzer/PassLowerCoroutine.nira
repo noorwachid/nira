@@ -297,6 +297,12 @@ class PassLowerCoroutine {
 				node.parts[i] = _rewriteVarsAndErrors(node.parts[i], fieldNames, smType) as Node
 				i += 1
 			}
+		} else if node is TupleLiteral {
+			var i = 0
+			while i < node.entries.count {
+				node.entries[i].value = _rewriteVarsAndErrors(node.entries[i].value, fieldNames, smType) as Node
+				i += 1
+			}
 		}
 		return node
 	}

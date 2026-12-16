@@ -243,14 +243,6 @@ class TlsStream {
 		return C.pointerToBytes(ptr, n as Int)
 	}
 
-	func readTextSync(maxBytes Int = 4096) String! {
-		var data = readSync(maxBytes)!
-		if data.count == 0 {
-			return ""
-		}
-		return Conv.bytesToString(data)
-	}
-
 	func writeSync(data [Byte]) Int! {
 		if isClosed() {
 			return TlsError("TLS stream is closed")
@@ -259,20 +251,6 @@ class TlsStream {
 			return 0
 		}
 		var n = nira_tls_write(sslHandle, C.bytesToPointer(data), data.count as Int64)
-		if n < (0 as Int64) {
-			return lastTlsError("TLS write failed")
-		}
-		return n as Int
-	}
-
-	func writeTextSync(text String) Int! {
-		if isClosed() {
-			return TlsError("TLS stream is closed")
-		}
-		if text.count == 0 {
-			return 0
-		}
-		var n = nira_tls_write(sslHandle, C.stringToPointer(text), text.count as Int64)
 		if n < (0 as Int64) {
 			return lastTlsError("TLS write failed")
 		}
@@ -328,14 +306,6 @@ class TlsStream {
 		return empty
 	}
 
-	func readText(maxBytes Int = 4096) Task<String> {
-		var data = await self.read(maxBytes)!
-		if data.count == 0 {
-			return ""
-		}
-		return Conv.bytesToString(data)
-	}
-
 	func write(data [Byte]) Task<Int> {
 		if self.isClosed() {
 			return Error("TLS stream is closed")
@@ -344,25 +314,6 @@ class TlsStream {
 			return 0
 		}
 		var n = nira_tls_bio_write(self.sslHandle, C.bytesToPointer(data), data.count as Int64)
-		var out = self.drainBioOutgoing()
-		if out.count > 0 {
-			await self.stream.writeAll(out)!
-		}
-		if n < (0 as Int64) {
-			var err = Network.Tls.lastTlsError("TLS write failed")
-			return Error(err.message)
-		}
-		return n as Int
-	}
-
-	func writeText(text String) Task<Int> {
-		if self.isClosed() {
-			return Error("TLS stream is closed")
-		}
-		if text.count == 0 {
-			return 0
-		}
-		var n = nira_tls_bio_write(self.sslHandle, C.stringToPointer(text), text.count as Int64)
 		var out = self.drainBioOutgoing()
 		if out.count > 0 {
 			await self.stream.writeAll(out)!

@@ -30,10 +30,8 @@ func testBasicAndQuotes() {
 }
 
 func testCustomDelimiterAndBom() {
-	var bom = ""
-	bom.appendByte(0xEF as Byte)
-	bom.appendByte(0xBB as Byte)
-	bom.appendByte(0xBF as Byte)
+	var bomBytes [Byte] = [0xEF as Byte, 0xBB as Byte, 0xBF as Byte]
+	var bom = String.fromBytes(bomBytes) or { fail("bom"); return }
 	bom.append("a;b;c\n1;\"x;y\";3")
 
 	var rows = parse(bom, ';') or {

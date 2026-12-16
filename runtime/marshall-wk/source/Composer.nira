@@ -11,40 +11,46 @@ class _WkComposer {
 		var spaces = depth * _indentSize
 		var i = 0
 		while i < spaces {
-			buf.appendByte(' ')
+			buf.append(" ")
 			i += 1
 		}
 		return buf
 	}
 
 	func _escapeString(s String) String {
-		var out = "\""
+		var out [Byte] = ['"' as Byte]
 		var hex = "0123456789abcdef"
 		var i = 0
 		while i < s.count {
 			var b = s[i]
 			if b == '"' {
-				out.append("\\\"")
+				out.append('\\' as Byte)
+				out.append('"' as Byte)
 			} else if b == '\\' {
-				out.append("\\\\")
+				out.append('\\' as Byte)
+				out.append('\\' as Byte)
 			} else if b == '\n' {
-				out.append("\\n")
+				out.append('\\' as Byte)
+				out.append('n' as Byte)
 			} else if b == '\r' {
-				out.append("\\r")
+				out.append('\\' as Byte)
+				out.append('r' as Byte)
 			} else if b == '\t' {
-				out.append("\\t")
+				out.append('\\' as Byte)
+				out.append('t' as Byte)
 			} else if (b as Int) < 32 {
 				var code = b as Int
-				out.append("\\x")
-				out.appendByte(hex[(code >> 4) & 15])
-				out.appendByte(hex[code & 15])
+				out.append('\\' as Byte)
+				out.append('x' as Byte)
+				out.append(hex[(code >> 4) & 15])
+				out.append(hex[code & 15])
 			} else {
-				out.appendByte(b)
+				out.append(b)
 			}
 			i += 1
 		}
-		out.appendByte('"')
-		return out
+		out.append('"' as Byte)
+		return String.fromBytes(out) or { "\"\"" }
 	}
 
 	func _isIdent(s String) Bool {
@@ -89,12 +95,12 @@ class _WkComposer {
 				return "[]"
 			}
 			var out = "["
-			if _pretty { out.appendByte('\n') }
+			if _pretty { out.append("\n") }
 			var i = 0
 			while i < value.count {
 				if i > 0 {
-					out.appendByte(',')
-					if _pretty { out.appendByte('\n') }
+					out.append(",")
+					if _pretty { out.append("\n") }
 				}
 				if _pretty {
 					out = _appendIndent(out, depth + 1)
@@ -104,10 +110,10 @@ class _WkComposer {
 				i += 1
 			}
 			if _pretty {
-				out.appendByte('\n')
+				out.append("\n")
 				out = _appendIndent(out, depth)
 			}
-			out.appendByte(']')
+			out.append("]")
 			return out
 		}
 		if value is [String: Any] {
@@ -125,13 +131,13 @@ class _WkComposer {
 			var openCh = if allIdent: "(" else: "{"
 			var closeCh = if allIdent: ")" else: "}"
 			var out = openCh
-			if _pretty { out.appendByte('\n') }
+			if _pretty { out.append("\n") }
 			var i = 0
 			while i < keys.count {
 				var k = keys[i]
 				if i > 0 {
-					out.appendByte(',')
-					if _pretty { out.appendByte('\n') }
+					out.append(",")
+					if _pretty { out.append("\n") }
 				}
 				if _pretty {
 					out = _appendIndent(out, depth + 1)
@@ -144,14 +150,14 @@ class _WkComposer {
 				if _pretty {
 					out.append(": ")
 				} else {
-					out.appendByte(':')
+					out.append(":")
 				}
 				var valStr = _composeValue(value[k], depth + 1)!
 				out.append(valStr)
 				i += 1
 			}
 			if _pretty {
-				out.appendByte('\n')
+				out.append("\n")
 				out = _appendIndent(out, depth)
 			}
 			out.append(closeCh)

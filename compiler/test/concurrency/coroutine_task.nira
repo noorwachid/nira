@@ -8,24 +8,8 @@ func coroutine(label String, log [String]) Task<Void> {
 }
 
 func readFileTask(path String) Task<String> {
-	var handle = AsyncIO.open(path, [.read])
-	if handle < 0 {
-		return Error("failed to open \{path}")
-	}
-	var buffer = ByteBuffer(16)
-	var content = ""
-	var offset = 0
-
-	while true {
-		var readCount = await AsyncIO.read(handle, offset, buffer)!
-		if readCount == 0 {
-			break
-		}
-		offset += readCount
-		content.appendByteBuffer(buffer)
-	}
-	AsyncIO.close(handle)
-	return content
+	var bytes = await Disk.readFile(path)!
+	return String.fromBytes(bytes)!
 }
 
 func heavyCompute() Int {
@@ -54,7 +38,7 @@ func main() {
 	assertTrue(coA.status == TaskStatus.completed, "coA status completed")
 
 	var tmpPath = "/tmp/nira_asyncio_unit_test.txt"
-	Disk.writeTextFileSync(tmpPath, "hello asyncio world!")
+	Disk.writeFileSync(tmpPath, "hello asyncio world!".toBytes())
 
 	var readTask = readFileTask(tmpPath)
 	var content = await readTask or {

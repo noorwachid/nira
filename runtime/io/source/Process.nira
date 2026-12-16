@@ -1,4 +1,9 @@
-import Conv
+typealias ProcessOptions = (
+	inputStream [Byte] = [],
+	onOutputStream (([Byte]) -> Task<Void>)? = null,
+	onErrorStream (([Byte]) -> Task<Void>)? = null,
+	onExit ((Int) -> Task<Void>)? = null,
+)
 
 class _ProcessErrBox {
 	var hasError Bool
@@ -24,10 +29,18 @@ class Process {
 	var _exited Bool
 	var _exitCode Int
 	var _startError String
-	var _reading Bool
-	var _readTask Task<Void>?
+	var _inputTask Task<Void>?
+	var _exitTask Task<Void>?
 
-	create(argv [String]) {
+	var id Int {
+		get { return _pid }
+	}
+
+	var exitCode Int {
+		get { return _exitCode }
+	}
+
+	create(argv [String], options ProcessOptions = ()) {
 		self.argv = argv
 		self._pid = -1
 		self._stdin = Stream(-1, true)
@@ -36,9 +49,36 @@ class Process {
 		self._exited = false
 		self._exitCode = -1
 		self._startError = ""
-		self._reading = false
-		self._readTask = null
-		self._spawn()
+		self._inputTask = null
+		self._exitTask = null
+		if self._spawn() {
+			if options.inputStream.count > 0 {
+				self._inputTask = self._writeInitialStdin(options.inputStream)
+			}
+			if options.onOutputStream != null {
+				self._stdout.onRead(options.onOutputStream)
+			}
+			if options.onErrorStream != null {
+				self._stderr.onRead(options.onErrorStream)
+			}
+			if options.onExit != null {
+				self._exitTask = self._watchExit(options.onExit)
+			}
+		}
+	}
+
+	func _writeInitialStdin(data [Byte]) Task<Void> {
+		await _stdin.write(data) or { }
+		_inputTask = null
+	}
+
+	func _watchExit(callback (Int) -> Task<Void>) Task<Void> {
+		var code = await wait() or {
+			_exitTask = null
+			return
+		}
+		await callback(code) or { }
+		_exitTask = null
 	}
 
 	func _spawn() Bool {
@@ -72,14 +112,6 @@ class Process {
 		return true
 	}
 
-	func pid() Int {
-		return _pid
-	}
-
-	func exitCode() Int {
-		return _exitCode
-	}
-
 	func isRunning() Bool {
 		if _pid <= 0 || _exited {
 			return false
@@ -108,16 +140,6 @@ class Process {
 		return await _stdout.read(maxBytes)!
 	}
 
-	func readText(maxBytes Int = 4096) Task<String> {
-		if _startError.count > 0 {
-			return Error(_startError)
-		}
-		if _stdout.isClosed() {
-			return Error("process stdout is closed")
-		}
-		return await _stdout.readText(maxBytes)!
-	}
-
 	func readStderr(maxBytes Int = 4096) Task<[Byte]> {
 		if _startError.count > 0 {
 			return Error(_startError)
@@ -128,17 +150,7 @@ class Process {
 		return await _stderr.read(maxBytes)!
 	}
 
-	func readStderrText(maxBytes Int = 4096) Task<String> {
-		if _startError.count > 0 {
-			return Error(_startError)
-		}
-		if _stderr.isClosed() {
-			return Error("process stderr is closed")
-		}
-		return await _stderr.readText(maxBytes)!
-	}
-
-	func write(data [Byte]) Task<Int> {
+	func writeStdin(data [Byte]) Task<Int> {
 		if _startError.count > 0 {
 			return Error(_startError)
 		}
@@ -146,16 +158,6 @@ class Process {
 			return Error("process stdin is closed")
 		}
 		return await _stdin.write(data)!
-	}
-
-	func writeText(text String) Task<Int> {
-		if _startError.count > 0 {
-			return Error(_startError)
-		}
-		if _stdin.isClosed() {
-			return Error("process stdin is closed")
-		}
-		return await _stdin.writeText(text)!
 	}
 
 	func readSync(maxBytes Int = 4096) [Byte]! {
@@ -168,16 +170,6 @@ class Process {
 		return _stdout.readSync(maxBytes)!
 	}
 
-	func readTextSync(maxBytes Int = 4096) String! {
-		if _startError.count > 0 {
-			return Error(_startError)
-		}
-		if _stdout.isClosed() {
-			return Error("process stdout is closed")
-		}
-		return _stdout.readTextSync(maxBytes)!
-	}
-
 	func readStderrSync(maxBytes Int = 4096) [Byte]! {
 		if _startError.count > 0 {
 			return Error(_startError)
@@ -188,17 +180,7 @@ class Process {
 		return _stderr.readSync(maxBytes)!
 	}
 
-	func readStderrTextSync(maxBytes Int = 4096) String! {
-		if _startError.count > 0 {
-			return Error(_startError)
-		}
-		if _stderr.isClosed() {
-			return Error("process stderr is closed")
-		}
-		return _stderr.readTextSync(maxBytes)!
-	}
-
-	func writeSync(data [Byte]) Int! {
+	func writeStdinSync(data [Byte]) Int! {
 		if _startError.count > 0 {
 			return Error(_startError)
 		}
@@ -208,52 +190,16 @@ class Process {
 		return _stdin.writeSync(data)!
 	}
 
-	func writeTextSync(text String) Int! {
-		if _startError.count > 0 {
-			return Error(_startError)
-		}
-		if _stdin.isClosed() {
-			return Error("process stdin is closed")
-		}
-		return _stdin.writeTextSync(text)!
-	}
-
-	func _readLoop(callback ([Byte]) -> Void, maxBytes Int) Task<Void> {
-		while _reading && !_stdout.isClosed() {
-			var chunk = await _stdout.read(maxBytes) or {
-				break
-			}
-			if !_reading || chunk.count == 0 {
-				break
-			}
-			callback(chunk)
-		}
-		_reading = false
-		_readTask = null
-	}
-
-	func startReading(callback ([Byte]) -> Void, maxBytes Int = 4096) {
-		if _reading || _stdout.isClosed() || _startError.count > 0 {
+	func startReading(callback ([Byte]) -> Task<Void>, maxBytes Int = 4096) {
+		if _stdout.isClosed() || _startError.count > 0 {
 			return
 		}
-		_reading = true
-		_readTask = _readLoop(callback, maxBytes)
-	}
-
-	func startReadingText(callback (String) -> Void, maxBytes Int = 4096) {
-		startReading((chunk [Byte]) -> {
-			if chunk.count > 0 {
-				callback(Conv.bytesToString(chunk))
-			}
-		}, maxBytes)
+		_stdout.onRead(callback, maxBytes)
 	}
 
 	func stopReading() {
-		_reading = false
-		if _readTask != null {
-			TaskScheduler.cancel(_readTask)
-			_readTask = null
-		}
+		_stdout.stopRead()
+		_stderr.stopRead()
 	}
 
 	func closeStdin() {
@@ -303,6 +249,14 @@ class Process {
 
 	func close() {
 		stopReading()
+		if _inputTask != null {
+			TaskScheduler.cancel(_inputTask)
+			_inputTask = null
+		}
+		if _exitTask != null {
+			TaskScheduler.cancel(_exitTask)
+			_exitTask = null
+		}
 		_stdin.close()
 		_stdout.close()
 		_stderr.close()
@@ -334,7 +288,7 @@ func execute(program String, args [String]) Int {
 	return nira_process_exec(C.stringToZPointer(program), C.bytesToPointer(packed), packedLen as Int64, args.count as Int32) as Int
 }
 
-func executeWithStdin(program String, args [String], stdinData String) Int {
+func executeWithStdin(program String, args [String], stdinData [Byte]) Int {
 	var packed = packArgStrings(args)
 	var packedLen = if args.count == 0: 0 else: packed.count
 	return nira_process_exec_with_stdin(
@@ -342,7 +296,7 @@ func executeWithStdin(program String, args [String], stdinData String) Int {
 		C.bytesToPointer(packed),
 		packedLen as Int64,
 		args.count as Int32,
-		C.stringToPointer(stdinData),
+		C.bytesToPointer(stdinData),
 		stdinData.count as Int64
 	) as Int
 }

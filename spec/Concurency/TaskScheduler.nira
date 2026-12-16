@@ -12,6 +12,7 @@
 #      and waits for one I/O or thread-pool completion until the target task is settled.
 #    - Task.race and Task.all similarly drive the scheduler until one or all tasks settle.
 # 3. Async I/O (Linux io_uring with pread/pwrite fallback):
+#    - AsyncIO exposes only AsyncIO.read(fd, offset, buf) and AsyncIO.write(fd, offset, buf, count).
 #    - TaskScheduler.submitRead and TaskScheduler.submitWrite submit IORING_OP_READ / IORING_OP_WRITE
 #      operations to a 256-entry io_uring ring (or queue fallback ops if io_uring_setup is unavailable).
 #    - TaskScheduler.cancel(task) removes pending fallback ops for the given task.
@@ -29,25 +30,11 @@
 #    - Task<T>.then(completeCallback (T!)->Void) registers a completion callback with TaskScheduler
 #      as a non-blocking alternative to await (or invokes it immediately if already settled).
 
-func loadAsset(path String) Task<String> {
-	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
-	if handle < 0 {
-		return Error("failed to open \{path}")
-	}
-	var buffer = ByteBuffer(4096)
-	var content = ""
-	var offset = 0
+import Disk
 
-	while true {
-		const readCount = await AsyncIO.read(handle, offset, buffer)!
-		if readCount == 0 {
-			break
-		}
-		offset += readCount
-		content.appendByteBuffer(buffer)
-	}
-	AsyncIO.close(handle)
-	return content
+func loadAsset(path String) Task<String> {
+	var bytes = await Disk.readFile(path)!
+	return String.fromBytes(bytes)!
 }
 
 var assetTask = loadAsset("package.wk")

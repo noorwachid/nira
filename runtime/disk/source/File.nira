@@ -1,71 +1,57 @@
-func readTextFile(path String) Task<String> {
-	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
+func readFile(path String) Task<[Byte]> {
+	var handle = nira_disk_open_file(C.stringToZPointer(path), 1 as Int32) as Int
 	if handle < 0 {
 		return Error("failed to open path: \{path}")
 	}
 	var buffer = ByteBuffer(16 * 1024)
-	var content = ""
+	var out [Byte] = []
 	var offset = 0
 	var reading = true
 	while reading {
 		var readCount = await AsyncIO.read(handle, offset, buffer) or {
-			AsyncIO.close(handle)
+			nira_disk_close_file(handle as Int64)
 			return error
 		}
 		if readCount == 0 {
 			reading = false
 		} else {
 			offset += readCount
-			content.appendByteBuffer(buffer)
+			var chunk = C.pointerToBytes(C.byteBufferToPointer(buffer), readCount)
+			var ci = 0
+			while ci < chunk.count {
+				out.append(chunk[ci])
+				ci += 1
+			}
 		}
 	}
-	AsyncIO.close(handle)
-	return content
-}
-
-func readFile(path String) Task<[Byte]> {
-	var content = await Disk.readTextFile(path)!
-	var out [Byte] = []
-	var i = 0
-	while i < content.count {
-		out.append(content[i])
-		i += 1
-	}
+	nira_disk_close_file(handle as Int64)
 	return out
 }
 
 func _writeBufferAsync(path String, buffer ByteBuffer, count Int) Task<Bool> {
-	var handle = AsyncIO.open(path, [AsyncIO.Mode.write, AsyncIO.Mode.create, AsyncIO.Mode.truncate])
+	var handle = nira_disk_open_file(C.stringToZPointer(path), (2 | 4 | 16) as Int32) as Int
 	if handle < 0 {
 		return Error("failed to open for write: \{path}")
 	}
 	if count == 0 {
-		AsyncIO.close(handle)
+		nira_disk_close_file(handle as Int64)
 		return true
 	}
 	var offset = 0
 	while offset < count {
 		var remaining = count - offset
 		var written = await AsyncIO.write(handle, offset, buffer, remaining) or {
-			AsyncIO.close(handle)
+			nira_disk_close_file(handle as Int64)
 			return error
 		}
 		if written <= 0 {
-			AsyncIO.close(handle)
+			nira_disk_close_file(handle as Int64)
 			return Error("failed to write path: \{path}")
 		}
 		offset += written
 	}
-	AsyncIO.close(handle)
+	nira_disk_close_file(handle as Int64)
 	return true
-}
-
-func writeTextFile(path String, content String) Task<Bool> {
-	if content.count == 0 {
-		return await Disk._writeBufferAsync(path, ByteBuffer(1), 0)!
-	}
-	var buffer = C.pointerToByteBuffer(C.stringToPointer(content), content.count)
-	return await Disk._writeBufferAsync(path, buffer, buffer.count)!
 }
 
 func writeFile(path String, data [Byte]) Task<Bool> {

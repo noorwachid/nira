@@ -6,24 +6,8 @@ func immediateVoidTask(log [String]) Task<Void> {
 }
 
 func readFileTask(path String) Task<String> {
-	var handle = AsyncIO.open(path, [.read])
-	if handle < 0 {
-		return Error("failed to open \{path}")
-	}
-	var buffer = ByteBuffer(16)
-	var content = ""
-	var offset = 0
-
-	while true {
-		var readCount = await AsyncIO.read(handle, offset, buffer)!
-		if readCount == 0 {
-			break
-		}
-		offset += readCount
-		content.appendByteBuffer(buffer)
-	}
-	AsyncIO.close(handle)
-	return content
+	var bytes = await Disk.readFile(path)!
+	return String.fromBytes(bytes)!
 }
 
 func heavyCompute() Int {
@@ -55,7 +39,7 @@ func main() {
 
 	# 2. AsyncIO Task<String>.then() and Task<Int>.detach().then() driven by TaskScheduler.step()
 	var tmpPath = "/tmp/nira_task_then_test.txt"
-	Disk.writeTextFileSync(tmpPath, "hello task then!")
+	Disk.writeFileSync(tmpPath, "hello task then!".toBytes())
 
 	var readTask = readFileTask(tmpPath)
 	var readDone = false

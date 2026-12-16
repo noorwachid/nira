@@ -1,24 +1,18 @@
 # Task<T>.value can hold T and Error (T!)
 # any function that return Task<T> will be lowered to state machine class
 
-# AsyncIO
+import Disk
+
+# AsyncIO (low-level fd read/write) & Disk
 func readFile(path String) Task<String> {
 	Task.sleep(2000)
-	var handle = AsyncIO.open(path, [AsyncIO.Mode.read])
-	var buffer = ByteBuffer(16 * 1024)
-	var content String = []
-	var offset = 0
-
-	while true {
-		const readCount = await AsyncIO.read(handle, offset, buffer)! # propagate error
-		if readCount == 0 {
-			break
-		}
-		offset += readCount
-		content.appendByteBuffer(buffer)
-	} 
-	return content
+	var bytes = await Disk.readFile(path)! # uses AsyncIO.read under the hood
+	return String.fromBytes(bytes)!
 }
+
+# Low-level AsyncIO operates on an already-opened file descriptor/handle:
+#   await AsyncIO.read(fd, offset, buffer)!
+#   await AsyncIO.write(fd, offset, buffer, count)!
 
 var readTask = readFile("package.wk")
 

@@ -84,14 +84,6 @@ class TcpStream {
 		return C.pointerToBytes(ptr, n as Int)
 	}
 
-	func readTextSync(maxBytes Int = 4096) String! {
-		var data = readSync(maxBytes)!
-		if data.count == 0 {
-			return ""
-		}
-		return Conv.bytesToString(data)
-	}
-
 	func readExactSync(count Int) [Byte]! {
 		var out [Byte] = []
 		while out.count < count {
@@ -114,20 +106,6 @@ class TcpStream {
 			return 0
 		}
 		var n = nira_net_send(socket.fd as Int32, C.bytesToPointer(data), data.count as Int64)
-		if n < (0 as Int64) {
-			return netErrorFromCode("tcp write failed", n as Int)
-		}
-		return n as Int
-	}
-
-	func writeTextSync(text String) Int! {
-		if socket.isClosed() {
-			return NetworkError("tcp stream is closed")
-		}
-		if text.count == 0 {
-			return 0
-		}
-		var n = nira_net_send(socket.fd as Int32, C.stringToPointer(text), text.count as Int64)
 		if n < (0 as Int64) {
 			return netErrorFromCode("tcp write failed", n as Int)
 		}
@@ -174,14 +152,6 @@ class TcpStream {
 		return C.pointerToBytes(C.byteBufferToPointer(buf), n)
 	}
 
-	func readText(maxBytes Int = 4096) Task<String> {
-		var data = await self.read(maxBytes)!
-		if data.count == 0 {
-			return ""
-		}
-		return Conv.bytesToString(data)
-	}
-
 	func readExact(count Int) Task<[Byte]> {
 		var out [Byte] = []
 		while out.count < count {
@@ -205,18 +175,6 @@ class TcpStream {
 		}
 		var buf = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
 		var written = await AsyncIO.write(self.fd(), -1, buf, data.count)!
-		return written
-	}
-
-	func writeText(text String) Task<Int> {
-		if self.isClosed() {
-			return Error("tcp stream is closed")
-		}
-		if text.count == 0 {
-			return 0
-		}
-		var buf = C.pointerToByteBuffer(C.stringToPointer(text), text.count)
-		var written = await AsyncIO.write(self.fd(), -1, buf, text.count)!
 		return written
 	}
 

@@ -1463,7 +1463,7 @@ class Parser {
 					curRange.end = get().range.end
 				}
 				var decoded = decodeEscape(get().content)
-				curText.appendByte(decoded)
+				curText.append(C.pointerToString(C.addressOf(decoded), 1))
 				advance()
 				continue
 			}
@@ -1585,7 +1585,7 @@ class Parser {
 				if s[pos] == '\n' {
 					atLineStart = true
 				}
-				outStr.appendByte(s[pos])
+				outStr.append(s.slice(pos, 1))
 				pos += 1
 			}
 			seg.text = outStr
@@ -1826,7 +1826,7 @@ class Parser {
 		var i = 0
 		while i < s.count {
 			if s[i] != '\'' {
-				cleaned.appendByte(s[i])
+				cleaned.append(s.slice(i, 1))
 			}
 			i += 1
 		}
@@ -1838,7 +1838,7 @@ class Parser {
 		var i = 0
 		while i < s.count {
 			if s[i] != '\'' {
-				cleaned.appendByte(s[i])
+				cleaned.append(s.slice(i, 1))
 			}
 			i += 1
 		}

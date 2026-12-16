@@ -1,0 +1,187 @@
+import IO
+import TestSuite
+
+func testProcessSync() {
+	var p = Process(["cat"])
+	assertTrue(p.id > 0, "process id positive")
+	assertTrue(p.isRunning(), "process running initially")
+
+	var n = p.writeStdinSync(String.toBytes("hello sync")) or {
+		fail("writeStdinSync failed: \{error.message}")
+		return
+	}
+	assertEqInt(n, 10, "writeStdinSync count")
+
+	var outBytes = p.readSync(1024) or {
+		fail("readSync failed: \{error.message}")
+		return
+	}
+	var out = String.fromBytes(outBytes) or {
+		fail("fromBytes failed: \{error.message}")
+		return
+	}
+	assertEqString(out, "hello sync", "readSync output")
+
+	p.closeStdin()
+	var code = p.waitSync() or {
+		fail("waitSync failed: \{error.message}")
+		return
+	}
+	assertEqInt(code, 0, "cat exit code 0")
+	assertEqInt(p.exitCode, 0, "exitCode property 0")
+	assertFalse(p.isRunning(), "process stopped after exit")
+	p.close()
+}
+
+func testProcessAsync() Task<Bool> {
+	var p = Process(["cat"])
+	var n = await p.writeStdin(String.toBytes("hello async"))!
+	assertEqInt(n, 11, "writeStdin count")
+
+	var outBytes = await p.read(1024)!
+	var out = String.fromBytes(outBytes)!
+	assertEqString(out, "hello async", "read output")
+
+	var raw [Byte] = [0x01 as Byte, 0x02 as Byte, 0x03 as Byte]
+	var wn = await p.writeStdin(raw)!
+	assertEqInt(wn, 3, "writeStdin raw count")
+
+	var rbytes = await p.read(1024)!
+	assertEqInt(rbytes.count, 3, "read raw count")
+	assertTrue(rbytes[0] == (0x01 as Byte) && rbytes[2] == (0x03 as Byte), "read raw bytes")
+
+	p.closeStdin()
+	var code = await p.wait()!
+	assertEqInt(code, 0, "async cat exit code")
+	p.close()
+	return true
+}
+
+class _ProcTestState {
+	var outChunks [String]
+	var errChunks [String]
+	var sawExit Bool
+	var exitVal Int
+	var sentSecond Bool
+	var proc Process?
+
+	create() {
+		self.outChunks = []
+		self.errChunks = []
+		self.sawExit = false
+		self.exitVal = -1
+		self.sentSecond = false
+		self.proc = null
+	}
+}
+
+func testProcessOptionsApi() Task<Bool> {
+	var st = _ProcTestState()
+
+	st.proc = Process(["sh", "-c", "echo err-line 1>&2; cat"], (
+		inputStream: String.toBytes("hello world\n"),
+		onOutputStream: chunk -> {
+			var content = String.fromBytes(chunk) or {
+				fail("invalid utf-8 in stdout")
+				return
+			}
+			st.outChunks.append(content)
+			if !st.sentSecond && st.proc != null {
+				st.sentSecond = true
+				await st.proc.writeStdin(String.toBytes("hello again\n"))!
+				st.proc.closeStdin()
+			}
+		},
+		onErrorStream: chunk -> {
+			var content = String.fromBytes(chunk) or {
+				fail("invalid utf-8 in stderr")
+				return
+			}
+			st.errChunks.append(content)
+		},
+		onExit: code -> {
+			st.sawExit = true
+			st.exitVal = code
+		},
+	))
+	var seenId = -1
+	if st.proc != null {
+		seenId = st.proc.id
+	}
+	assertTrue(seenId > 0, "proc.id positive")
+
+	var ticks = 0
+	while (!st.sawExit || st.outChunks.count < 2 || st.errChunks.count == 0) && ticks < 5000 {
+		TaskScheduler.step()
+		if !st.sawExit {
+			Task.sleep(1)
+		}
+		ticks += 1
+	}
+
+	assertTrue(st.sawExit, "onExit called")
+	assertEqInt(st.exitVal, 0, "onExit code 0")
+	assertTrue(st.errChunks.count >= 1, "onErrorStream received data")
+
+	var combinedOut = ""
+	var oi = 0
+	while oi < st.outChunks.count {
+		combinedOut.append(st.outChunks[oi])
+		oi += 1
+	}
+	assertTrue(combinedOut.startsWith("hello world"), "received initial inputStream")
+	assertTrue(combinedOut.endsWith("hello again\n"), "received writeStdin follow-up")
+
+	var combinedErr = ""
+	var ei = 0
+	while ei < st.errChunks.count {
+		combinedErr.append(st.errChunks[ei])
+		ei += 1
+	}
+	assertTrue(combinedErr.startsWith("err-line"), "received stderr chunk")
+
+	if st.proc != null {
+		st.proc.close()
+	}
+	return true
+}
+
+func testIOStreams() Task<Bool> {
+	var nOut = await IO.write([])!
+	var nErr = await IO.writeError([])!
+	assertEqInt(nOut, 0, "async IO.write empty")
+	assertEqInt(nErr, 0, "async IO.writeError empty")
+
+	var sOut = IO.writeSync([]) or { fail("writeSync empty"); return false }
+	var sErr = IO.writeErrorSync([]) or { fail("writeErrorSync empty"); return false }
+	assertEqInt(sOut, 0, "sync IO.writeSync empty")
+	assertEqInt(sErr, 0, "sync IO.writeErrorSync empty")
+
+	assertFalse(IO.stdin().isClosed(), "stdin open")
+	assertFalse(IO.stdout().isClosed(), "stdout open")
+	assertFalse(IO.stderr().isClosed(), "stderr open")
+	return true
+}
+
+func main() {
+	testProcessSync()
+	var okAsync = await testProcessAsync() or {
+		fail("testProcessAsync: \{error.message}")
+		return
+	}
+	assertTrue(okAsync, "testProcessAsync")
+
+	var okOpts = await testProcessOptionsApi() or {
+		fail("testProcessOptionsApi: \{error.message}")
+		return
+	}
+	assertTrue(okOpts, "testProcessOptionsApi")
+
+	var okIO = await testIOStreams() or {
+		fail("testIOStreams: \{error.message}")
+		return
+	}
+	assertTrue(okIO, "testIOStreams")
+}
+
+main()

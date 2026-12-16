@@ -8,10 +8,6 @@ func stderr() Stream {
 	return s
 }
 
-func writeStderr(data [Byte]) Task<Int> {
+func writeError(data [Byte]) Task<Int> {
 	return await IO.stderr().write(data)!
-}
-
-func writeStderrText(text String) Task<Int> {
-	return await IO.stderr().writeText(text)!
 }

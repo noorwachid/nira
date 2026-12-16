@@ -1245,6 +1245,9 @@ class PassTypeCheck {
 
 		if expectedType != null {
 			var exp = ctx.canonicalizeType(expectedType, scope)
+			if exp is OptionalType {
+				exp = ctx.canonicalizeType((exp as OptionalType).inner, scope)
+			}
 			if exp is ClosureType {
 				expParams = exp.params
 				expRet = exp.returnType
@@ -1296,6 +1299,15 @@ class PassTypeCheck {
 
 			currentReturnType = retType
 			currentCanThrow = if retType != null: ctx.isErrorType(retType) else: false
+			if retType != null && retType is GenericType {
+				var gt = retType as GenericType
+				if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "Task" && gt.args.count == 1 {
+					var inner = gt.args[0]
+					var isVoidTask = inner is UnitType && (inner as UnitType).symbol == "Void"
+					currentReturnType = ErrorType(if isVoidTask: null else: inner)
+					currentCanThrow = true
+				}
+			}
 			inFunction = true
 			collectedReturnTypes = []
 
@@ -1713,9 +1725,49 @@ class PassTypeCheck {
 			}
 		}
 
-		# 3b. Thread & Task static methods: Thread.sleep, Thread.yield, Task.sleep, Task<T>.detach, Task.race, Task.all
+		# 3b. String, Thread & Task static methods: String.fromBytes, Thread.sleep, Thread.yield, Task.sleep, Task<T>.detach, Task.race, Task.all
 		if call.callee is MemberAccess {
 			var ma = call.callee
+			if ma.target is ID && ma.target.symbol == "String" {
+				if ma.member == "fromByte" {
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "String.fromByte expects 1 Byte argument")
+					} else {
+						call.args[0] = checkExpr(scope, call.args[0], ctx.typeByte)
+						if !ctx.isAssignable(ctx.typeByte, call.args[0].type, call.args[0]) {
+							reportTypeMismatch(call.args[0].range, ctx.typeByte, call.args[0].type)
+						}
+					}
+					orig.type = ErrorType(ctx.typeString)
+					return orig
+				}
+				if ma.member == "fromBytes" {
+					var byteArrT = GenericType(UnitType("Array"), [ctx.typeByte])
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "String.fromBytes expects 1 [Byte] argument")
+					} else {
+						call.args[0] = checkExpr(scope, call.args[0], byteArrT)
+						if !ctx.isAssignable(byteArrT, call.args[0].type, call.args[0]) {
+							reportTypeMismatch(call.args[0].range, byteArrT, call.args[0].type)
+						}
+					}
+					orig.type = ErrorType(ctx.typeString)
+					return orig
+				}
+				if ma.member == "toBytes" {
+					var byteArrT = GenericType(UnitType("Array"), [ctx.typeByte])
+					if call.args.count != 1 {
+						ctx.reportError(call.range, "String.toBytes expects 1 String argument")
+					} else {
+						call.args[0] = checkExpr(scope, call.args[0], ctx.typeString)
+						if !ctx.isAssignable(ctx.typeString, call.args[0].type, call.args[0]) {
+							reportTypeMismatch(call.args[0].range, ctx.typeString, call.args[0].type)
+						}
+					}
+					orig.type = byteArrT
+					return orig
+				}
+			}
 			if ma.target is ID && ma.target.symbol == "Thread" {
 				if ma.member == "sleep" {
 					if call.args.count != 1 {

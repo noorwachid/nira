@@ -2,18 +2,14 @@ func readSync(maxBytes Int = 4096) [Byte]! {
 	return IO.stdin().readSync(maxBytes)!
 }
 
-func readTextSync(maxBytes Int = 4096) String! {
-	return IO.stdin().readTextSync(maxBytes)!
-}
-
-func readLineTextSync() String {
+func readLineSync() [Byte] {
 	var outLen Int64 = 0 as Int64
 	var ptr = nira_io_read_stdin_line(C.addressOf(outLen))
 	return readAndFreeBytes(ptr, outLen as Int)
 }
 
-func readExactTextSync(count Int) String {
-	if count <= 0 { return "" }
+func readExactSync(count Int) [Byte] {
+	if count <= 0 { return [] }
 	var outLen Int64 = 0 as Int64
 	var ptr = nira_io_read_stdin_bytes(count as Int64, C.addressOf(outLen))
 	return readAndFreeBytes(ptr, outLen as Int)
@@ -21,9 +17,4 @@ func readExactTextSync(count Int) String {
 
 func writeSync(data [Byte]) Int! {
 	return IO.stdout().writeSync(data)!
-}
-
-func writeTextSync(text String) {
-	if text.count == 0 { return }
-	nira_io_write_stdout(C.stringToPointer(text), text.count as Int64)
 }

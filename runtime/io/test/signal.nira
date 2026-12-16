@@ -1,0 +1,61 @@
+import IO
+import TestSuite
+
+func testSignalWait() Task<Bool> {
+	var sig = Signal(KernelSignal.user1)
+	assertTrue(sig.code > 0, "SIGUSR1 code positive")
+	assertTrue(sig.kind == KernelSignal.user1, "signal kind matches")
+
+	var waitTask = sig.wait()
+	TaskScheduler.step()
+	assertTrue(sig.raise(), "raise SIGUSR1")
+
+	var received = await waitTask!
+	assertEqInt(received, sig.code, "wait() received SIGUSR1 code")
+	sig.stop()
+	return true
+}
+
+func testSignalOnCallback() Task<Bool> {
+	var sig = Signal(KernelSignal.user2)
+	var count = 0
+	var lastCode = 0
+
+	sig.on(code -> {
+		count += 1
+		lastCode = code
+	})
+	TaskScheduler.step()
+	assertTrue(sig.raise(), "raise SIGUSR2")
+
+	var ticks = 0
+	while count == 0 && ticks < 2000 {
+		TaskScheduler.step()
+		if count == 0 { Task.sleep(1) }
+		ticks += 1
+	}
+
+	assertEqInt(count, 1, "signal.on callback invoked once")
+	assertEqInt(lastCode, sig.code, "signal.on received SIGUSR2 code")
+	sig.stop()
+
+	assertTrue(sig.ignore(), "signal.ignore succeeds")
+	assertTrue(sig.reset(), "signal.reset succeeds")
+	return true
+}
+
+func main() {
+	var ok1 = await testSignalWait() or {
+		fail("testSignalWait: \{error.message}")
+		return
+	}
+	assertTrue(ok1, "testSignalWait")
+
+	var ok2 = await testSignalOnCallback() or {
+		fail("testSignalOnCallback: \{error.message}")
+		return
+	}
+	assertTrue(ok2, "testSignalOnCallback")
+}
+
+main()

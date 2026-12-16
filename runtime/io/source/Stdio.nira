@@ -22,22 +22,14 @@ func read(maxBytes Int = 4096) Task<[Byte]> {
 	return await IO.stdin().read(maxBytes)!
 }
 
-func readText(maxBytes Int = 4096) Task<String> {
-	return await IO.stdin().readText(maxBytes)!
+func onRead(callback ([Byte]) -> Task<Void>, maxBytes Int = 4096) {
+	IO.stdin().onRead(callback, maxBytes)
 }
 
-func readLineText() Task<String> {
-	return await Task<String>.detach(() -> IO.readLineTextSync())!
-}
-
-func readExactText(count Int) Task<String> {
-	return await Task<String>.detach(() -> IO.readExactTextSync(count))!
+func stopRead() {
+	IO.stdin().stopRead()
 }
 
 func write(data [Byte]) Task<Int> {
 	return await IO.stdout().write(data)!
-}
-
-func writeText(text String) Task<Int> {
-	return await IO.stdout().writeText(text)!
 }

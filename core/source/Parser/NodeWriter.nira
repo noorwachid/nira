@@ -533,8 +533,8 @@ class NodeWriter {
 		var hi = (b as Int) / 16
 		var lo = (b as Int) % 16
 		buf.append("\\x")
-		buf.appendByte(hex[hi])
-		buf.appendByte(hex[lo])
+		buf.append(hex.slice(hi, 1))
+		buf.append(hex.slice(lo, 1))
 	}
 
 	func appendEscapedByte(b Byte) {
@@ -547,7 +547,8 @@ class NodeWriter {
 			case '\0' { buf.append("\\0") }
 			case {
 				if (b as Int) >= 32 && (b as Int) < 127 {
-					buf.appendByte(b)
+					var ch = b
+					buf.append(C.pointerToString(C.addressOf(ch), 1))
 				} else {
 					appendHexByte(b)
 				}
@@ -568,7 +569,8 @@ class NodeWriter {
 				case '\0' { buf.append("\\0") }
 				case {
 					if (b as Int) >= 32 && (b as Int) < 127 {
-						buf.appendByte(b)
+						var ch = b
+						buf.append(C.pointerToString(C.addressOf(ch), 1))
 					} else {
 						appendHexByte(b)
 					}
@@ -664,5 +666,5 @@ class NodeWriter {
 func writeNode(node Node?) {
 	var printer = NodeWriter()
 	printer.render(node)
-	IO.writeTextSync(printer.buf)
+	IO.writeSync(C.pointerToBytes(C.stringToPointer(printer.buf), printer.buf.count))
 }

@@ -56,25 +56,25 @@ class _CsvParser {
 	func _parseQuotedField() String! {
 		# Consume opening quote
 		_advance()
-		var out = ""
+		var out [Byte] = []
 		while !_isAtEnd() {
 			var b = _advance()
 			if b == _quote {
 				if !_isAtEnd() && _peek() == _quote {
 					_advance()
-					out.appendByte(_quote)
+					out.append(_quote)
 				} else {
-					return out
+					return String.fromBytes(out)!
 				}
 			} else {
-				out.appendByte(b)
+				out.append(b)
 			}
 		}
 		return CsvError("unterminated quoted field at line \{_line}, column \{_col}", _pos, _line, _col)
 	}
 
 	func _parseUnquotedField() String! {
-		var out = ""
+		var out [Byte] = []
 		while !_isAtEnd() {
 			var b = _peek()
 			if b == _delimiter || b == '\n' || b == '\r' {
@@ -84,9 +84,9 @@ class _CsvParser {
 				return CsvError("unexpected quote in unquoted field at line \{_line}, column \{_col}", _pos, _line, _col)
 			}
 			_advance()
-			out.appendByte(b)
+			out.append(b)
 		}
-		return out
+		return String.fromBytes(out)!
 	}
 
 	func parse() [[String]]! {

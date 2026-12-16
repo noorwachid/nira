@@ -7,6 +7,20 @@ import Nira.Analyzer
 import Target.C
 import Nira.Package
 
+func _writeErr(msg String) {
+	IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
+}
+
+func _readTextFile(path String) String {
+	var bytes = Disk.readFileSync(path)
+	if bytes.count == 0 { return "" }
+	return C.pointerToString(C.bytesToPointer(bytes), bytes.count)
+}
+
+func _writeTextFile(path String, text String) Bool {
+	return Disk.writeFileSync(path, C.pointerToBytes(C.stringToPointer(text), text.count))
+}
+
 func _stripTrailingSlashes(path String) String {
 	var end = path.count
 	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
@@ -17,9 +31,9 @@ func _stripTrailingSlashes(path String) String {
 }
 
 func _writeOutputTextFile(path String, text String) Bool {
-	var ok = Disk.writeTextFileSync(path, text)
+	var ok = _writeTextFile(path, text)
 	if !ok {
-		IO.writeStderrTextSync("cannot open output file \{path}\n")
+		_writeErr("cannot open output file \{path}\n")
 	}
 	return ok
 }
@@ -117,7 +131,7 @@ func _compileCSourceWithFlags(
 	for fl in cFlags { args.append(fl) }
 	args.append("-lm")
 	for lib in linkLibs { args.append("-l\{lib}") }
-	return IO.executeWithStdin(compiler, args, cCode) == 0
+	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
 }
 
 func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool, cCfg PackageCConfig? = null) Bool {
@@ -125,9 +139,9 @@ func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], rele
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		if release {
-			IO.writeStderrTextSync("error: no optimizing C compiler found (tried gcc, clang)\n")
+			_writeErr("error: no optimizing C compiler found (tried gcc, clang)\n")
 		} else {
-			IO.writeStderrTextSync("error: no C compiler found (tried tcc, gcc, clang)\n")
+			_writeErr("error: no C compiler found (tried tcc, gcc, clang)\n")
 		}
 		return false
 	}
@@ -144,7 +158,7 @@ func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], rele
 	if cCfg != null {
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}
-	return IO.executeWithStdin(compiler, args, cCode) == 0
+	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
 }
 
 func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
@@ -172,7 +186,7 @@ func _emitOutput(
 			return if _writeOutputTextFile(opts.outPath, cCode): 0 else: 1
 		}
 		if opts.flags.contains(.emitAst) { print("\n/* === Generated C === */") }
-		IO.writeTextSync(cCode)
+		IO.writeSync(C.pointerToBytes(C.stringToPointer(cCode), cCode.count))
 		return 0
 	}
 
@@ -311,19 +325,19 @@ func _mergeUniqueRepos(parentRepos [String], baseDir String, extraRepos [String]
 }
 
 func _sanitizeCacheName(name String) String {
-	var out = ""
+	var out [Byte] = []
 	var i = 0
 	while i < name.count {
 		var b = name[i]
 		if b == '/' || b == '\\' || b == ' ' || b == ':' {
-			out.appendByte('_')
+			out.append('_' as Byte)
 		} else {
-			out.appendByte(b)
+			out.append(b)
 		}
 		i += 1
 	}
 	if out.count == 0 { return "default" }
-	return out
+	return C.pointerToString(C.bytesToPointer(out), out.count)
 }
 
 func _ensureDirRecursive(path String) {
@@ -404,7 +418,7 @@ func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo
 func _loadModuleCache(cacheDir String, pkgId String) [String: Int] {
 	var out [String: Int] = [:]
 	var cachePath = "\{cacheDir}/module/\{_sanitizeCacheName(pkgId)}.wk"
-	var text = Disk.readTextFileSync(cachePath)
+	var text = _readTextFile(cachePath)
 	if text.count == 0 { return out }
 	var doc = Marshall.Wk.parse(text) or { return out }
 	if doc is [String: Any] {
@@ -438,12 +452,12 @@ func _saveModuleCache(cacheDir String, pkgId String, timestamps [String: Int]) {
 	var modCacheDir = "\{cacheDir}/module"
 	_ensureDirRecursive(modCacheDir)
 	var cachePath = "\{modCacheDir}/\{_sanitizeCacheName(pkgId)}.wk"
-	Disk.writeTextFileSync(cachePath, _composeWkIntHashtable(timestamps))
+	_writeTextFile(cachePath, _composeWkIntHashtable(timestamps))
 }
 
 func _loadDependencyGraph(path String) [String: [String]] {
 	var out [String: [String]] = [:]
-	var text = Disk.readTextFileSync(path)
+	var text = _readTextFile(path)
 	if text.count == 0 { return out }
 	var doc = Marshall.Wk.parse(text) or { return out }
 	if doc is [String: Any] {
@@ -471,7 +485,7 @@ func _saveDependencyGraph(path String, graph [String: [String]]) {
 		m[k] = list
 	}
 	var text = Marshall.Wk.compose(m, true) or { return }
-	Disk.writeTextFileSync(path, text)
+	_writeTextFile(path, text)
 }
 
 func _stringListsEqual(a [String], b [String]) Bool {
@@ -486,7 +500,7 @@ func _stringListsEqual(a [String], b [String]) Bool {
 
 func _loadPackageLatestCache(path String) [String: Int] {
 	var out [String: Int] = [:]
-	var text = Disk.readTextFileSync(path)
+	var text = _readTextFile(path)
 	if text.count == 0 { return out }
 	var doc = Marshall.Wk.parse(text) or { return out }
 	if doc is [String: Any] {
@@ -503,7 +517,7 @@ func _loadPackageLatestCache(path String) [String: Int] {
 
 func _savePackageLatestCache(path String, cache [String: Int]) {
 	_ensureDirRecursive(Disk.getParentDirectoryPath(path))
-	Disk.writeTextFileSync(path, _composeWkIntHashtable(cache))
+	_writeTextFile(path, _composeWkIntHashtable(cache))
 }
 
 func _updatePackageLatestEntry(cache [String: Int], pkgId String, info _FolderGroupInfo) [String: Int] {
@@ -522,7 +536,7 @@ func _compileCFileToPicObj(
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
-		IO.writeStderrTextSync("error: no C compiler found\n")
+		_writeErr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = ["-fPIC", "-c", cFilePath, "-o", objPath]
@@ -546,7 +560,7 @@ func _linkSharedLibFromObjs(
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
-		IO.writeStderrTextSync("error: no C compiler found\n")
+		_writeErr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = ["-fPIC", "-shared"]
@@ -599,7 +613,7 @@ func _buildSharedLibraryPackageIncremental(
 		_ensureDirRecursive(objDir)
 		var parsed = loadAndParseSourcesAsync(allSpecs)
 		if parsed.count == 0 {
-			IO.writeStderrTextSync("error: no source files parsed for library\n")
+			_writeErr("error: no source files parsed for library\n")
 			return (ok: false, rebuilt: false, info: info)
 		}
 		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
@@ -672,13 +686,13 @@ func _resolvePackageDeps(
 			}
 		}
 		if depDir.count == 0 {
-			IO.writeStderrTextSync("error: cannot find dependency package '\{depId}'\n")
+			_writeErr("error: cannot find dependency package '\{depId}'\n")
 			return false
 		}
 
 		var depWk = joinPackagePath(depDir, "package.wk")
 		var depManifest = parsePackageWkFile(depWk, depDir) or {
-			IO.writeStderrTextSync("error: \{error.message}\n")
+			_writeErr("error: \{error.message}\n")
 			return false
 		}
 
@@ -790,7 +804,7 @@ func _compileCFileToTarget(
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
-		IO.writeStderrTextSync("error: no C compiler found\n")
+		_writeErr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = []
@@ -829,7 +843,7 @@ func _compileSharedLib(
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
-		IO.writeStderrTextSync("error: no C compiler found\n")
+		_writeErr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = ["-fPIC", "-shared", cFilePath]
@@ -856,7 +870,7 @@ func _buildSharedLibraryPackage(
 ) Bool {
 	var parsed = loadAndParseSourcesAsync(specs)
 	if parsed.count == 0 {
-		IO.writeStderrTextSync("error: no source files parsed for library\n")
+		_writeErr("error: no source files parsed for library\n")
 		return false
 	}
 	var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
@@ -917,7 +931,7 @@ func _inlineLocalCIncludes(
 						var normInc = _normalizeAbsPath(incPath)
 						if !seenHeaders.has(normInc) {
 							seenHeaders[normInc] = true
-							var incText = Disk.readTextFileSync(incPath)
+							var incText = _readTextFile(incPath)
 							out.append("\n/* === Packed C Header: \{incPath} === */\n")
 							out.append(_inlineLocalCIncludes(incText, Disk.getParentDirectoryPath(incPath), includeDirs, seenHeaders))
 							out.append("\n")
@@ -929,7 +943,7 @@ func _inlineLocalCIncludes(
 			if !inlined {
 				out.append(line)
 				if i < srcText.count {
-					out.appendByte('\n')
+					out.append("\n")
 				}
 			}
 			lineStart = i + 1
@@ -952,10 +966,10 @@ func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 		if seenSources.has(norm) { continue }
 		seenSources[norm] = true
 		if !Disk.isFileSync(cs) {
-			IO.writeStderrTextSync("warning: C source file not found for unity pack: \{cs}\n")
+			_writeErr("warning: C source file not found for unity pack: \{cs}\n")
 			continue
 		}
-		var content = Disk.readTextFileSync(cs)
+		var content = _readTextFile(cs)
 		out.append("\n/* === Packed C Source: \{cs} === */\n")
 		out.append(_inlineLocalCIncludes(content, Disk.getParentDirectoryPath(cs), cCfg.includeDirectories, seenHeaders))
 		if !out.endsWith("\n") {
@@ -977,7 +991,7 @@ func _compilePackageExecutable(
 ) Bool {
 	var parsed = loadAndParseSourcesAsync(allSpecs)
 	if parsed.count == 0 {
-		IO.writeStderrTextSync("error: no source files parsed\n")
+		_writeErr("error: no source files parsed\n")
 		return false
 	}
 	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null)
@@ -1076,17 +1090,17 @@ func _runInstallCommand(opts _BuildOptions) Int {
 	var prevCwd = Disk.getWorkingDirectorySync()
 	if targetPkgDir != "." {
 		if !Disk.setWorkingDirectorySync(targetPkgDir) {
-			IO.writeStderrTextSync("error: cannot open package directory '\{targetPkgDir}'\n")
+			_writeErr("error: cannot open package directory '\{targetPkgDir}'\n")
 			return 1
 		}
 	}
 	if !Disk.isFileSync("package.wk") {
-		IO.writeStderrTextSync("error: no package.wk found in '\{targetPkgDir}'\n")
+		_writeErr("error: no package.wk found in '\{targetPkgDir}'\n")
 		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
 		return 1
 	}
 	var manifest = parsePackageWkFile("package.wk", ".") or {
-		IO.writeStderrTextSync("error: \{error.message}\n")
+		_writeErr("error: \{error.message}\n")
 		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
 		return 1
 	}
@@ -1099,7 +1113,7 @@ func _runInstallCommand(opts _BuildOptions) Int {
 			Disk.removeDirectorySync(dstDir)
 		}
 		if !_copyDirFiltered(".", dstDir) {
-			IO.writeStderrTextSync("error: failed to install library '\{manifest.id}' to '\{dstDir}'\n")
+			_writeErr("error: failed to install library '\{manifest.id}' to '\{dstDir}'\n")
 			if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
 			return 1
 		}
@@ -1124,7 +1138,7 @@ func _runInstallCommand(opts _BuildOptions) Int {
 	var dstBin = Disk.joinPath(binDir, manifest.output)
 	var bytes = Disk.readFileSync(builtBin)
 	if bytes.count == 0 || !Disk.writeFileSync(dstBin, bytes) {
-		IO.writeStderrTextSync("error: failed to install executable to '\{dstBin}'\n")
+		_writeErr("error: failed to install executable to '\{dstBin}'\n")
 		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
 		return 1
 	}
@@ -1143,7 +1157,7 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 	if Disk.isFileSync(pkgWkPath) {
 		var baseDir = if target == ".": "." else: target
 		var manifest = parsePackageWkFile(pkgWkPath, baseDir) or {
-			IO.writeStderrTextSync("error: \{error.message}\n")
+			_writeErr("error: \{error.message}\n")
 			return 1
 		}
 		if manifest.pkgType == "exec" {
@@ -1153,7 +1167,7 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 				print("Uninstalled executable '\{manifest.output}' (\{binPath})")
 				return 0
 			}
-			IO.writeStderrTextSync("error: executable '\{manifest.output}' is not installed\n")
+			_writeErr("error: executable '\{manifest.output}' is not installed\n")
 			return 1
 		}
 		var libDir = Disk.joinPath(runtimeDir, manifest.id)
@@ -1162,7 +1176,7 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 			print("Uninstalled library '\{manifest.id}' (\{libDir})")
 			return 0
 		}
-		IO.writeStderrTextSync("error: library '\{manifest.id}' is not installed\n")
+		_writeErr("error: library '\{manifest.id}' is not installed\n")
 		return 1
 	}
 
@@ -1178,7 +1192,7 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 		print("Uninstalled executable '\{target}' (\{binTarget})")
 		return 0
 	}
-	IO.writeStderrTextSync("error: package '\{target}' is not installed\n")
+	_writeErr("error: package '\{target}' is not installed\n")
 	return 1
 }
 
@@ -1197,7 +1211,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	}
 
 	var manifest = parsePackageWkFile("package.wk", ".") or {
-		IO.writeStderrTextSync("error: \{error.message}\n")
+		_writeErr("error: \{error.message}\n")
 		return 1
 	}
 
@@ -1264,7 +1278,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 
 	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
 		if ownSpecs.count == 0 {
-			IO.writeStderrTextSync("error: library package '\{manifest.id}' has no sources\n")
+			_writeErr("error: library package '\{manifest.id}' has no sources\n")
 			return 1
 		}
 		if manifest.pkgType == "static" || opts.flags.contains(.emitC) {
@@ -1320,7 +1334,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	}
 
 	if ownSpecs.count == 0 {
-		IO.writeStderrTextSync("error: package '\{manifest.id}' has no source files\n")
+		_writeErr("error: package '\{manifest.id}' has no source files\n")
 		return 1
 	}
 
@@ -1418,7 +1432,7 @@ func _runBuild(opts _BuildOptions) Int {
 		return _runPackageCommand(opts)
 	}
 	if opts.paths.count == 0 {
-		IO.writeStderrTextSync("error: no input file or directory specified\n")
+		_writeErr("error: no input file or directory specified\n")
 		return 1
 	}
 
@@ -1441,14 +1455,14 @@ func _runBuild(opts _BuildOptions) Int {
 				specs.append(SourceFileSpec(f, []))
 			}
 		} else if Disk.isDirectorySync(p) {
-			IO.writeStderrTextSync("error: directory input '\{p}' is not supported; pass explicit .nira files or a glob pattern (e.g. '\{_stripTrailingSlashes(p)}/**/*.nira')\n")
+			_writeErr("error: directory input '\{p}' is not supported; pass explicit .nira files or a glob pattern (e.g. '\{_stripTrailingSlashes(p)}/**/*.nira')\n")
 			return 1
 		} else {
 			specs.append(SourceFileSpec(p, []))
 		}
 	}
 	if specs.count == 0 {
-		IO.writeStderrTextSync("error: no .nira files found\n")
+		_writeErr("error: no .nira files found\n")
 		return 1
 	}
 
@@ -1571,7 +1585,7 @@ func _mainEntry() Int {
 			var stageName = arg.slice(eqPos, arg.count - eqPos)
 			var parsed = _parseAstStage(stageName)
 			if !parsed.ok {
-				IO.writeStderrTextSync("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)\n")
+				_writeErr("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)\n")
 				return 1
 			}
 			opts.astStage = parsed.stage
@@ -1617,7 +1631,7 @@ func _mainEntry() Int {
 
 	if opts.workingDirectory.count > 0 {
 		if !Disk.setWorkingDirectorySync(opts.workingDirectory) {
-			IO.writeStderrTextSync("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+			_writeErr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
 			return 1
 		}
 	}

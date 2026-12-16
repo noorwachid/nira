@@ -1,7 +1,8 @@
 import IO
 
 func fail(msg String) {
-	IO.writeStderrTextSync("ASSERTION FAILED: \{msg}\n")
+	var errMsg = "ASSERTION FAILED: \{msg}\n"
+	IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
 	IO.exit(1)
 }
 

@@ -64,14 +64,12 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	if strSym != null {
 		_addTypeFieldHelper(ctx, strSym, "count", ctx.typeInt, true)
 		_addTypeMethodHelper(ctx, strSym, "append", [ctx.typeString], ctx.typeVoid)
-		_addTypeMethodHelper(ctx, strSym, "appendByte", [ctx.typeByte], ctx.typeVoid)
-		_addTypeMethodHelper(ctx, strSym, "appendBytes", [UnitType("ByteBuffer"), ctx.typeInt], ctx.typeVoid)
-		_addTypeMethodHelper(ctx, strSym, "appendByteBuffer", [UnitType("ByteBuffer")], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "clear", [], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "slice", [ctx.typeInt, ctx.typeInt], ctx.typeString)
 		_addTypeMethodHelper(ctx, strSym, "startsWith", [ctx.typeString], ctx.typeBool)
 		_addTypeMethodHelper(ctx, strSym, "endsWith", [ctx.typeString], ctx.typeBool)
 		_addTypeMethodHelper(ctx, strSym, "compare", [ctx.typeString], ctx.typeInt)
+		_addTypeMethodHelper(ctx, strSym, "toBytes", [], GenericType(UnitType("Array"), [ctx.typeByte]))
 	}
 
 	var errSym = _addBuiltinTypeHelper(ctx, "Error", ctx.typeError)
@@ -311,35 +309,9 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	# Built-in AsyncIO module
 	var aioPath = ["AsyncIO"]
 	var aioScope = ctx.getOrCreateModuleScope(aioPath)
-	var aioFlagNames = ["read", "write", "create", "append", "truncate"]
-	var aioFlagMembers [EnumMember] = []
-	for fnm in aioFlagNames {
-		aioFlagMembers.append(EnumMember(br, fnm, null))
-	}
-	var aioFlagEnum = EnumDecl(br, "Mode", aioFlagMembers)
-	var aioFlagType = MemberType(UnitType("AsyncIO"), "Mode")
-	var aioFlagSym = SymbolInfo("Mode", SymbolKind.enum, br)
-	aioFlagSym.type = aioFlagType
-	aioFlagSym.declNode = aioFlagEnum
-	aioFlagSym.modulePath = aioPath
-	aioFlagSym.setDeclScope(aioScope)
-	var aioFlagMScope = Scope(ScopeKind.typeBody, aioScope)
-	aioFlagMScope.setOwnerType(aioFlagSym)
-	aioFlagSym.memberScope = aioFlagMScope
-	for fnm in aioFlagNames {
-		var mSym = SymbolInfo(fnm, SymbolKind.enumMember, br)
-		mSym.type = aioFlagType
-		mSym.ownerTypeName = "Mode"
-		mSym.modulePath = aioPath
-		aioFlagMScope.define(mSym)
-	}
-	aioScope.define(aioFlagSym)
-	var aioFlagsType = GenericType(UnitType("Flags"), [aioFlagType, UnitType("UInt8")])
 	var taskIntType = GenericType(UnitType("Task"), [ctx.typeInt])
-	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "open", [ctx.typeString, aioFlagsType], ctx.typeInt)
 	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "read", [ctx.typeInt, ctx.typeInt, bbType], taskIntType)
 	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "write", [ctx.typeInt, ctx.typeInt, bbType, ctx.typeInt], taskIntType)
-	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "close", [ctx.typeInt], ctx.typeVoid)
 }
 
 func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {

@@ -182,15 +182,15 @@ func _runCaptured(cmdLine String, logPath String) Int {
 
 func _readLog(logPath String) String {
 	if !Disk.isFileSync(logPath) { return "" }
-	return Disk.readTextFileSync(logPath)
+	return Conv.bytesToString(Disk.readFileSync(logPath))
 }
 
 func _printLogFile(logPath String) {
 	var content = _readLog(logPath)
 	if content.count > 0 {
-		IO.writeStderrTextSync(content)
+		IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(content), content.count))
 		if !content.endsWith("\n") {
-			IO.writeStderrTextSync("\n")
+			IO.writeErrorSync(['\n' as Byte])
 		}
 	}
 }
@@ -199,7 +199,7 @@ func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowM
 	if tc.expectedOutPath.count == 0 { return true }
 	var expected = ""
 	if Disk.isFileSync(tc.expectedOutPath) {
-		expected = _normalizeOutput(Disk.readTextFileSync(tc.expectedOutPath))
+		expected = _normalizeOutput(Conv.bytesToString(Disk.readFileSync(tc.expectedOutPath)))
 	} else if !allowMissingAsEmpty {
 		print("[\{kindLabel} FAIL] \{tc.displayName} (missing expected output file: \{tc.expectedOutPath})")
 		return false
@@ -208,7 +208,8 @@ func _checkExpectedOutput(tc _TestCase, logPath String, kindLabel String, allowM
 	if actual != expected {
 		print("[\{kindLabel} FAIL] \{tc.displayName} (output mismatch)")
 		var expectedLabel = if Disk.isFileSync(tc.expectedOutPath): tc.expectedOutPath else: "<empty>"
-		IO.writeStderrTextSync("--- expected (\{expectedLabel}) ---\n\{expected}\n--- actual ---\n\{actual}\n")
+		var msg = "--- expected (\{expectedLabel}) ---\n\{expected}\n--- actual ---\n\{actual}\n"
+		IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
 		return false
 	}
 	return true
@@ -306,7 +307,8 @@ func _mainEntry() Int {
 
 	if opts.workingDirectory.count > 0 {
 		if !Disk.setWorkingDirectorySync(opts.workingDirectory) {
-			IO.writeStderrTextSync("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+			var msg = "error: cannot change working directory to '\{opts.workingDirectory}'\n"
+			IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
 			return 1
 		}
 	}
@@ -316,7 +318,8 @@ func _mainEntry() Int {
 
 	if Disk.isFileSync("package.wk") {
 		var manifest = parsePackageWkFile("package.wk", ".") or {
-			IO.writeStderrTextSync("error: \{error.message}\n")
+			var msg = "error: \{error.message}\n"
+			IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
 			return 1
 		}
 		for r in manifest.repositories { repos.append(r) }
@@ -332,7 +335,8 @@ func _mainEntry() Int {
 	}
 
 	if opts.paths.count == 0 {
-		IO.writeStderrTextSync("error: no tests found (no package.wk tests or test directory)\n")
+		var msg = "error: no tests found (no package.wk tests or test directory)\n"
+		IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
 		return 1
 	}
 
@@ -345,7 +349,8 @@ func _mainEntry() Int {
 		} else if Disk.isFileSync(p) {
 			tests.append(_classifyTest(p, _basename(p)))
 		} else {
-			IO.writeStderrTextSync("error: test path not found: \{p}\n")
+			var msg = "error: test path not found: \{p}\n"
+			IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
 			return 1
 		}
 	}
@@ -358,7 +363,8 @@ func _mainEntry() Int {
 	}
 
 	if filtered.count == 0 {
-		IO.writeStderrTextSync("error: no matching tests found\n")
+		var msg = "error: no matching tests found\n"
+		IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
 		return 1
 	}
 

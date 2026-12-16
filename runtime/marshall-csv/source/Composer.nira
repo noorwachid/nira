@@ -11,24 +11,29 @@ func _needsQuoting(field String, delimiter Byte, quote Byte, quoteAll Bool) Bool
 	return false
 }
 
-func _appendField(out String, field String, delimiter Byte, quote Byte, quoteAll Bool) String {
+func _appendField(out [Byte], field String, delimiter Byte, quote Byte, quoteAll Bool) [Byte] {
 	if !_needsQuoting(field, delimiter, quote, quoteAll) {
-		out.append(field)
+		var fb = field.toBytes()
+		var fi = 0
+		while fi < fb.count {
+			out.append(fb[fi])
+			fi += 1
+		}
 		return out
 	}
-	out.appendByte(quote)
+	out.append(quote)
 	var i = 0
 	while i < field.count {
 		var b = field[i]
 		if b == quote {
-			out.appendByte(quote)
-			out.appendByte(quote)
+			out.append(quote)
+			out.append(quote)
 		} else {
-			out.appendByte(b)
+			out.append(b)
 		}
 		i += 1
 	}
-	out.appendByte(quote)
+	out.append(quote)
 	return out
 }
 
@@ -39,22 +44,27 @@ func compose(
 	lineEnding String = "\n",
 	quoteAll Bool = false
 ) String {
-	var out = ""
+	var out [Byte] = []
+	var leBytes = lineEnding.toBytes()
 	var r = 0
 	while r < rows.count {
 		if r > 0 {
-			out.append(lineEnding)
+			var li = 0
+			while li < leBytes.count {
+				out.append(leBytes[li])
+				li += 1
+			}
 		}
 		var row = rows[r]
 		var c = 0
 		while c < row.count {
 			if c > 0 {
-				out.appendByte(delimiter)
+				out.append(delimiter)
 			}
 			out = _appendField(out, row[c], delimiter, quote, quoteAll)
 			c += 1
 		}
 		r += 1
 	}
-	return out
+	return String.fromBytes(out) or { "" }
 }

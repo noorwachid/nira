@@ -10,9 +10,8 @@ class PassLowerSyntax {
 	}
 
 	func _tupleFieldName(idx Int) String {
-		var s = ""
-		s.appendByte((('a' as Int) + idx) as Byte)
-		return s
+		var b = (('a' as Int) + idx) as Byte
+		return C.pointerToString(C.addressOf(b), 1)
 	}
 
 	func _expandTupleUnpackStmts(stmts [Node]) [Node] {

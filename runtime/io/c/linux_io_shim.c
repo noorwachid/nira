@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -375,4 +376,120 @@ void nira_io_set_cached_stream(int32_t kind, void* stream) {
 		atomic_fetch_add((_Atomic int64_t*)stream, 1);
 		g_cached_streams[kind] = stream;
 	}
+}
+
+#define NIRA_MAX_SIGNALS 64
+static _Atomic int g_signal_write_fds[NIRA_MAX_SIGNALS];
+static int g_signal_read_fds[NIRA_MAX_SIGNALS];
+static int g_signal_inited = 0;
+
+static void nira_signal_init_tables(void) {
+	if (g_signal_inited) return;
+	for (int i = 0; i < NIRA_MAX_SIGNALS; i++) {
+		atomic_store(&g_signal_write_fds[i], -1);
+		g_signal_read_fds[i] = -1;
+	}
+	g_signal_inited = 1;
+}
+
+static void nira_signal_handler(int sig) {
+	if (sig <= 0 || sig >= NIRA_MAX_SIGNALS) return;
+	int wfd = atomic_load(&g_signal_write_fds[sig]);
+	if (wfd >= 0) {
+		uint8_t b = (uint8_t)sig;
+		ssize_t ignored = write(wfd, &b, 1);
+		(void)ignored;
+	}
+}
+
+int32_t nira_signal_number(int32_t kind) {
+	switch (kind) {
+		case 0: return SIGINT;
+		case 1: return SIGTERM;
+		case 2: return SIGHUP;
+		case 3: return SIGQUIT;
+		case 4: return SIGUSR1;
+		case 5: return SIGUSR2;
+		case 6: return SIGCHLD;
+		case 7: return SIGPIPE;
+		case 8: return SIGALRM;
+		default: return -1;
+	}
+}
+
+int64_t nira_signal_watch(int32_t sig) {
+	nira_signal_init_tables();
+	if (sig <= 0 || sig >= NIRA_MAX_SIGNALS) return -EINVAL;
+	if (g_signal_read_fds[sig] >= 0) {
+		return (int64_t)g_signal_read_fds[sig];
+	}
+	int fds[2] = { -1, -1 };
+	if (pipe(fds) != 0) {
+		return -(int64_t)errno;
+	}
+	fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+	fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+	int wflags = fcntl(fds[1], F_GETFL, 0);
+	if (wflags >= 0) fcntl(fds[1], F_SETFL, wflags | O_NONBLOCK);
+
+	atomic_store(&g_signal_write_fds[sig], fds[1]);
+	g_signal_read_fds[sig] = fds[0];
+
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = nira_signal_handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESTART;
+	if (sigaction((int)sig, &sa, NULL) != 0) {
+		int err = errno;
+		atomic_store(&g_signal_write_fds[sig], -1);
+		g_signal_read_fds[sig] = -1;
+		close(fds[0]);
+		close(fds[1]);
+		return -(int64_t)err;
+	}
+	return (int64_t)fds[0];
+}
+
+void nira_signal_unwatch(int32_t sig) {
+	nira_signal_init_tables();
+	if (sig <= 0 || sig >= NIRA_MAX_SIGNALS) return;
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_DFL;
+	sigemptyset(&sa.sa_mask);
+	sigaction((int)sig, &sa, NULL);
+
+	int wfd = atomic_exchange(&g_signal_write_fds[sig], -1);
+	int rfd = g_signal_read_fds[sig];
+	g_signal_read_fds[sig] = -1;
+	if (wfd >= 0) close(wfd);
+	if (rfd >= 0) close(rfd);
+}
+
+int32_t nira_signal_ignore(int32_t sig) {
+	if (sig <= 0 || sig >= NIRA_MAX_SIGNALS) return -EINVAL;
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_IGN;
+	sigemptyset(&sa.sa_mask);
+	return sigaction((int)sig, &sa, NULL) == 0 ? 0 : -(int32_t)errno;
+}
+
+int32_t nira_signal_reset(int32_t sig) {
+	if (sig <= 0 || sig >= NIRA_MAX_SIGNALS) return -EINVAL;
+	struct sigaction sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = SIG_DFL;
+	sigemptyset(&sa.sa_mask);
+	return sigaction((int)sig, &sa, NULL) == 0 ? 0 : -(int32_t)errno;
+}
+
+int32_t nira_signal_raise(int32_t sig) {
+	return raise((int)sig) == 0 ? 0 : -1;
+}
+
+int32_t nira_signal_send(int32_t pid, int32_t sig) {
+	if (pid <= 0) return -EINVAL;
+	return kill((pid_t)pid, (int)sig) == 0 ? 0 : -(int32_t)errno;
 }

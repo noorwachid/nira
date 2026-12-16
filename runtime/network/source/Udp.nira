@@ -112,26 +112,6 @@ class UdpSocket {
 		return n as Int
 	}
 
-	func sendTextToSync(text String, host String, port Int) Int! {
-		if socket.isClosed() {
-			return NetworkError("udp socket is closed")
-		}
-		if text.count == 0 {
-			return 0
-		}
-		var n = nira_net_udp_sendto(
-			socket.fd as Int32,
-			C.stringToPointer(text),
-			text.count as Int64,
-			C.stringToZPointer(host),
-			port as Int32
-		)
-		if n < (0 as Int64) {
-			return netErrorFromCode("udp sendTextTo failed", n as Int)
-		}
-		return n as Int
-	}
-
 	func recvFromSync(maxBytes Int = 65535) UdpPacket! {
 		if socket.isClosed() {
 			return NetworkError("udp socket is closed")
@@ -192,18 +172,6 @@ class UdpSocket {
 		var box = NetErrBox()
 		var res = await Task<Int>.detach(() -> {
 			return self.sendToSync(data, host, port) or {
-				box.set(error)
-				return -1
-			}
-		})!
-		if box.hasError { return Error(box.message) }
-		return res
-	}
-
-	func sendTextTo(text String, host String, port Int) Task<Int> {
-		var box = NetErrBox()
-		var res = await Task<Int>.detach(() -> {
-			return self.sendTextToSync(text, host, port) or {
 				box.set(error)
 				return -1
 			}

@@ -28,8 +28,9 @@ func testIpAndResolve() {
 
 func runEchoServer(listener TcpListener) Task<Bool> {
 	var client = await listener.accept()!
-	var msg = await client.readText(1024)!
-	await client.writeText("echo:\{msg}")!
+	var msgBytes = await client.read(1024)!
+	var msg = String.fromBytes(msgBytes)!
+	await client.write("echo:\{msg}".toBytes())!
 	client.close()
 	return true
 }
@@ -54,14 +55,20 @@ func testTcpAsync() {
 		listener.close()
 		return
 	}
-	await client.writeText("hello-nira") or {
-		fail("writeText failed: \{error.message}")
+	await client.write("hello-nira".toBytes()) or {
+		fail("write failed: \{error.message}")
 		client.close()
 		listener.close()
 		return
 	}
-	var reply = await client.readText(1024) or {
-		fail("readText failed: \{error.message}")
+	var replyBytes = await client.read(1024) or {
+		fail("read failed: \{error.message}")
+		client.close()
+		listener.close()
+		return
+	}
+	var reply = String.fromBytes(replyBytes) or {
+		fail("fromBytes failed: \{error.message}")
 		client.close()
 		listener.close()
 		return
@@ -98,8 +105,8 @@ func testUdpAsync() {
 	}
 
 	var recvTask = srv.recvFrom(1024)
-	var sent = await cli.sendTextTo("ping-udp", "127.0.0.1", srvAddr.port) or {
-		fail("udp sendTextTo failed: \{error.message}")
+	var sent = await cli.sendTo("ping-udp".toBytes(), "127.0.0.1", srvAddr.port) or {
+		fail("udp sendTo failed: \{error.message}")
 		cli.close()
 		srv.close()
 		return
@@ -112,7 +119,13 @@ func testUdpAsync() {
 		srv.close()
 		return
 	}
-	assertEqString(pkt.text(), "ping-udp", "udp received payload")
+	var pktText = String.fromBytes(pkt.data) or {
+		fail("fromBytes failed: \{error.message}")
+		cli.close()
+		srv.close()
+		return
+	}
+	assertEqString(pktText, "ping-udp", "udp received payload")
 	cli.close()
 	srv.close()
 }

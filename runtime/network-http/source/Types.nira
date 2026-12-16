@@ -91,24 +91,16 @@ func unpackHeaders(raw String) [Header] {
 			colon += 1
 		}
 		if colon > i && colon < lineEnd {
-			var name = ""
-			var k = i
-			while k < colon {
-				name.appendByte(raw[k])
-				k += 1
-			}
+			var name = raw.slice(i, colon - i)
 			var valStart = colon + 1
 			while valStart < lineEnd && (raw[valStart] == ' ' || raw[valStart] == '\t') {
 				valStart += 1
 			}
-			var val = ""
-			var v = valStart
-			while v < lineEnd {
-				if raw[v] != '\r' {
-					val.appendByte(raw[v])
-				}
-				v += 1
+			var valEnd = lineEnd
+			if valEnd > valStart && raw[valEnd - 1] == '\r' {
+				valEnd -= 1
 			}
+			var val = raw.slice(valStart, valEnd - valStart)
 			out.append(Header(name, val))
 		}
 		i = lineEnd + 1
@@ -169,12 +161,13 @@ func parseUrl(url String) ParsedUrl! {
 		return HttpError("invalid URL (missing scheme): \{url}")
 	}
 
-	var scheme = ""
+	var schemeBytes [Byte] = []
 	var sIdx = 0
 	while sIdx < schemeEnd {
-		scheme.appendByte(_toLowerChar(url[sIdx]))
+		schemeBytes.append(_toLowerChar(url[sIdx]))
 		sIdx += 1
 	}
+	var scheme = String.fromBytes(schemeBytes) or { "" }
 	if scheme != "http" && scheme != "https" {
 		return HttpError("unsupported URL scheme: \{scheme}")
 	}
@@ -190,12 +183,7 @@ func parseUrl(url String) ParsedUrl! {
 		p += 1
 	}
 
-	var authority = ""
-	var aIdx = authStart
-	while aIdx < pathStart {
-		authority.appendByte(url[aIdx])
-		aIdx += 1
-	}
+	var authority = url.slice(authStart, pathStart - authStart)
 	if authority.count == 0 {
 		return HttpError("invalid URL (missing host): \{url}")
 	}
@@ -203,12 +191,9 @@ func parseUrl(url String) ParsedUrl! {
 	var path = ""
 	if pathStart < url.count {
 		if url[pathStart] == '?' {
-			path.appendByte('/')
-		}
-		var q = pathStart
-		while q < url.count {
-			path.appendByte(url[q])
-			q += 1
+			path = "/\{url.slice(pathStart, url.count - pathStart)}"
+		} else {
+			path = url.slice(pathStart, url.count - pathStart)
 		}
 	} else {
 		path = "/"
@@ -231,19 +216,9 @@ func parseUrl(url String) ParsedUrl! {
 		if closeBracket < 0 {
 			return HttpError("invalid IPv6 host in URL: \{url}")
 		}
-		host = ""
-		var hIdx = 1
-		while hIdx < closeBracket {
-			host.appendByte(authority[hIdx])
-			hIdx += 1
-		}
+		host = authority.slice(1, closeBracket - 1)
 		if closeBracket + 1 < authority.count && authority[closeBracket + 1] == ':' {
-			var portStr = ""
-			var ptIdx = closeBracket + 2
-			while ptIdx < authority.count {
-				portStr.appendByte(authority[ptIdx])
-				ptIdx += 1
-			}
+			var portStr = authority.slice(closeBracket + 2, authority.count - (closeBracket + 2))
 			port = Conv.parseInt(portStr)
 		}
 	} else {
@@ -257,18 +232,8 @@ func parseUrl(url String) ParsedUrl! {
 			cIdx += 1
 		}
 		if colonIdx >= 0 {
-			host = ""
-			var hIdx = 0
-			while hIdx < colonIdx {
-				host.appendByte(authority[hIdx])
-				hIdx += 1
-			}
-			var portStr = ""
-			var ptIdx = colonIdx + 1
-			while ptIdx < authority.count {
-				portStr.appendByte(authority[ptIdx])
-				ptIdx += 1
-			}
+			host = authority.slice(0, colonIdx)
+			var portStr = authority.slice(colonIdx + 1, authority.count - (colonIdx + 1))
 			port = Conv.parseInt(portStr)
 		}
 	}

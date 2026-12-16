@@ -6,8 +6,9 @@ import TestSuite
 
 func runTlsEchoServer(listener TlsListener) Task<Bool> {
 	var client = await listener.accept()!
-	var msg = await client.readText(1024)!
-	await client.writeText("tls-echo:\{msg}")!
+	var msgBytes = await client.read(1024)!
+	var msg = String.fromBytes(msgBytes)!
+	await client.write("tls-echo:\{msg}".toBytes())!
 	client.close()
 	return true
 }
@@ -57,14 +58,20 @@ func testTlsHandshakeAndEcho() {
 	assertEqString(client.alpnProtocol(), "h2", "ALPN negotiated h2")
 	assertTrue(client.tlsVersion().count > 0, "TLS version populated")
 
-	await client.writeText("secret-nira") or {
+	await client.write("secret-nira".toBytes()) or {
 		fail("TLS write failed: \{error.message}")
 		client.close()
 		listener.close()
 		return
 	}
-	var reply = await client.readText(1024) or {
+	var replyBytes = await client.read(1024) or {
 		fail("TLS read failed: \{error.message}")
+		client.close()
+		listener.close()
+		return
+	}
+	var reply = String.fromBytes(replyBytes) or {
+		fail("fromBytes failed: \{error.message}")
 		client.close()
 		listener.close()
 		return
