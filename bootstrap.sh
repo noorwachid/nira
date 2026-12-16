@@ -16,7 +16,7 @@ fi
 
 mkdir -p "$OUT_DIR"
 
-echo "==> Generating unity C sources in $OUT_DIR..."
+echo "==> Generating unity C sources in $OUT_DIR"
 "$NIRA_BIN" build --release --unity --emit-c -o "$OUT_DIR/compiler.c" --working-directory "$SCRIPT_DIR/compiler"
 "$NIRA_BIN" build --release --unity --emit-c -o "$OUT_DIR/ls.c" --working-directory "$SCRIPT_DIR/ls"
 "$NIRA_BIN" build --release --unity --emit-c -o "$OUT_DIR/test.c" --working-directory "$SCRIPT_DIR/test"
@@ -31,3 +31,8 @@ echo "Compile on another machine with:"
 echo "  gcc -O2 \"$OUT_DIR/compiler.c\" -o nira -lm"
 echo "  gcc -O2 \"$OUT_DIR/ls.c\" -o nira-ls -lm"
 echo "  gcc -O2 \"$OUT_DIR/test.c\" -o nira-test -lm"
+
+CURRENT_DIR=pwd
+
+echo "\n==> Commit the changes"
+cd $OUT_DIR && git add . && git commit -m 'update toolkit' && cd $CURRENT_DIR
