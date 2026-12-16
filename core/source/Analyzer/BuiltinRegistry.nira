@@ -508,7 +508,7 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	_addTypeFieldHelper(ctx, taskSym, "hasValue", ctx.typeBool)
 	_addTypeFieldHelper(ctx, taskSym, "resultValue", tOpt)
 	_addTypeFieldHelper(ctx, taskSym, "resultError", OptionalType(ctx.typeError))
-	_addTypeFieldHelper(ctx, taskSym, "value", ErrorType(tParam))
+	_addTypeFieldHelper(ctx, taskSym, "value", ErrorType(tParam), true)
 	_registerStructMethodSym(ctx, taskSym, mScope, mOnReady, [], ctx.typeVoid)
 	_registerStructMethodSym(ctx, taskSym, mScope, mOnComplete, [ctx.typeInt], ctx.typeVoid)
 	_registerStructMethodSym(ctx, taskSym, mScope, mCancel, [], ctx.typeVoid)

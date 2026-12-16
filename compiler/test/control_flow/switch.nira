@@ -8,10 +8,25 @@ func classify(x Int) String {
 	}
 }
 
+func _makeSwitchStr(tag String, x Int) String {
+	return "\{tag}_heap_allocated_switch_string_\{x}"
+}
+
+func classifyHoisted(x Int) String {
+	return switch x {
+		case 1: "a:\{_makeSwitchStr("one", x)}"
+		case 2: "b:\{_makeSwitchStr("two", x)}"
+		case: "c:\{_makeSwitchStr("other", x)}"
+	}
+}
+
 func main() {
 	assertEqString(classify(2), "small", "switch expr 2")
 	assertEqString(classify(5), "medium", "switch expr 5")
 	assertEqString(classify(10), "large", "switch expr default")
+	assertEqString(classifyHoisted(1), "a:one_heap_allocated_switch_string_1", "switch expr hoisted 1")
+	assertEqString(classifyHoisted(2), "b:two_heap_allocated_switch_string_2", "switch expr hoisted 2")
+	assertEqString(classifyHoisted(9), "c:other_heap_allocated_switch_string_9", "switch expr hoisted default")
 
 	var out = ""
 	var v = 2

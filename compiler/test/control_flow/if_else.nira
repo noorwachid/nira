@@ -1,5 +1,9 @@
 import TestSuite
 
+func _makeLongStr(prefix String, n Int) String {
+	return "\{prefix}_heap_allocated_test_string_\{n}"
+}
+
 func main() {
 	var x = 10
 	var branch = ""
@@ -17,6 +21,15 @@ func main() {
 
 	var nested = if x > 20: 1 else: if x > 5: 2 else: 3
 	assertEqInt(nested, 2, "nested if expression")
+
+	var hoistedElse = if x < 5: "" else: "  \{_makeLongStr("else", x)};\n"
+	assertEqString(hoistedElse, "  else_heap_allocated_test_string_10;\n", "if expr hoisted else")
+
+	var hoistedThen = if x == 10: "  \{_makeLongStr("then", x)};\n" else: ""
+	assertEqString(hoistedThen, "  then_heap_allocated_test_string_10;\n", "if expr hoisted then")
+
+	var hoistedLen = if x == 10: _makeLongStr("len", x).count else: 0
+	assertEqInt(hoistedLen, 33, "if expr hoisted unmanaged")
 }
 
 main()

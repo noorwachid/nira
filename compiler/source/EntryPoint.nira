@@ -663,6 +663,122 @@ func _buildSharedLibraryPackageIncremental(
 	return (ok: true, rebuilt: needRelink, info: info)
 }
 
+func _isCHeaderFile(name String) Bool {
+	return name.endsWith(".h") || name.endsWith(".hh") || name.endsWith(".hpp") || name.endsWith(".hxx") || name.endsWith(".inc")
+}
+
+func _scanCHeaderDir(dir String, recursive Bool, visited [String: Bool]) Int {
+	if dir.count == 0 || !Disk.isDirectorySync(dir) { return 0 }
+	var norm = _normalizeAbsPath(dir)
+	if visited.has(norm) { return 0 }
+	visited[norm] = true
+	var latest = 0
+	var entries = Disk.listDirectorySync(dir)
+	for entry in entries {
+		if entry == "." || entry == ".." { continue }
+		var full = joinPackagePath(dir, entry)
+		if Disk.isDirectorySync(full) {
+			if recursive && entry != ".git" && entry != "build" {
+				var sub = _scanCHeaderDir(full, true, visited)
+				if sub > latest { latest = sub }
+			}
+		} else if _isCHeaderFile(entry) {
+			var mt = Disk.getModifiedTimeSync(full)
+			if mt > latest { latest = mt }
+		}
+	}
+	return latest
+}
+
+func _collectLatestCHeaderTimestamp(depDir String, depManifest PackageManifest) Int {
+	var latest = 0
+	var visited [String: Bool] = [:]
+	for inc in depManifest.c.includeDirectories {
+		var incDir = joinPackagePath(depDir, inc)
+		var ts = _scanCHeaderDir(incDir, true, visited)
+		if ts > latest { latest = ts }
+	}
+	for csrc in depManifest.c.sources {
+		var fullCSrc = joinPackagePath(depDir, csrc)
+		var parentDir = Disk.getParentDirectoryPath(fullCSrc)
+		var ts = _scanCHeaderDir(parentDir, false, visited)
+		if ts > latest { latest = ts }
+	}
+	return latest
+}
+
+func _buildCPackageIncremental(
+	depManifest PackageManifest,
+	depDir String,
+	depWk String,
+	rctx _PkgResolveCtx,
+	anyChildRebuilt Bool
+) (ok Bool, rebuilt Bool, latestTs Int) {
+	var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
+	var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
+	var manifestTs = Disk.getModifiedTimeSync(depWk)
+	var headerTs = _collectLatestCHeaderTimestamp(depDir, depManifest)
+	var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
+
+	var cachedTs [String: Int] = if rctx.cacheDir.count > 0: _loadModuleCache(rctx.cacheDir, depManifest.id) else: [:]
+	var nextCache [String: Int] = [:]
+	nextCache["__manifest__"] = manifestTs
+	nextCache["__headers__"] = headerTs
+	nextCache["__sources_count__"] = depManifest.c.sources.count
+
+	var globalDirty = anyChildRebuilt || !cachedTs.has("__manifest__") || cachedTs["__manifest__"] != manifestTs || !cachedTs.has("__headers__") || cachedTs["__headers__"] != headerTs || !cachedTs.has("__sources_count__") || cachedTs["__sources_count__"] != depManifest.c.sources.count
+
+	var cObjs [String] = []
+	var anyObjRebuilt = false
+	var cIdx = 0
+	for csrc in depManifest.c.sources {
+		var fullCSrc = joinPackagePath(depDir, csrc)
+		var objPath = "\{cObjDir}/c_\{cIdx}.o"
+		var srcTs = Disk.getModifiedTimeSync(fullCSrc)
+		if srcTs > latestTs { latestTs = srcTs }
+		var srcKey = "src:\{cIdx}:\{_sanitizeCacheName(csrc)}"
+		nextCache[srcKey] = srcTs
+
+		var objExists = Disk.isFileSync(objPath)
+		var objTs = if objExists: Disk.getModifiedTimeSync(objPath) else: 0
+		var unitDirty = globalDirty || !objExists || srcTs > objTs || manifestTs > objTs || headerTs > objTs || !cachedTs.has(srcKey) || cachedTs[srcKey] != srcTs
+		if unitDirty {
+			_ensureDirRecursive(cObjDir)
+			var cUnitCfg = PackageCConfig()
+			for inc in depManifest.c.includeDirectories { cUnitCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
+			for inc in rctx.cCfg.includeDirectories { cUnitCfg.includeDirectories.append(inc) }
+			for fl in depManifest.c.flags { cUnitCfg.flags.append(fl) }
+			if !_compileCFileToTarget(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true) {
+				return (ok: false, rebuilt: false, latestTs: latestTs)
+			}
+			anyObjRebuilt = true
+		}
+		cObjs.append(objPath)
+		cIdx += 1
+	}
+
+	var archiveExists = Disk.isFileSync(cArchiveOut)
+	var archiveTs = if archiveExists: Disk.getModifiedTimeSync(cArchiveOut) else: 0
+	var needArchive = anyObjRebuilt || !archiveExists || latestTs > archiveTs
+	if needArchive {
+		_ensureDirRecursive(rctx.libDir)
+		if archiveExists {
+			Disk.removeFileSync(cArchiveOut)
+		}
+		var arArgs [String] = ["rcs", cArchiveOut]
+		for o in cObjs { arArgs.append(o) }
+		if IO.execute("ar", arArgs) != 0 {
+			return (ok: false, rebuilt: false, latestTs: latestTs)
+		}
+		print("Built C library: \{cArchiveOut}")
+	}
+
+	if rctx.cacheDir.count > 0 {
+		_saveModuleCache(rctx.cacheDir, depManifest.id, nextCache)
+	}
+	return (ok: true, rebuilt: needArchive, latestTs: latestTs)
+}
+
 func _resolvePackageDeps(
 	manifest PackageManifest,
 	searchRepos [String],
@@ -704,34 +820,13 @@ func _resolvePackageDeps(
 		for fl in depManifest.c.flags { rctx.cCfg.flags.append(fl) }
 
 		if depManifest.pkgType == "c" && depManifest.c.sources.count > 0 {
-			var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
-			if !Disk.isFileSync(cArchiveOut) {
-				var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
-				Disk.createDirectorySync(cObjDir)
-				var cObjs [String] = []
-				var cIdx = 0
-				for csrc in depManifest.c.sources {
-					var fullCSrc = joinPackagePath(depDir, csrc)
-					var objPath = "\{cObjDir}/c_\{cIdx}.o"
-					var cUnitCfg = PackageCConfig()
-					for inc in depManifest.c.includeDirectories { cUnitCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
-					for inc in rctx.cCfg.includeDirectories { cUnitCfg.includeDirectories.append(inc) }
-					for fl in depManifest.c.flags { cUnitCfg.flags.append(fl) }
-					if !_compileCFileToTarget(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true) {
-						return false
-					}
-					cObjs.append(objPath)
-					cIdx += 1
-				}
-				var arArgs [String] = ["rcs", cArchiveOut]
-				for o in cObjs { arArgs.append(o) }
-				if IO.execute("ar", arArgs) != 0 { return false }
-				print("Built C library: \{cArchiveOut}")
-				rctx.rebuiltPackages[depId] = true
+			if rctx.allowPrebuilt {
+				var absLibDir = _normalizeAbsPath(rctx.libDir)
+				rctx.cCfg.flags.append("-L\{absLibDir}")
+				rctx.cCfg.flags.append("-l\{depManifest.output}")
+			} else {
+				for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 			}
-			var absLibDir = _normalizeAbsPath(rctx.libDir)
-			rctx.cCfg.flags.append("-L\{absLibDir}")
-			rctx.cCfg.flags.append("-l\{depManifest.output}")
 		} else {
 			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 		}
@@ -748,6 +843,27 @@ func _resolvePackageDeps(
 					anyChildRebuilt = true
 					break
 				}
+			}
+		}
+
+		if depManifest.pkgType == "c" {
+			if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
+				var cBuildRes = _buildCPackageIncremental(depManifest, depDir, depWk, rctx, anyChildRebuilt)
+				if !cBuildRes.ok {
+					return false
+				}
+				rctx.pkgLatestCache[depManifest.id] = cBuildRes.latestTs
+				if cBuildRes.rebuilt {
+					rctx.rebuiltPackages[depId] = true
+				}
+			} else {
+				var manifestTs = Disk.getModifiedTimeSync(depWk)
+				var headerTs = _collectLatestCHeaderTimestamp(depDir, depManifest)
+				var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
+				if anyChildRebuilt || (rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != latestTs) {
+					rctx.rebuiltPackages[depId] = true
+				}
+				rctx.pkgLatestCache[depManifest.id] = latestTs
 			}
 		}
 

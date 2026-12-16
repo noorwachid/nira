@@ -59,9 +59,16 @@ class PassRefCount {
 		if node == null || !(node is MemberAccess) { return false }
 		var ma = node as MemberAccess
 		if ma.target.type == null { return false }
+		if ctx.isArrayType(ma.target.type) { return false }
+		if ctx.isHashTableType(ma.target.type) {
+			return ma.member == "keys" || ma.member == "values"
+		}
 		var typeSym = ctx.resolveTypeSymbol(ma.target.type)
 		if typeSym == null { return false }
-		if typeSym.name == "Array" || typeSym.name == "HashTable" { return false }
+		if typeSym.name == "Array" { return false }
+		if typeSym.name == "HashTable" {
+			return ma.member == "keys" || ma.member == "values"
+		}
 		var mem = ctx.lookupMemberInType(typeSym, ma.member)
 		if mem == null || mem.kind != SymbolKind.property { return false }
 		if typeSym.name == "WeakRef" && ma.member == "value" { return true }
@@ -248,6 +255,25 @@ class PassRefCount {
 			return hasManagedOwnedSubexpr(expr.expr)
 		} else if expr is ErrorOr {
 			return hasManagedOwnedSubexpr(expr.expr)
+		} else if expr is If {
+			if hasManagedOwnedSubexpr(expr.condition) { return true }
+			if hasManagedOwnedSubexpr(expr.thenBranch) { return true }
+			if hasManagedOwnedSubexpr(expr.elseBranch) { return true }
+			return false
+		} else if expr is Switch {
+			if hasManagedOwnedSubexpr(expr.target) { return true }
+			for sc in expr.cases {
+				for p in sc.patterns {
+					if hasManagedOwnedSubexpr(p) { return true }
+				}
+				if hasManagedOwnedSubexpr(sc.body) { return true }
+			}
+			return false
+		} else if expr is TupleLiteral {
+			for ent in expr.entries {
+				if hasManagedOwnedSubexpr(ent.value) { return true }
+			}
+			return false
 		}
 		return false
 	}
@@ -304,29 +330,9 @@ class PassRefCount {
 			}
 			return expr
 		} else if expr is If {
-			var nc = hoistOwnedSubexpr(expr.condition, state)
-			if nc != null { expr.condition = nc }
-			var nt = makeOwnedBranch(expr.thenBranch)
-			if nt != null { expr.thenBranch = nt }
-			var eb = expr.elseBranch
-			if eb != null {
-				expr.elseBranch = makeOwnedBranch(eb)
-			}
-			return expr
+			return processIfExpr(expr, state, isManaged(expr.type))
 		} else if expr is Switch {
-			var nt = hoistOwnedSubexpr(expr.target, state)
-			if nt != null { expr.target = nt }
-			for sc in expr.cases {
-				var j = 0
-				while j < sc.patterns.count {
-					var np = hoistOwnedSubexpr(sc.patterns[j], state)
-					if np != null { sc.patterns[j] = np }
-					j += 1
-				}
-				var nb = makeOwnedBranch(sc.body)
-				if nb != null { sc.body = nb }
-			}
-			return expr
+			return processSwitchExpr(expr, state, isManaged(expr.type))
 		} else if expr is ParenExpr {
 			var pr = expr as ParenExpr
 			var ne = hoistChildren(pr.expr, state)
@@ -504,19 +510,101 @@ class PassRefCount {
 			return expr
 		}
 		if expr is If {
-			var nc = hoistOwnedSubexpr(expr.condition, state)
-			if nc != null { expr.condition = nc }
+			return processIfExpr(expr, state, true)
+		}
+		if expr is Switch {
+			return processSwitchExpr(expr, state, true)
+		}
+		var hoisted = hoistChildren(expr, state)
+		if hoisted != null && isManaged(hoisted.type) && !isOwnedExpr(hoisted) && !(hoisted is NullLiteral) {
+			return makeRetain(hoisted)
+		}
+		return hoisted
+	}
+
+	func processIfExpr(expr If, state _RcHoistState, wantOwned Bool) Node {
+		var nc = hoistOwnedSubexpr(expr.condition, state)
+		if nc != null { expr.condition = nc }
+		var eb = expr.elseBranch
+		if expr.thenBranch is Block || (eb != null && eb is Block) {
 			var nt = makeOwnedBranch(expr.thenBranch)
 			if nt != null { expr.thenBranch = nt }
-			var eb = expr.elseBranch
 			if eb != null {
 				expr.elseBranch = makeOwnedBranch(eb)
 			}
 			return expr
 		}
-		if expr is Switch {
-			var nt = hoistOwnedSubexpr(expr.target, state)
-			if nt != null { expr.target = nt }
+
+		var thenState = _RcHoistState()
+		scopeStack.append(_RcScope(false, false, []))
+		var nt = if wantOwned: makeOwnedValue(expr.thenBranch, thenState) else: hoistOwnedSubexpr(expr.thenBranch, thenState)
+		scopeStack.remove(scopeStack.count - 1)
+
+		var elseState = _RcHoistState()
+		var ne Node? = null
+		if eb != null {
+			scopeStack.append(_RcScope(false, false, []))
+			ne = if wantOwned: makeOwnedValue(eb, elseState) else: hoistOwnedSubexpr(eb, elseState)
+			scopeStack.remove(scopeStack.count - 1)
+		}
+
+		if thenState.stmts.count == 0 && thenState.tempVars.count == 0 && elseState.stmts.count == 0 && elseState.tempVars.count == 0 {
+			if nt != null { expr.thenBranch = nt }
+			if eb != null && ne != null { expr.elseBranch = ne }
+			return expr
+		}
+
+		var r = expr.range
+		var resType = expr.type
+		var resName = nextTempName()
+		state.stmts.append(makeTempDecl(r, resName, resType, null))
+
+		var thenVal Node = if nt != null: nt else: expr.thenBranch
+		var thenAsg = Assign(r, makeTempId(r, resName, resType), thenVal)
+		thenAsg.type = resType
+		thenState.stmts.append(thenAsg)
+		var ti = thenState.tempVars.count - 1
+		while ti >= 0 {
+			var tid = ID(r, thenState.tempVars[ti].name)
+			tid.type = thenState.tempVars[ti].type
+			tid.isGenerated = thenState.tempVars[ti].isGenerated
+			thenState.stmts.append(makeRelease(tid))
+			ti -= 1
+		}
+
+		var elseBlk Node? = null
+		if eb != null {
+			var elseVal Node = if ne != null: ne else: eb
+			var elseAsg = Assign(r, makeTempId(r, resName, resType), elseVal)
+			elseAsg.type = resType
+			elseState.stmts.append(elseAsg)
+			var ei = elseState.tempVars.count - 1
+			while ei >= 0 {
+				var eid = ID(r, elseState.tempVars[ei].name)
+				eid.type = elseState.tempVars[ei].type
+				eid.isGenerated = elseState.tempVars[ei].isGenerated
+				elseState.stmts.append(makeRelease(eid))
+				ei -= 1
+			}
+			elseBlk = Block(r, elseState.stmts)
+		}
+
+		var ifStmt = If(r, expr.condition, Block(r, thenState.stmts), elseBlk)
+		ifStmt.type = ctx.typeVoid
+		state.stmts.append(ifStmt)
+		return makeTempId(r, resName, resType)
+	}
+
+	func processSwitchExpr(expr Switch, state _RcHoistState, wantOwned Bool) Node {
+		var nt = hoistOwnedSubexpr(expr.target, state)
+		if nt != null { expr.target = nt }
+
+		var needLower = false
+		var hasBlock = false
+		for sc in expr.cases {
+			if sc.body is Block { hasBlock = true }
+		}
+		if hasBlock {
 			for sc in expr.cases {
 				var j = 0
 				while j < sc.patterns.count {
@@ -529,11 +617,62 @@ class PassRefCount {
 			}
 			return expr
 		}
-		var hoisted = hoistChildren(expr, state)
-		if hoisted != null && isManaged(hoisted.type) && !isOwnedExpr(hoisted) && !(hoisted is NullLiteral) {
-			return makeRetain(hoisted)
+
+		var caseStates [_RcHoistState] = []
+		var caseVals [Node] = []
+		for sc in expr.cases {
+			var j = 0
+			while j < sc.patterns.count {
+				var np = hoistOwnedSubexpr(sc.patterns[j], state)
+				if np != null { sc.patterns[j] = np }
+				j += 1
+			}
+			var cState = _RcHoistState()
+			scopeStack.append(_RcScope(false, false, []))
+			var nb = if wantOwned: makeOwnedValue(sc.body, cState) else: hoistOwnedSubexpr(sc.body, cState)
+			scopeStack.remove(scopeStack.count - 1)
+			if cState.stmts.count > 0 || cState.tempVars.count > 0 {
+				needLower = true
+			}
+			caseStates.append(cState)
+			caseVals.append(if nb != null: nb else: sc.body)
 		}
-		return hoisted
+
+		if !needLower {
+			var ci = 0
+			while ci < expr.cases.count {
+				expr.cases[ci].body = caseVals[ci]
+				ci += 1
+			}
+			return expr
+		}
+
+		var r = expr.range
+		var resType = expr.type
+		var resName = nextTempName()
+		state.stmts.append(makeTempDecl(r, resName, resType, null))
+
+		var ci = 0
+		while ci < expr.cases.count {
+			var cState = caseStates[ci]
+			var cAsg = Assign(r, makeTempId(r, resName, resType), caseVals[ci])
+			cAsg.type = resType
+			cState.stmts.append(cAsg)
+			var ti = cState.tempVars.count - 1
+			while ti >= 0 {
+				var tid = ID(r, cState.tempVars[ti].name)
+				tid.type = cState.tempVars[ti].type
+				tid.isGenerated = cState.tempVars[ti].isGenerated
+				cState.stmts.append(makeRelease(tid))
+				ti -= 1
+			}
+			expr.cases[ci].body = Block(r, cState.stmts)
+			ci += 1
+		}
+
+		expr.type = ctx.typeVoid
+		state.stmts.append(expr)
+		return makeTempId(r, resName, resType)
 	}
 
 	func makeOwnedBranch(branch Node?) Node? {

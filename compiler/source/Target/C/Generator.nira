@@ -4779,7 +4779,9 @@ class _CGen {
 							var tramp = "NryDetachFnTramp_\{taskM}_\{fnExpr}"
 							extraProtos.append("static void \{tramp}(void* cls, void* taskPtr);\n")
 							extraProtos.append("static \{taskPtrC} \{hName}(void);\n")
-							var callBody = if isVoidCl: "    \{fnExpr}();\n    Nrm\{inner}_resolve(t, true);\n" else: "    \{cType(ct.returnType)} _res = \{fnExpr}();\n    Nrm\{inner}_resolve(t, _res);\n"
+							var relStmt = emitReleaseStmt(ct.returnType, "_res")
+							var relLine = if relStmt.count > 0: "    \{relStmt}\n" else: ""
+							var callBody = if isVoidCl: "    \{fnExpr}();\n    Nrm\{inner}_resolve(t, true);\n" else: "    \{cType(ct.returnType)} _res = \{fnExpr}();\n    Nrm\{inner}_resolve(t, _res);\n\{relLine}"
 							extraHelpers.append("static void \{tramp}(void* cls, void* taskPtr) {\n    (void)cls;\n    \{taskPtrC} t = (\{taskPtrC})taskPtr;\n\{callBody}}\n")
 							extraHelpers.append("static \{taskPtrC} \{hName}(void) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->Nr_status = Nr_TaskStatus_started;\n    NrxThreadPoolSubmit(\{tramp}, NULL, (void*)t);\n    return t;\n}\n\n")
 						}
@@ -4791,7 +4793,9 @@ class _CGen {
 						var tramp = "NryDetachTramp_\{taskM}_\{encodeTypeInner(fnT)}"
 						extraProtos.append("static void \{tramp}(void* cls, void* taskPtr);\n")
 						extraProtos.append("static \{taskPtrC} \{hName}(\{clC} fn);\n")
-						var callBody = if isVoidCl: "    _cl->_call((void*)_cl);\n    Nrm\{inner}_resolve(t, true);\n" else: "    \{cType(ct.returnType)} _res = _cl->_call((void*)_cl);\n    Nrm\{inner}_resolve(t, _res);\n"
+						var relStmt = emitReleaseStmt(ct.returnType, "_res")
+						var relLine = if relStmt.count > 0: "    \{relStmt}\n" else: ""
+						var callBody = if isVoidCl: "    _cl->_call((void*)_cl);\n    Nrm\{inner}_resolve(t, true);\n" else: "    \{cType(ct.returnType)} _res = _cl->_call((void*)_cl);\n    Nrm\{inner}_resolve(t, _res);\n\{relLine}"
 						extraHelpers.append("static void \{tramp}(void* cls, void* taskPtr) {\n    \{clC} _cl = (\{clC})cls;\n    \{taskPtrC} t = (\{taskPtrC})taskPtr;\n\{callBody}}\n")
 						extraHelpers.append("static \{taskPtrC} \{hName}(\{clC} fn) {\n    \{taskPtrC} t = Nrn\{inner}();\n    t->Nr_status = Nr_TaskStatus_started;\n    NrxThreadPoolSubmit(\{tramp}, (void*)fn, (void*)t);\n    return t;\n}\n\n")
 					}
