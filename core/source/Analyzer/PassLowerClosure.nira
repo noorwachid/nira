@@ -524,6 +524,15 @@ class PassLowerClosure {
 				}
 			} else if baseCallee is MemberAccess {
 				var mtt = baseCallee.target.type
+				if mtt != null {
+					var mttc = ctx.canonicalizeType(mtt)
+					if mttc != null && mttc is GenericType {
+						var mgt = mttc as GenericType
+						if mgt.baseType is UnitType && mgt.baseType.symbol == "Actor" && mgt.args.count == 1 && baseCallee.member != "withLock" {
+							mtt = mgt.args[0]
+						}
+					}
+				}
 				if mtt == null || mtt is UnknownType {
 					isDirect = true
 				} else {

@@ -59,6 +59,30 @@ class PassRefCount {
 		if node == null || !(node is MemberAccess) { return false }
 		var ma = node as MemberAccess
 		if ma.target.type == null { return false }
+		var tc = ctx.canonicalizeType(ma.target.type)
+		if tc != null && tc is GenericType {
+			var gt = tc as GenericType
+			if gt.baseType is UnitType && gt.baseType.symbol == "Actor" && gt.args.count == 1 && ma.member != "withLock" {
+				var innerT = gt.args[0]
+				if ctx.isArrayType(innerT) {
+					return ma.member == "count" || ma.member == "first" || ma.member == "last"
+				}
+				if ctx.isHashTableType(innerT) {
+					return ma.member == "count" || ma.member == "keys" || ma.member == "values"
+				}
+				var innerSym = ctx.resolveTypeSymbol(innerT)
+				if innerSym != null {
+					var mem = ctx.lookupMemberInType(innerSym, ma.member)
+					if mem != null && mem.kind == SymbolKind.func {
+						return false
+					}
+				}
+				if ma.type != null && ma.type is ClosureType {
+					return false
+				}
+				return true
+			}
+		}
 		if ctx.isArrayType(ma.target.type) { return false }
 		if ctx.isHashTableType(ma.target.type) {
 			return ma.member == "keys" || ma.member == "values"
@@ -397,8 +421,25 @@ class PassRefCount {
 			if nt != null { expr.target = nt }
 			return expr
 		} else if expr is Call {
-			var nc = hoistOwnedSubexpr(expr.callee, state)
-			if nc != null { expr.callee = nc }
+			var skipCalleeHoist = false
+			if expr.callee is MemberAccess {
+				var cma = expr.callee as MemberAccess
+				if cma.target.type != null {
+					var ctc = ctx.canonicalizeType(cma.target.type)
+					if ctc != null && ctc is GenericType {
+						var cgt = ctc as GenericType
+						if cgt.baseType is UnitType && cgt.baseType.symbol == "Actor" && cgt.args.count == 1 {
+							skipCalleeHoist = true
+							var nt = hoistOwnedSubexpr(cma.target, state)
+							if nt != null { cma.target = nt }
+						}
+					}
+				}
+			}
+			if !skipCalleeHoist {
+				var nc = hoistOwnedSubexpr(expr.callee, state)
+				if nc != null { expr.callee = nc }
+			}
 			var paramTypes [Type] = []
 			if expr.callee.type != null && expr.callee.type is ClosureType {
 				paramTypes = (expr.callee.type as ClosureType).params

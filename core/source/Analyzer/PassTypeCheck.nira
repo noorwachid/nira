@@ -518,7 +518,14 @@ class PassTypeCheck {
 		if node == null || !(node is MemberAccess) { return null }
 		var ma = node as MemberAccess
 		var checkedTarget = checkExpr(scope, ma.target, null)
-		var typeSym = ctx.resolveTypeSymbol(checkedTarget.type, scope)
+		var targetT = checkedTarget.type
+		if targetT != null && targetT is GenericType {
+			var gt = targetT as GenericType
+			if gt.baseType is UnitType && gt.baseType.symbol == "Actor" && gt.args.count == 1 && ma.member != "withLock" {
+				targetT = gt.args[0]
+			}
+		}
+		var typeSym = ctx.resolveTypeSymbol(targetT, scope)
 		if typeSym != null {
 			return ctx.lookupMemberInType(typeSym, ma.member)
 		}
@@ -1551,6 +1558,11 @@ class PassTypeCheck {
 			}
 		}
 
+		# Actor<T> forwards member access to T (except Actor's own withLock)
+		if tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Actor" && tt.args.count == 1 && ma.member != "withLock" {
+			tt = tt.args[0]
+		}
+
 		# User-defined Class / Struct / Union / BuiltinType
 		var foundMem = lookupMemberInTypeWithSubstitution(scope, tt, ma.member, ma.range)
 		if foundMem.found && foundMem.memSym != null {
@@ -1929,7 +1941,7 @@ class PassTypeCheck {
 				var baseType Type = if typeSym.type != null: typeSym.type else: UnitType(typeSym.name)
 				constructedType = GenericType(baseType, argTypes)
 				ga.type = constructedType
-			} else if (typeSym.name == "Box" || typeSym.name == "WeakRef") && typeSym.modulePath.count == 0 {
+			} else if (typeSym.name == "Box" || typeSym.name == "WeakRef" || typeSym.name == "Actor" || typeSym.name == "Channel") && typeSym.modulePath.count == 0 {
 				var inferredT Type? = null
 				if expectedType != null {
 					var expCan = ctx.canonicalizeType(expectedType, scope)
@@ -1938,7 +1950,7 @@ class PassTypeCheck {
 						if expGt.args.count == 1 { inferredT = expGt.args[0] }
 					}
 				}
-				if call.args.count >= 1 {
+				if typeSym.name != "Channel" && call.args.count >= 1 {
 					var checkedArg0 = checkExpr(scope, call.args[0], inferredT)
 					call.args[0] = checkedArg0
 					if inferredT == null && checkedArg0.type != null && !(checkedArg0.type is UnknownType) {
@@ -2172,7 +2184,14 @@ class PassTypeCheck {
 					return sym.declNode as FuncDecl
 				}
 			}
-			var typeSym = ctx.resolveTypeSymbol(target.target.type, scope)
+			var targetT = target.target.type
+			if targetT != null && targetT is GenericType {
+				var gt = targetT as GenericType
+				if gt.baseType is UnitType && gt.baseType.symbol == "Actor" && gt.args.count == 1 && target.member != "withLock" {
+					targetT = gt.args[0]
+				}
+			}
+			var typeSym = ctx.resolveTypeSymbol(targetT, scope)
 			if typeSym != null {
 				var mem = ctx.lookupMemberInType(typeSym, target.member)
 				if mem != null && mem.declNode != null && mem.declNode is FuncDecl {

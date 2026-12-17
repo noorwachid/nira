@@ -664,6 +664,51 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var barWait = FuncDecl(br, "wait", [], [], boolLit, false, false, false, Block(br, []))
 	var barPair = _registerBuiltinClass(ctx, "Barrier", [barCtor, barWait])
 	_registerStructMethodSym(ctx, barPair.sym, barPair.scope, barWait, [], ctx.typeBool)
+
+	# Actor<T>
+	var actWithLockFnT = ClosureType([tParam], ctx.typeVoid)
+	var actCtor = CreateDecl(br, [FuncParam(br, "initial", tLit, null)], false, Block(br, []))
+	var actWithLock = FuncDecl(br, "withLock", [], [FuncParam(br, "fn", TypeLiteral(br, actWithLockFnT), null)], voidLit, false, false, false, Block(br, []))
+	var actClass = ClassDecl(br, "Actor", ["T"], false, null, [actCtor, actWithLock])
+	var actSym = SymbolInfo("Actor", SymbolKind.class, br)
+	actSym.type = UnitType("Actor")
+	actSym.declNode = actClass
+	actSym.setDeclScope(ctx.builtinScope)
+	var actMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	actMScope.setOwnerType(actSym)
+	actSym.memberScope = actMScope
+	_registerStructMethodSym(ctx, actSym, actMScope, actWithLock, [actWithLockFnT], ctx.typeVoid)
+	ctx.builtinScope.define(actSym)
+	ctx.globalTypes["Actor"] = actSym
+
+	# Channel<T>
+	var chOpt = OptionalType(tParam)
+	var chOptLit = TypeLiteral(br, chOpt)
+	var chCtor = CreateDecl(br, [FuncParam(br, "capacity", intLit, IntLiteral(br, 0))], false, Block(br, []))
+	var chSend = FuncDecl(br, "send", [], [FuncParam(br, "value", tLit, null)], boolLit, false, false, false, Block(br, []))
+	var chTrySend = FuncDecl(br, "trySend", [], [FuncParam(br, "value", tLit, null)], boolLit, false, false, false, Block(br, []))
+	var chRecv = FuncDecl(br, "receive", [], [], chOptLit, false, false, false, Block(br, []))
+	var chTryRecv = FuncDecl(br, "tryReceive", [], [], chOptLit, false, false, false, Block(br, []))
+	var chClose = FuncDecl(br, "close", [], [], voidLit, false, false, false, Block(br, []))
+	var chIsClosed = Decl(br, "isClosed", boolLit, null)
+	var chCount = Decl(br, "count", intLit, null)
+	var chClass = ClassDecl(br, "Channel", ["T"], false, null, [chCtor, chSend, chTrySend, chRecv, chTryRecv, chClose, chIsClosed, chCount])
+	var chSym = SymbolInfo("Channel", SymbolKind.class, br)
+	chSym.type = UnitType("Channel")
+	chSym.declNode = chClass
+	chSym.setDeclScope(ctx.builtinScope)
+	var chMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	chMScope.setOwnerType(chSym)
+	chSym.memberScope = chMScope
+	_addTypeFieldHelper(ctx, chSym, "isClosed", ctx.typeBool)
+	_addTypeFieldHelper(ctx, chSym, "count", ctx.typeInt)
+	_registerStructMethodSym(ctx, chSym, chMScope, chSend, [tParam], ctx.typeBool)
+	_registerStructMethodSym(ctx, chSym, chMScope, chTrySend, [tParam], ctx.typeBool)
+	_registerStructMethodSym(ctx, chSym, chMScope, chRecv, [], chOpt)
+	_registerStructMethodSym(ctx, chSym, chMScope, chTryRecv, [], chOpt)
+	_registerStructMethodSym(ctx, chSym, chMScope, chClose, [], ctx.typeVoid)
+	ctx.builtinScope.define(chSym)
+	ctx.globalTypes["Channel"] = chSym
 }
 
 func _registerBuiltinClass(ctx AnalyzerContext, name String, members [Node]) (sym SymbolInfo, scope Scope) {
