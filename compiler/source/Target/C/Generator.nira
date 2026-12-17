@@ -3164,10 +3164,10 @@ class _CGen {
 					var innerT = gt.args[0]
 					var actC = cType(ma.target.type)
 					var ownerM = resolveOwnerMangled(innerT)
-					var ce = if classTable.has(ownerM): classTable[ownerM] else: null
-					var se = if structTable.has(ownerM): structTable[ownerM] else: null
-					var declNode Node? = if ce != null: ce.decl else: (if se != null: se.decl else: null)
-					var propNode = findPropertyMember(declNode, ma.member)
+					var resolvedProp = resolvePropertyOwner(ownerM, ma.member)
+					var propOwnerM = resolvedProp.ownerMangled
+					var propNode = resolvedProp.prop
+					var isStructOwner = structTable.has(propOwnerM)
 					var valNode = stmt.value
 					var isPropagate = false
 					var orHandler Node? = null
@@ -3189,8 +3189,8 @@ class _CGen {
 					appendIndent(buf, indent)
 					buf.append("pthread_mutex_lock(&\{actTmp}->mu);\n")
 					if propNode != null {
-						var recv = if se != null: "&(\{actTmp}->Nr_value)" else: "(\{actTmp}->Nr_value)"
-						var setCall = "Nrps\{innerDeclName(ownerM)}_\{ma.member}(\{recv}, \{rhs})"
+						var recv = if isStructOwner: "&(\{actTmp}->Nr_value)" else: "((\{propOwnerM}*)(\{actTmp}->Nr_value))"
+						var setCall = "Nrps\{innerDeclName(propOwnerM)}_\{ma.member}(\{recv}, \{rhs})"
 						if propNode.setterCanThrow {
 							var eTmp = nextTmp()
 							var eCType = cType(ErrorType(null))
@@ -3246,10 +3246,10 @@ class _CGen {
 				}
 				if ma.target.type != null {
 					var ownerM = resolveOwnerMangled(ma.target.type)
-					var ce = if classTable.has(ownerM): classTable[ownerM] else: null
-					var se = if structTable.has(ownerM): structTable[ownerM] else: null
-					var declNode Node? = if ce != null: ce.decl else: (if se != null: se.decl else: null)
-					var propNode = findPropertyMember(declNode, ma.member)
+					var resolvedProp = resolvePropertyOwner(ownerM, ma.member)
+					var propOwnerM = resolvedProp.ownerMangled
+					var propNode = resolvedProp.prop
+					var isStructOwner = structTable.has(propOwnerM)
 					if propNode != null {
 						var valNode = stmt.value
 						var isPropagate = false
@@ -3267,17 +3267,19 @@ class _CGen {
 						var rhs = emitExprWithPreStmts(valNode, buf, indent)
 						var recv = emitExpr(ma.target)
 						var targetIsSelfPtr = curStruct != null && ma.target is ID && ma.target.symbol == "self"
-						if se != null && !targetIsSelfPtr {
+						if isStructOwner && !targetIsSelfPtr {
 							if !isAddressableLValue(ma.target) {
 								var tmp = nextTmp()
 								appendIndent(buf, indent)
-								buf.append("\{ownerM} \{tmp} = \{recv};\n")
+								buf.append("\{propOwnerM} \{tmp} = \{recv};\n")
 								recv = "&\{tmp}"
 							} else {
 								recv = "&(\{recv})"
 							}
+						} else if !isStructOwner {
+							recv = "(\{propOwnerM}*)\{recv}"
 						}
-						var setCall = "Nrps\{innerDeclName(ownerM)}_\{ma.member}(\{recv}, \{rhs})"
+						var setCall = "Nrps\{innerDeclName(propOwnerM)}_\{ma.member}(\{recv}, \{rhs})"
 						if propNode.setterCanThrow {
 							var eTmp = nextTmp()
 							var eCType = cType(ErrorType(null))
@@ -3623,6 +3625,28 @@ class _CGen {
 			}
 		}
 		return null
+	}
+
+	func resolvePropertyOwner(ownerM String, memberName String) (ownerMangled String, prop PropertyDecl?) {
+		if classTable.has(ownerM) {
+			var curM = ownerM
+			var guard = 0
+			while curM.count > 0 && guard < 64 {
+				guard += 1
+				if !classTable.has(curM) { break }
+				var curE = classTable[curM]
+				var p = findPropertyMember(curE.decl, memberName)
+				if p != null { return (ownerMangled: curM, prop: p) }
+				curM = curE.baseMangledName
+			}
+			return (ownerMangled: ownerM, prop: null)
+		}
+		if structTable.has(ownerM) {
+			var se = structTable[ownerM]
+			var p = findPropertyMember(se.decl, memberName)
+			return (ownerMangled: ownerM, prop: p)
+		}
+		return (ownerMangled: ownerM, prop: null)
 	}
 
 	func findFieldMember(declNode Node?, memberName String) Decl? {
@@ -4311,10 +4335,8 @@ class _CGen {
 				innerMa.type = expr.type
 				var readExpr = emitExpr(innerMa)
 				var ownerM = resolveOwnerMangled(innerT)
-				var ce = if classTable.has(ownerM): classTable[ownerM] else: null
-				var se = if structTable.has(ownerM): structTable[ownerM] else: null
-				var declNode Node? = if ce != null: ce.decl else: (if se != null: se.decl else: null)
-				var isPropGetter = findPropertyMember(declNode, expr.member) != null ||
+				var resolvedProp = resolvePropertyOwner(ownerM, expr.member)
+				var isPropGetter = resolvedProp.prop != null ||
 					(isHashTableType(innerT) && (expr.member == "keys" || expr.member == "values"))
 				if !isPropGetter && isManagedType(expr.type) {
 					readExpr = emitRetainExpr(expr.type, readExpr)
