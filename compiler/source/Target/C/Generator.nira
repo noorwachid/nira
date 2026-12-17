@@ -4630,7 +4630,21 @@ class _CGen {
 		if c.callee is ID && c.callee.symbol == "base" && curClass != null {
 			var baseM = if classTable.has(curOwnerMangled): classTable[curOwnerMangled].baseMangledName else: ""
 			if baseM.count > 0 {
-				return "Nrc\{innerDeclName(baseM)}((\{baseM}*)Nr_self\{emitCallArgsList(c.args, true)})"
+				var curB = baseM
+				var guard = 0
+				var hasCd = false
+				var ps [FuncParam] = []
+				while curB.count > 0 && guard < 64 {
+					guard += 1
+					if createDeclMap.has(curB) {
+						hasCd = true
+						ps = createDeclMap[curB].params
+						break
+					}
+					if classTable.has(curB) { curB = classTable[curB].baseMangledName }
+					else { break }
+				}
+				return "Nrc\{innerDeclName(baseM)}((\{baseM}*)Nr_self\{emitCallArgsList(c.args, true, ps, hasCd)})"
 			}
 		}
 		# 3. C.* builtins
