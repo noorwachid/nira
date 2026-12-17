@@ -39,8 +39,12 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 				k += 1
 				continue
 			}
-			var ast = if bytes.count > 0: parse(bytes, false) else: null
-			if ast != null {
+			if bytes.count > 0 {
+				var ast = parse(bytes, false) or {
+					print(error.message)
+					k += 1
+					continue
+				}
 				results.append(ModuleSourceInput(sp.filePath, ast, sp.modulePath))
 			}
 			k += 1

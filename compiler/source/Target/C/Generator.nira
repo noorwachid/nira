@@ -3216,7 +3216,6 @@ class _CGen {
 				return
 			}
 			var val = emitExprWithPreStmts(rv, buf, indent)
-			val = wrapAssignValue(curFuncRetType, rv, val)
 			if curCanThrow && curFuncRetType != null && curFuncRetType is ErrorType {
 				var rCType = cType(curFuncRetType)
 				var valIsErr = rv.type != null && ((rv.type is UnitType && rv.type.symbol == "Error") || isSubclassOfError(rv.type))
@@ -3224,9 +3223,11 @@ class _CGen {
 				if valIsErr {
 					buf.append("return (\{rCType}){ .is_error = 1, .error = (Nr_Error*)\{val} };\n")
 				} else {
+					val = wrapAssignValue((curFuncRetType as ErrorType).inner, rv, val)
 					buf.append("return (\{rCType}){ .is_error = 0, .value = \{val} };\n")
 				}
 			} else {
+				val = wrapAssignValue(curFuncRetType, rv, val)
 				appendIndent(buf, indent)
 				buf.append("return \{val};\n")
 			}

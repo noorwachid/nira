@@ -221,10 +221,10 @@ func lspAnalyzeDocument(
 	pkgCtx LspPkgContext,
 	allowSanitize Bool
 ) LspAnalyzedDoc {
-	var node = Nira.Parser.parse(lspStringToBytes(text), false)
+	var node Node? = Nira.Parser.parse(lspStringToBytes(text), false) or { null }
 	if node == null && allowSanitize {
 		var sanitized = lspSanitizeIncompleteText(text)
-		node = Nira.Parser.parse(lspStringToBytes(sanitized), false)
+		node = Nira.Parser.parse(lspStringToBytes(sanitized), false) or { null }
 	}
 	if node == null || !(node is Source) {
 		return LspAnalyzedDoc([], [], [])
