@@ -3189,6 +3189,8 @@ class _CGen {
 					appendIndent(buf, indent)
 					buf.append("pthread_mutex_lock(&\{actTmp}->mu);\n")
 					if propNode != null {
+						var pt Type? = if propNode.type != null: propNode.type else: (if propNode.typeLiteral != null: propNode.typeLiteral.type else: ma.type)
+						rhs = wrapAssignValue(pt, valNode, rhs)
 						var recv = if isStructOwner: "&(\{actTmp}->Nr_value)" else: "((\{propOwnerM}*)(\{actTmp}->Nr_value))"
 						var setCall = "Nrps\{innerDeclName(propOwnerM)}_\{ma.member}(\{recv}, \{rhs})"
 						if propNode.setterCanThrow {
@@ -3265,6 +3267,8 @@ class _CGen {
 							}
 						}
 						var rhs = emitExprWithPreStmts(valNode, buf, indent)
+						var pt Type? = if propNode.type != null: propNode.type else: (if propNode.typeLiteral != null: propNode.typeLiteral.type else: ma.type)
+						rhs = wrapAssignValue(pt, valNode, rhs)
 						var recv = emitExpr(ma.target)
 						var targetIsSelfPtr = curStruct != null && ma.target is ID && ma.target.symbol == "self"
 						if isStructOwner && !targetIsSelfPtr {
