@@ -10,5 +10,6 @@
   "Marshall.Wk": "../runtime/marshall-wk",
   "Network.Tls": "../runtime/network-tls",
   "Marshall.Json": "../runtime/marshall-json",
-  "TestSuite": "/home/noor/.local/share/nira/runtime/TestSuite"
+  "TestSuite": "/home/noor/.local/share/nira/runtime/TestSuite",
+  "Uuid": "../runtime/uuid"
 }

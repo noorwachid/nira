@@ -4104,6 +4104,12 @@ class _CGen {
 		} else if expr is ParenExpr { return "(\{emitExpr(expr.expr)})" } else if expr is ID {
 			var sym = expr.symbol
 			if rawCTemps.has(sym) || foreignSyms.has(sym) { return sym }
+			if sym == "base" && curClass != null && classTable.has(curOwnerMangled) {
+				var baseM = classTable[curOwnerMangled].baseMangledName
+				if baseM.count > 0 {
+					return "((\{baseM}*)Nr_self)"
+				}
+			}
 			var raw = if expr.isGenerated: "Nry\{sym}" else: "Nr_\{sym}"
 			if varDeclTypes.has(raw) {
 				return emitNarrowedValue(varDeclTypes[raw], expr.type, raw)
@@ -5660,7 +5666,8 @@ class _CGen {
 				return "\{fnName}(\{emitExpr(baseCallee.target)}\{emitCallArgsList(c.args, true)})"
 			}
 			if classTable.has(ownerM) {
-				if gArgs.count == 0 && classNeedsVTable(ownerM) && isMethodVirtual(ownerM, baseCallee.member) {
+				var isBaseCall = baseCallee.target is ID && baseCallee.target.symbol == "base"
+				if !isBaseCall && gArgs.count == 0 && classNeedsVTable(ownerM) && isMethodVirtual(ownerM, baseCallee.member) {
 					var root = findRootBaseClass(ownerM)
 					var defM = findMethodOwnerInChain(ownerM, baseCallee.member)
 					if defM.count == 0 { defM = ownerM }
