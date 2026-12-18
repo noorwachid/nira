@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PREFIX="${PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 RUNTIME_DIR="$PREFIX/share/nira/runtime"
-STAGE_COMPILER="$SCRIPT_DIR/compiler/build/release/bin/nira"
+STAGE_COMPILER="$SCRIPT_DIR/compiler/build/debug/bin/nira"
 
 if [ ! -x "$STAGE_COMPILER" ]; then
 	if command -v nira >/dev/null 2>&1; then
@@ -29,23 +29,33 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-RUNTIME_C_SHIMS=(
-	"$SCRIPT_DIR/runtime/conv/c/conv_shim.c"
-	"$SCRIPT_DIR/runtime/disk/c/linux_disk_shim.c"
-	"$SCRIPT_DIR/runtime/io/c/linux_io_shim.c"
-)
+build_target() {
+	local label="$1"
+	local workdir="$2"
+	local out_name="$3"
 
-echo "==> Building standalone nira compiler..."
-"$STAGE_COMPILER" build --release --emit-c -o "$TMP_DIR/nira.c" --working-directory "$SCRIPT_DIR/compiler"
-"$CC_BIN" -O2 "$TMP_DIR/nira.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira" -lm
+	echo "==> Building standalone $label..."
+	"$STAGE_COMPILER" build --release --unity --emit-c -o "$TMP_DIR/$out_name.c" --working-directory "$workdir"
+	"$CC_BIN" -O2 "$TMP_DIR/$out_name.c" -o "$TMP_DIR/$out_name" -lm
+}
 
-echo "==> Building standalone nira-ls language server..."
-"$TMP_DIR/nira" build --release --emit-c -o "$TMP_DIR/nira-ls.c" --working-directory "$SCRIPT_DIR/ls"
-"$CC_BIN" -O2 "$TMP_DIR/nira-ls.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-ls" -lm
+pids=()
+build_target "nira compiler" "$SCRIPT_DIR/compiler" "nira" &
+pids+=($!)
+build_target "nira-ls language server" "$SCRIPT_DIR/ls" "nira-ls" &
+pids+=($!)
+build_target "nira-test runner" "$SCRIPT_DIR/test" "nira-test" &
+pids+=($!)
 
-echo "==> Building standalone nira-test runner..."
-"$TMP_DIR/nira" build --release --emit-c -o "$TMP_DIR/nira-test.c" --working-directory "$SCRIPT_DIR/test"
-"$CC_BIN" -O2 "$TMP_DIR/nira-test.c" "${RUNTIME_C_SHIMS[@]}" -o "$TMP_DIR/nira-test" -lm
+failed=0
+for pid in "${pids[@]}"; do
+	if ! wait "$pid"; then
+		failed=1
+	fi
+done
+if [ "$failed" -ne 0 ]; then
+	exit 1
+fi
 
 echo "==> Installing binaries to $BIN_DIR..."
 mkdir -p "$BIN_DIR"
