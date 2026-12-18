@@ -136,6 +136,7 @@ class _CGen {
 	var rawCTemps [String: Bool]
 	var varDeclTypes [String: Type]
 	var globalVarTypes [String: Type]
+	var stackAllocDestroyFns [String: String]
 
 	create() {
 		self.allSources = []
@@ -202,6 +203,7 @@ class _CGen {
 		self.rawCTemps = [:]
 		self.varDeclTypes = [:]
 		self.globalVarTypes = [:]
+		self.stackAllocDestroyFns = [:]
 	}
 
 	func nextTmp() String {
@@ -1425,6 +1427,18 @@ class _CGen {
 			return "Nrra\{innerDeclName(m)}(\{expr})"
 		}
 		return expr
+	}
+
+	func emitStackDestroyStmt(t Type?, expr String, dName String) String {
+		if t == null { return "" }
+		if t is ParenType { return emitStackDestroyStmt(t.inner, expr, dName) }
+		if isStrongRefType(t) {
+			return "\{dName}((NrxObject*)\{expr});"
+		}
+		if isInterfaceType(t) {
+			return "\{dName}((NrxObject*)(\{expr}).self);"
+		}
+		return emitReleaseStmt(t, expr)
 	}
 
 	func emitReleaseStmt(t Type?, expr String) String {
@@ -2709,6 +2723,7 @@ class _CGen {
 
 	func emitParamRetains(params [FuncParam], buf _StringBuf) {
 		varDeclTypes = globalVarTypes
+		stackAllocDestroyFns = [:]
 		for p in params {
 			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
 			var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
@@ -2846,6 +2861,7 @@ class _CGen {
 				curFuncRetType = retT
 				curCanThrow = prop.getterCanThrow
 				varDeclTypes = globalVarTypes
+				stackAllocDestroyFns = [:]
 				emitBlockContents(gb, outFuncs, 1)
 				outFuncs.append("}\n\n")
 			}
@@ -2866,6 +2882,7 @@ class _CGen {
 				curFuncRetType = retT
 				curCanThrow = prop.setterCanThrow
 				varDeclTypes = globalVarTypes
+				stackAllocDestroyFns = [:]
 				if pt != null {
 					varDeclTypes["Nr_value"] = pt
 				}
@@ -2980,6 +2997,7 @@ class _CGen {
 	func emitBlockContents(blockNode Node?, buf _StringBuf, indent Int) {
 		if blockNode == null { return }
 		var savedVarTypes = varDeclTypes
+		var savedStackAllocFns = stackAllocDestroyFns
 		if blockNode is Block {
 			for s in blockNode.body {
 				emitStmt(s, buf, indent)
@@ -2988,6 +3006,7 @@ class _CGen {
 			emitStmt(blockNode, buf, indent)
 		}
 		varDeclTypes = savedVarTypes
+		stackAllocDestroyFns = savedStackAllocFns
 	}
 
 	func hoistErrorExprs(expr Node?, buf _StringBuf, indent Int) Node? {
@@ -3142,6 +3161,7 @@ class _CGen {
 					buf.append("Nrc\{inner}(&\{stkVar}\{argStr});\n")
 					appendIndent(buf, indent)
 					var ptrExpr = if isStrongRefType(dt): "(\{cType(dt)})&\{stkVar}" else: wrapAssignValue(dt, dv, "(\{clsM}*)&\{stkVar}")
+					stackAllocDestroyFns[cVar] = "Nrd\{inner}"
 					buf.append("\{cDeclVar(dt, cVar)} = \{ptrExpr};\n")
 					return
 				}
@@ -3569,7 +3589,7 @@ class _CGen {
 			if stmt.isUniqueTarget { return }
 			var t = stmt.expr.type
 			var e = emitLValue(stmt.expr)
-			var rel = emitReleaseStmt(t, e)
+			var rel = if stmt.expr is ID && stackAllocDestroyFns.has(e): emitStackDestroyStmt(t, e, stackAllocDestroyFns[e]) else: emitReleaseStmt(t, e)
 			if rel.count > 0 {
 				appendIndent(buf, indent)
 				buf.append("\{rel}\n")
