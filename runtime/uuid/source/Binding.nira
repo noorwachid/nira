@@ -1,0 +1,5 @@
+foreign C {
+	func nira_uuid_random_bytes(buf C.Pointer<Byte>, len Int64) Int32
+	func nira_uuid_now_ms() Int64
+	func nira_uuid_generate_v7(out16 C.Pointer<Byte>) Int32
+}

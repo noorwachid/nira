@@ -1,0 +1,210 @@
+import Uuid
+import TestSuite
+
+func _isValidUuidFormat(s String) Bool {
+	if s.count != 36 {
+		return false
+	}
+	var i = 0
+	while i < 36 {
+		var b = s[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if b != '-' {
+				return false
+			}
+		} else {
+			var isDigit = b >= '0' && b <= '9'
+			var isLowerHex = b >= 'a' && b <= 'f'
+			if !isDigit && !isLowerHex {
+				return false
+			}
+		}
+		i += 1
+	}
+	return true
+}
+
+func testNilAndMax() {
+	var n = Uuid.nil()
+	assertTrue(n.isNil(), "nil UUID should satisfy isNil()")
+	assertFalse(n.isMax(), "nil UUID should not satisfy isMax()")
+	assertEqString(n.toString(), "00000000-0000-0000-0000-000000000000", "nil toString")
+	assertEqString(n.toCompactString(), "00000000000000000000000000000000", "nil toCompactString")
+	assertEqString(n.toUrn(), "urn:uuid:00000000-0000-0000-0000-000000000000", "nil toUrn")
+	assertEqInt(n.version(), 0, "nil version")
+
+	var m = Uuid.max()
+	assertTrue(m.isMax(), "max UUID should satisfy isMax()")
+	assertFalse(m.isNil(), "max UUID should not satisfy isNil()")
+	assertEqString(m.toString(), "ffffffff-ffff-ffff-ffff-ffffffffffff", "max toString")
+	assertEqString(m.toUpperString(), "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF", "max toUpperString")
+
+	assertEqInt(n.compare(m), -1, "nil < max")
+	assertEqInt(m.compare(n), 1, "max > nil")
+	assertEqInt(n.compare(n), 0, "nil == nil")
+	assertFalse(n.equals(m), "nil != max")
+}
+
+func testUuidV4() {
+	var prev = Uuid.v4()
+	var i = 0
+	while i < 100 {
+		var u = Uuid.v4()
+		assertEqInt(u.version(), 4, "v4 version must be 4")
+		assertEqInt(u.variant(), 2, "v4 variant must be RFC 9562 (2)")
+		assertFalse(u.isNil(), "v4 must not be nil")
+
+		var s = u.toString()
+		assertTrue(_isValidUuidFormat(s), "v4 string format invalid: \{s}")
+		assertTrue(s[14] == '4', "v4 char 14 must be '4'")
+		var vChar = s[19]
+		assertTrue(vChar == '8' || vChar == '9' || vChar == 'a' || vChar == 'b', "v4 variant nibble invalid")
+
+		if i > 0 {
+			assertFalse(u.equals(prev), "consecutive v4 UUIDs must differ")
+		}
+		prev = u
+		i += 1
+	}
+
+	var gotErr = false
+	var _ = prev.timestampMs() or {
+		gotErr = true
+		0
+	}
+	assertTrue(gotErr, "timestampMs() on v4 should raise error")
+}
+
+func testUuidV7() {
+	var prev = Uuid.v7()
+	assertEqInt(prev.version(), 7, "v7 version must be 7")
+	assertEqInt(prev.variant(), 2, "v7 variant must be RFC 9562 (2)")
+
+	var ts = prev.timestampMs() or {
+		fail("timestampMs() on v7 failed: \{error.message}")
+		return
+	}
+	assertTrue(ts > 1700000000000, "v7 timestampMs should be > 2023")
+
+	var i = 0
+	while i < 5000 {
+		var cur = Uuid.v7()
+		assertEqInt(cur.version(), 7, "v7 version must be 7")
+		assertEqInt(cur.variant(), 2, "v7 variant must be 2")
+		assertTrue(_isValidUuidFormat(cur.toString()), "v7 string format invalid")
+		assertEqInt(prev.compare(cur), -1, "v7 must be strictly monotonic at iteration \{i}")
+		prev = cur
+		i += 1
+	}
+
+	var customMs = 1700000000123
+	var custom = Uuid.v7FromTimestampMs(customMs) or {
+		fail("v7FromTimestampMs failed: \{error.message}")
+		return
+	}
+	assertEqInt(custom.version(), 7, "custom v7 version")
+	assertEqInt(custom.variant(), 2, "custom v7 variant")
+	var gotMs = custom.timestampMs() or {
+		fail("custom timestampMs failed: \{error.message}")
+		return
+	}
+	assertEqInt(gotMs, customMs, "custom v7 timestampMs roundtrip")
+
+	var negErr = false
+	var _neg = Uuid.v7FromTimestampMs(-1) or {
+		negErr = true
+		Uuid.nil()
+	}
+	assertTrue(negErr, "negative timestampMs should fail")
+
+	var overflowErr = false
+	var _over = Uuid.v7FromTimestampMs(281474976710656) or {
+		overflowErr = true
+		Uuid.nil()
+	}
+	assertTrue(overflowErr, "49-bit timestampMs should fail")
+}
+
+func testParseAndBytes() {
+	var raw = "01941f29-7c00-7abc-8def-0123456789ab"
+	var u1 = Uuid.parse(raw) or {
+		fail("parse canonical failed: \{error.message}")
+		return
+	}
+	assertEqString(u1.toString(), raw, "canonical roundtrip")
+	assertEqInt(u1.version(), 7, "parsed v7 version")
+	assertEqInt(u1.variant(), 2, "parsed v7 variant")
+
+	var uUpper = Uuid.parse("01941F29-7C00-7ABC-8DEF-0123456789AB") or {
+		fail("parse uppercase failed: \{error.message}")
+		return
+	}
+	assertTrue(u1.equals(uUpper), "uppercase parse equals canonical")
+
+	var uCompact = Uuid.parse("01941f297c007abc8def0123456789ab") or {
+		fail("parse compact failed: \{error.message}")
+		return
+	}
+	assertTrue(u1.equals(uCompact), "compact parse equals canonical")
+
+	var uUrn = Uuid.parse("URN:UUID:01941f29-7c00-7abc-8def-0123456789ab") or {
+		fail("parse URN failed: \{error.message}")
+		return
+	}
+	assertTrue(u1.equals(uUrn), "URN parse equals canonical")
+
+	var uBraced = Uuid.parse("{01941f29-7c00-7abc-8def-0123456789ab}") or {
+		fail("parse braced failed: \{error.message}")
+		return
+	}
+	assertTrue(u1.equals(uBraced), "braced parse equals canonical")
+
+	var bytes = u1.toBytes()
+	assertEqInt(bytes.count, 16, "toBytes length")
+	var uFromBytes = Uuid.fromBytes(bytes) or {
+		fail("fromBytes failed: \{error.message}")
+		return
+	}
+	assertTrue(u1.equals(uFromBytes), "fromBytes roundtrip")
+
+	# Ensure toBytes returns a copy
+	bytes[0] = 255 as Byte
+	assertFalse(u1.bytes[0] == (255 as Byte), "toBytes must return an independent copy")
+
+	var invalidInputs = [
+		"",
+		"01941f29-7c00-7abc-8def-0123456789a",
+		"01941f29-7c00-7abc-8def-0123456789abc",
+		"01941f29-7c00-7abc-8def-0123456789az",
+		"01941f29_7c00-7abc-8def-0123456789ab",
+		"01941f297c00-7abc-8def-0123456789ab",
+	]
+	var idx = 0
+	while idx < invalidInputs.count {
+		var bad = invalidInputs[idx]
+		var failed = false
+		var _ = Uuid.parse(bad) or {
+			failed = true
+			Uuid.nil()
+		}
+		assertTrue(failed, "expected parse failure for: \{bad}")
+		idx += 1
+	}
+
+	var shortBytes [Byte] = [1 as Byte, 2 as Byte, 3 as Byte]
+	var shortFailed = false
+	var _ = Uuid.fromBytes(shortBytes) or {
+		shortFailed = true
+		Uuid.nil()
+	}
+	assertTrue(shortFailed, "fromBytes with 3 bytes should fail")
+}
+
+func main() {
+	testNilAndMax()
+	testUuidV4()
+	testUuidV7()
+	testParseAndBytes()
+}
+
+main()

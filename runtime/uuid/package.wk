@@ -1,0 +1,19 @@
+(
+	id: "Uuid",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Uuid.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_uuid_shim.c",
+				],
+			),
+		),
+	),
+)

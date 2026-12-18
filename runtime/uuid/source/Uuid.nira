@@ -1,0 +1,321 @@
+class UuidError: Error {
+	var offset Int
+
+	create(message String, offset Int = -1) {
+		self.message = message
+		self.offset = offset
+	}
+}
+
+func _copyBytes(src [Byte]) [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < src.count {
+		out.append(src[i])
+		i += 1
+	}
+	return out
+}
+
+func _zeroBytes16() [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < 16 {
+		out.append(0 as Byte)
+		i += 1
+	}
+	return out
+}
+
+func _hexChar(nibble Int, upper Bool) String {
+	var lowerDigits = "0123456789abcdef"
+	var upperDigits = "0123456789ABCDEF"
+	var table = if upper: upperDigits else: lowerDigits
+	return table.slice(nibble & 15, 1)
+}
+
+func _hexByte(b Byte, upper Bool) String {
+	var v = b as Int
+	return "\{_hexChar((v >> 4) & 15, upper)}\{_hexChar(v & 15, upper)}"
+}
+
+func _parseHexNibble(b Byte) Int {
+	if b >= '0' && b <= '9' {
+		return (b as Int) - ('0' as Int)
+	}
+	if b >= 'a' && b <= 'f' {
+		return (b as Int) - ('a' as Int) + 10
+	}
+	if b >= 'A' && b <= 'F' {
+		return (b as Int) - ('A' as Int) + 10
+	}
+	return -1
+}
+
+func _toLowerAscii(b Byte) Byte {
+	if b >= 'A' && b <= 'Z' {
+		return ((b as Int) + 32) as Byte
+	}
+	return b
+}
+
+func _startsWithIgnoreCase(s String, prefix String) Bool {
+	if s.count < prefix.count {
+		return false
+	}
+	var i = 0
+	while i < prefix.count {
+		if _toLowerAscii(s[i]) != _toLowerAscii(prefix[i]) {
+			return false
+		}
+		i += 1
+	}
+	return true
+}
+
+func _randomBytes16() [Byte] {
+	var buf = ByteBuffer(16)
+	var rc = nira_uuid_random_bytes(C.byteBufferToPointer(buf), 16 as Int64)
+	if rc != (0 as Int32) {
+		return _zeroBytes16()
+	}
+	return C.pointerToBytes(C.byteBufferToPointer(buf), 16)
+}
+
+func _setVersionAndVariant(bytes [Byte], version Int) [Byte] {
+	var out = _copyBytes(bytes)
+	var b6 = (out[6] as Int) & 255
+	out[6] = ((b6 & 15) | ((version & 15) << 4)) as Byte
+	var b8 = (out[8] as Int) & 255
+	out[8] = ((b8 & 63) | 128) as Byte
+	return out
+}
+
+struct Uuid {
+	var bytes [Byte]
+
+	create(bytes [Byte] = []) {
+		if bytes.count == 16 {
+			self.bytes = _copyBytes(bytes)
+		} else {
+			self.bytes = _zeroBytes16()
+		}
+	}
+
+	func version() Int {
+		return (((bytes[6] as Int) & 255) >> 4) & 15
+	}
+
+	func variant() Int {
+		var b8 = (bytes[8] as Int) & 255
+		if (b8 & 128) == 0 {
+			return 0
+		}
+		if (b8 & 192) == 128 {
+			return 2
+		}
+		if (b8 & 224) == 192 {
+			return 6
+		}
+		return 7
+	}
+
+	func isNil() Bool {
+		var i = 0
+		while i < 16 {
+			if bytes[i] != (0 as Byte) {
+				return false
+			}
+			i += 1
+		}
+		return true
+	}
+
+	func isMax() Bool {
+		var i = 0
+		while i < 16 {
+			if bytes[i] != (255 as Byte) {
+				return false
+			}
+			i += 1
+		}
+		return true
+	}
+
+	func timestampMs() Int! {
+		if version() != 7 {
+			return UuidError("timestampMs is only supported for UUID v7")
+		}
+		var ts = 0
+		var i = 0
+		while i < 6 {
+			ts = (ts << 8) | ((bytes[i] as Int) & 255)
+			i += 1
+		}
+		return ts
+	}
+
+	func toBytes() [Byte] {
+		return _copyBytes(bytes)
+	}
+
+	func _format(hyphenated Bool, upper Bool) String {
+		var out = ""
+		var i = 0
+		while i < 16 {
+			if hyphenated && (i == 4 || i == 6 || i == 8 || i == 10) {
+				out.append("-")
+			}
+			out.append(_hexByte(bytes[i], upper))
+			i += 1
+		}
+		return out
+	}
+
+	func toString() String {
+		return _format(true, false)
+	}
+
+	func toUpperString() String {
+		return _format(true, true)
+	}
+
+	func toCompactString() String {
+		return _format(false, false)
+	}
+
+	func toUrn() String {
+		return "urn:uuid:\{toString()}"
+	}
+
+	func equals(other Uuid) Bool {
+		var i = 0
+		while i < 16 {
+			if bytes[i] != other.bytes[i] {
+				return false
+			}
+			i += 1
+		}
+		return true
+	}
+
+	func compare(other Uuid) Int {
+		var i = 0
+		while i < 16 {
+			var a = (bytes[i] as Int) & 255
+			var b = (other.bytes[i] as Int) & 255
+			if a < b {
+				return -1
+			}
+			if a > b {
+				return 1
+			}
+			i += 1
+		}
+		return 0
+	}
+}
+
+func nil() Uuid {
+	return Uuid(_zeroBytes16())
+}
+
+func max() Uuid {
+	var out [Byte] = []
+	var i = 0
+	while i < 16 {
+		out.append(255 as Byte)
+		i += 1
+	}
+	return Uuid(out)
+}
+
+func v4() Uuid {
+	var bytes = _setVersionAndVariant(_randomBytes16(), 4)
+	return Uuid(bytes)
+}
+
+func v7() Uuid {
+	var buf = ByteBuffer(16)
+	var rc = nira_uuid_generate_v7(C.byteBufferToPointer(buf))
+	if rc != (0 as Int32) {
+		var fallback = _setVersionAndVariant(_zeroBytes16(), 7)
+		return Uuid(fallback)
+	}
+	return Uuid(C.pointerToBytes(C.byteBufferToPointer(buf), 16))
+}
+
+func v7FromTimestampMs(timestampMs Int) Uuid! {
+	if timestampMs < 0 || timestampMs > 281474976710655 {
+		return UuidError("timestampMs must be a 48-bit unsigned integer (0..281474976710655)")
+	}
+	var bytes = _randomBytes16()
+	bytes[0] = ((timestampMs >> 40) & 255) as Byte
+	bytes[1] = ((timestampMs >> 32) & 255) as Byte
+	bytes[2] = ((timestampMs >> 24) & 255) as Byte
+	bytes[3] = ((timestampMs >> 16) & 255) as Byte
+	bytes[4] = ((timestampMs >> 8) & 255) as Byte
+	bytes[5] = (timestampMs & 255) as Byte
+	return Uuid(_setVersionAndVariant(bytes, 7))
+}
+
+func fromBytes(bytes [Byte]) Uuid! {
+	if bytes.count != 16 {
+		return UuidError("UUID requires exactly 16 bytes, got \{bytes.count}")
+	}
+	return Uuid(bytes)
+}
+
+func parse(s String) Uuid! {
+	var start = 0
+	var end = s.count
+
+	if _startsWithIgnoreCase(s, "urn:uuid:") {
+		start = 9
+	} else if end >= 2 && s[0] == '{' && s[end - 1] == '}' {
+		start = 1
+		end = end - 1
+	}
+
+	var len = end - start
+	var expectHyphens = false
+	if len == 36 {
+		expectHyphens = true
+	} else if len == 32 {
+		expectHyphens = false
+	} else {
+		return UuidError("invalid UUID length \{len}", start)
+	}
+
+	var bytes [Byte] = []
+	var pos = start
+	var byteIdx = 0
+	while byteIdx < 16 {
+		if expectHyphens && (byteIdx == 4 || byteIdx == 6 || byteIdx == 8 || byteIdx == 10) {
+			if pos >= end || s[pos] != '-' {
+				return UuidError("expected '-' at offset \{pos}", pos)
+			}
+			pos += 1
+		}
+		if pos + 1 >= end {
+			return UuidError("unexpected end of UUID at offset \{pos}", pos)
+		}
+		var hi = _parseHexNibble(s[pos])
+		if hi < 0 {
+			return UuidError("invalid hex character at offset \{pos}", pos)
+		}
+		var lo = _parseHexNibble(s[pos + 1])
+		if lo < 0 {
+			return UuidError("invalid hex character at offset \{pos + 1}", pos + 1)
+		}
+		bytes.append(((hi << 4) | lo) as Byte)
+		pos += 2
+		byteIdx += 1
+	}
+
+	if pos != end {
+		return UuidError("unexpected trailing characters at offset \{pos}", pos)
+	}
+
+	return Uuid(bytes)
+}
