@@ -3909,7 +3909,8 @@ class _CGen {
 				if valNode is NullLiteral {
 					return "((\{oc}){ .has_value = 0 })"
 				}
-				return "((\{oc}){ .has_value = 1, .value = \{valExpr} })"
+				var wrappedInner = wrapAssignValue((targetType as OptionalType).inner, valNode, valExpr)
+				return "((\{oc}){ .has_value = 1, .value = \{wrappedInner} })"
 			}
 		}
 		if valNode is NullLiteral && !isStrongRefType(targetType) {
