@@ -6,15 +6,7 @@ PREFIX="${PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 RUNTIME_DIR="$PREFIX/share/nira/runtime"
 STAGE_COMPILER="$SCRIPT_DIR/compiler/build/debug/bin/nira"
-
-if [ ! -x "$STAGE_COMPILER" ]; then
-	if command -v nira >/dev/null 2>&1; then
-		STAGE_COMPILER="$(command -v nira)"
-	else
-		echo "error: bootstrap nira compiler not found at $STAGE_COMPILER or in PATH" >&2
-		exit 1
-	fi
-fi
+BOOTSTRAP_C="$SCRIPT_DIR/../nirasea/compiler.c"
 
 CC_BIN=""
 if command -v gcc >/dev/null 2>&1; then
@@ -28,6 +20,19 @@ fi
 
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
+
+if [ ! -x "$STAGE_COMPILER" ]; then
+	if command -v nira >/dev/null 2>&1; then
+		STAGE_COMPILER="$(command -v nira)"
+	elif [ -f "$BOOTSTRAP_C" ]; then
+		echo "==> Bootstrapping nira compiler from $BOOTSTRAP_C..."
+		"$CC_BIN" -O2 "$BOOTSTRAP_C" -o "$TMP_DIR/bootstrap-nira" -lm
+		STAGE_COMPILER="$TMP_DIR/bootstrap-nira"
+	else
+		echo "error: bootstrap nira compiler not found at $STAGE_COMPILER, in PATH, or at $BOOTSTRAP_C" >&2
+		exit 1
+	fi
+fi
 
 build_target() {
 	local label="$1"
