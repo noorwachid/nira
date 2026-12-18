@@ -1014,6 +1014,17 @@ func _resolveLocalIncludePath(incName String, baseDir String, includeDirs [Strin
 	return ""
 }
 
+func _resolveAngleIncludePath(incName String, includeDirs [String]) String {
+	for dir in includeDirs {
+		if dir.startsWith("/usr/") || dir.startsWith("/include/") || dir.startsWith("/System/") {
+			continue
+		}
+		var p = joinPackagePath(dir, incName)
+		if Disk.isFileSync(p) { return p }
+	}
+	return ""
+}
+
 func _inlineLocalCIncludes(
 	srcText String,
 	baseDir String,
@@ -1035,6 +1046,7 @@ func _inlineLocalCIncludes(
 				trimmed = trimmed.slice(ts, trimmed.count - ts)
 			}
 			var inlined = false
+			var incPath = ""
 			if trimmed.startsWith("#include \"") {
 				var qEnd = 10
 				while qEnd < trimmed.count && trimmed[qEnd] != '"' {
@@ -1042,19 +1054,28 @@ func _inlineLocalCIncludes(
 				}
 				if qEnd < trimmed.count {
 					var incName = trimmed.slice(10, qEnd - 10)
-					var incPath = _resolveLocalIncludePath(incName, baseDir, includeDirs)
-					if incPath.count > 0 {
-						var normInc = _normalizeAbsPath(incPath)
-						if !seenHeaders.has(normInc) {
-							seenHeaders[normInc] = true
-							var incText = _readTextFile(incPath)
-							out.append("\n/* === Packed C Header: \{incPath} === */\n")
-							out.append(_inlineLocalCIncludes(incText, Disk.getParentDirectoryPath(incPath), includeDirs, seenHeaders))
-							out.append("\n")
-						}
-						inlined = true
-					}
+					incPath = _resolveLocalIncludePath(incName, baseDir, includeDirs)
 				}
+			} else if trimmed.startsWith("#include <") {
+				var qEnd = 10
+				while qEnd < trimmed.count && trimmed[qEnd] != '>' {
+					qEnd += 1
+				}
+				if qEnd < trimmed.count {
+					var incName = trimmed.slice(10, qEnd - 10)
+					incPath = _resolveAngleIncludePath(incName, includeDirs)
+				}
+			}
+			if incPath.count > 0 {
+				var normInc = _normalizeAbsPath(incPath)
+				if !seenHeaders.has(normInc) {
+					seenHeaders[normInc] = true
+					var incText = _readTextFile(incPath)
+					out.append("\n/* === Packed C Header: \{incPath} === */\n")
+					out.append(_inlineLocalCIncludes(incText, Disk.getParentDirectoryPath(incPath), includeDirs, seenHeaders))
+					out.append("\n")
+				}
+				inlined = true
 			}
 			if !inlined {
 				out.append(line)
@@ -1069,12 +1090,266 @@ func _inlineLocalCIncludes(
 	return out
 }
 
+typealias _UnityExternFunc = (
+	name String = "",
+	retType String = "",
+	params String = "",
+	paramTypes String = "",
+	argNames String = "",
+)
+
+func _isCIdentChar(ch Byte) Bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+}
+
+func _trimAsciiSpaces(s String) String {
+	var start = 0
+	while start < s.count && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r') {
+		start += 1
+	}
+	var end = s.count
+	while end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r') {
+		end -= 1
+	}
+	return s.slice(start, end - start)
+}
+
+func _splitTopLevelCParams(params String) [String] {
+	var out [String] = []
+	var depth = 0
+	var start = 0
+	var i = 0
+	while i <= params.count {
+		if i == params.count || (params[i] == ',' && depth == 0) {
+			var part = _trimAsciiSpaces(params.slice(start, i - start))
+			if part.count > 0 {
+				out.append(part)
+			}
+			start = i + 1
+		} else if params[i] == '(' {
+			depth += 1
+		} else if params[i] == ')' && depth > 0 {
+			depth -= 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _parseCParam(param String) (ok Bool, ptype String, argName String) {
+	var fpIdx = -1
+	var i = 0
+	while i + 1 < param.count {
+		if param[i] == '(' && param[i + 1] == '*' {
+			fpIdx = i
+			break
+		}
+		i += 1
+	}
+	if fpIdx >= 0 {
+		var rpIdx = fpIdx + 2
+		while rpIdx < param.count && param[rpIdx] != ')' {
+			rpIdx += 1
+		}
+		if rpIdx >= param.count { return (ok: false, ptype: "", argName: "") }
+		var name = _trimAsciiSpaces(param.slice(fpIdx + 2, rpIdx - (fpIdx + 2)))
+		if name.count == 0 { return (ok: false, ptype: "", argName: "") }
+		var ptype = "\{param.slice(0, fpIdx + 2)}\{param.slice(rpIdx, param.count - rpIdx)}"
+		return (ok: true, ptype: ptype, argName: name)
+	}
+	if param.endsWith("]") {
+		var brIdx = param.count - 1
+		while brIdx >= 0 && param[brIdx] != '[' {
+			brIdx -= 1
+		}
+		if brIdx <= 0 { return (ok: false, ptype: "", argName: "") }
+		var endName = brIdx
+		while endName > 0 && (param[endName - 1] == ' ' || param[endName - 1] == '\t') {
+			endName -= 1
+		}
+		var startName = endName
+		while startName > 0 && _isCIdentChar(param[startName - 1]) {
+			startName -= 1
+		}
+		if startName == endName { return (ok: false, ptype: "", argName: "") }
+		var name = param.slice(startName, endName - startName)
+		var ptype = "\{_trimAsciiSpaces(param.slice(0, startName))}\{param.slice(brIdx, param.count - brIdx)}"
+		return (ok: true, ptype: ptype, argName: name)
+	}
+	var endName = param.count
+	var startName = endName
+	while startName > 0 && _isCIdentChar(param[startName - 1]) {
+		startName -= 1
+	}
+	if startName == endName { return (ok: false, ptype: "", argName: "") }
+	var name = param.slice(startName, endName - startName)
+	var ptype = _trimAsciiSpaces(param.slice(0, startName))
+	if ptype.count == 0 { return (ok: false, ptype: "", argName: "") }
+	return (ok: true, ptype: ptype, argName: name)
+}
+
+func _parseExternFuncDecl(line String) (ok Bool, info _UnityExternFunc) {
+	var empty _UnityExternFunc = (:)
+	if !line.startsWith("extern ") || !line.endsWith(");") {
+		return (ok: false, info: empty)
+	}
+	var closeParen = line.count - 2
+	var depth = 1
+	var openParen = closeParen - 1
+	while openParen >= 7 && depth > 0 {
+		if line[openParen] == ')' {
+			depth += 1
+		} else if line[openParen] == '(' {
+			depth -= 1
+			if depth == 0 { break }
+		}
+		openParen -= 1
+	}
+	if depth != 0 || openParen <= 7 {
+		return (ok: false, info: empty)
+	}
+	var beforeParen = _trimAsciiSpaces(line.slice(7, openParen - 7))
+	var nameEnd = beforeParen.count
+	var nameStart = nameEnd
+	while nameStart > 0 && _isCIdentChar(beforeParen[nameStart - 1]) {
+		nameStart -= 1
+	}
+	if nameStart == nameEnd || nameStart == 0 {
+		return (ok: false, info: empty)
+	}
+	var fnName = beforeParen.slice(nameStart, nameEnd - nameStart)
+	var retType = _trimAsciiSpaces(beforeParen.slice(0, nameStart))
+	if retType.count == 0 {
+		return (ok: false, info: empty)
+	}
+	var params = _trimAsciiSpaces(line.slice(openParen + 1, closeParen - (openParen + 1)))
+	if params.count == 0 || params == "void" {
+		return (ok: true, info: (name: fnName, retType: retType, params: "void", paramTypes: "void", argNames: ""))
+	}
+	var plist = _splitTopLevelCParams(params)
+	var ptypes = ""
+	var args = ""
+	var idx = 0
+	for p in plist {
+		var parsed = _parseCParam(p)
+		if !parsed.ok {
+			return (ok: false, info: empty)
+		}
+		if idx > 0 {
+			ptypes.append(", ")
+			args.append(", ")
+		}
+		ptypes.append(parsed.ptype)
+		args.append(parsed.argName)
+		idx += 1
+	}
+	return (ok: true, info: (name: fnName, retType: retType, params: params, paramTypes: ptypes, argNames: args))
+}
+
+func _hasCFunctionDefinition(text String, fnName String) Bool {
+	if fnName.count == 0 || text.count < fnName.count { return false }
+	var i = 0
+	var limit = text.count - fnName.count
+	while i <= limit {
+		if text[i] == fnName[0] {
+			var match = true
+			var k = 1
+			while k < fnName.count {
+				if text[i + k] != fnName[k] {
+					match = false
+					break
+				}
+				k += 1
+			}
+			if match {
+				var prevOk = i == 0 || !_isCIdentChar(text[i - 1])
+				var afterIdx = i + fnName.count
+				var nextOk = afterIdx < text.count && !_isCIdentChar(text[afterIdx])
+				if prevOk && nextOk {
+					var lineStart = i
+					while lineStart > 0 && text[lineStart - 1] != '\n' {
+						lineStart -= 1
+					}
+					var ls = lineStart
+					while ls < i && (text[ls] == ' ' || text[ls] == '\t') {
+						ls += 1
+					}
+					var isPreproc = ls < text.count && text[ls] == '#'
+					if !isPreproc {
+						var p = afterIdx
+						while p < text.count && (text[p] == ' ' || text[p] == '\t') {
+							p += 1
+						}
+						if p < text.count && text[p] == '(' {
+							var depth = 1
+							p += 1
+							while p < text.count && depth > 0 {
+								var ch = text[p]
+								if ch == '"' || ch == '\'' {
+									var quote = ch
+									p += 1
+									while p < text.count {
+										if text[p] == '\\' {
+											p += 2
+											continue
+										}
+										if text[p] == quote {
+											p += 1
+											break
+										}
+										p += 1
+									}
+									continue
+								}
+								if ch == '(' { depth += 1 } else if ch == ')' { depth -= 1 }
+								p += 1
+							}
+							if depth == 0 {
+								while p < text.count && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n') {
+									p += 1
+								}
+								if p < text.count && text[p] == '{' {
+									return true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		i += 1
+	}
+	return false
+}
+
+func _collectUnityExternBridges(cCode String, packedC String) [_UnityExternFunc] {
+	var bridges [_UnityExternFunc] = []
+	var seen [String: Bool] = [:]
+	var lineStart = 0
+	var i = 0
+	while i <= cCode.count {
+		if i == cCode.count || cCode[i] == '\n' {
+			var line = cCode.slice(lineStart, i - lineStart)
+			if line.endsWith("\r") {
+				line = line.slice(0, line.count - 1)
+			}
+			var parsed = _parseExternFuncDecl(line)
+			if parsed.ok && !seen.has(parsed.info.name) {
+				seen[parsed.info.name] = true
+				if _hasCFunctionDefinition(packedC, parsed.info.name) {
+					bridges.append(parsed.info)
+				}
+			}
+			lineStart = i + 1
+		}
+		i += 1
+	}
+	return bridges
+}
+
 func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 	if cCfg.sources.count == 0 { return cCode }
-	var out = cCode
-	if !out.endsWith("\n") {
-		out.append("\n")
-	}
+	var packedC = ""
 	var seenSources [String: Bool] = [:]
 	var seenHeaders [String: Bool] = [:]
 	for cs in cCfg.sources {
@@ -1086,10 +1361,34 @@ func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 			continue
 		}
 		var content = _readTextFile(cs)
-		out.append("\n/* === Packed C Source: \{cs} === */\n")
-		out.append(_inlineLocalCIncludes(content, Disk.getParentDirectoryPath(cs), cCfg.includeDirectories, seenHeaders))
-		if !out.endsWith("\n") {
-			out.append("\n")
+		packedC.append("\n/* === Packed C Source: \{cs} === */\n")
+		packedC.append(_inlineLocalCIncludes(content, Disk.getParentDirectoryPath(cs), cCfg.includeDirectories, seenHeaders))
+		if !packedC.endsWith("\n") {
+			packedC.append("\n")
+		}
+	}
+	if packedC.count == 0 { return cCode }
+
+	var out = cCode
+	if !out.endsWith("\n") {
+		out.append("\n")
+	}
+	var bridges = _collectUnityExternBridges(cCode, packedC)
+	if bridges.count > 0 {
+		out.append("\n/* === Unity Foreign Symbol Remap === */\n")
+		for b in bridges {
+			out.append("#define \{b.name} __nr_unity_c_\{b.name}\n")
+		}
+	}
+	out.append(packedC)
+	if bridges.count > 0 {
+		out.append("\n/* === Unity Foreign Symbol Bridges === */\n")
+		for b in bridges {
+			out.append("#undef \{b.name}\n")
+			var retPrefix = if b.retType == "void": "" else: "return "
+			out.append("\{b.retType} \{b.name}(\{b.params}) {\n")
+			out.append("    \{retPrefix}((\{b.retType} (*)(\{b.paramTypes}))(void*)__nr_unity_c_\{b.name})(\{b.argNames});\n")
+			out.append("}\n")
 		}
 	}
 	return out
