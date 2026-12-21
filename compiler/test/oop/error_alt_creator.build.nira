@@ -1,0 +1,39 @@
+open class Base {
+	var x Int
+
+	create(x Int) {
+		self.x = x
+	}
+
+	create Zero() {
+		self.x = 0
+	}
+}
+
+class Bad1: Base {
+	var y Int
+
+	create(y Int) {
+		self.y = y
+		base.Zero()
+	}
+}
+
+class Bad2: Base {
+	var y Int
+
+	create() {
+		base(1)
+		base.Zero()
+		self.y = 2
+	}
+}
+
+struct Bad3 {
+	var a Int
+	var b Int
+
+	create OnlyA(a Int) {
+		self.a = a
+	}
+}

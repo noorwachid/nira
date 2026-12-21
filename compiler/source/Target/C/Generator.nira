@@ -132,6 +132,7 @@ class _CGen {
 	var topLevelFuncNames [String: Bool]
 	var funcDeclMap [String: FuncDecl]
 	var createDeclMap [String: CreateDecl]
+	var altCreateDeclMap [String: CreateDecl]
 	var knownModules [String: Bool]
 	var rawCTemps [String: Bool]
 	var varDeclTypes [String: Type]
@@ -199,6 +200,7 @@ class _CGen {
 		self.topLevelFuncNames = [:]
 		self.funcDeclMap = [:]
 		self.createDeclMap = [:]
+		self.altCreateDeclMap = [:]
 		self.knownModules = [:]
 		self.rawCTemps = [:]
 		self.varDeclTypes = [:]
@@ -1165,7 +1167,12 @@ class _CGen {
 				var e = _TypeRegistryEntry(stmt, mp, mName, isExternal)
 				for mem in stmt.members {
 					if mem is CreateDecl {
-						createDeclMap[mName] = mem as CreateDecl
+						var cr = mem as CreateDecl
+						if cr.name.count == 0 {
+							createDeclMap[mName] = cr
+						} else {
+							altCreateDeclMap["\{mName}_\{cr.name}"] = cr
+						}
 					} else if mem is FuncDecl {
 						if mem.typeParams.count == 0 {
 							var fnM = "Nrm\{innerDeclName(mName)}_\{mem.name}"
@@ -1223,7 +1230,12 @@ class _CGen {
 				structTable[mName] = e
 				for mem in stmt.members {
 					if mem is CreateDecl {
-						createDeclMap[mName] = mem as CreateDecl
+						var cr = mem as CreateDecl
+						if cr.name.count == 0 {
+							createDeclMap[mName] = cr
+						} else {
+							altCreateDeclMap["\{mName}_\{cr.name}"] = cr
+						}
 					} else if mem is FuncDecl {
 						if mem.typeParams.count == 0 {
 							var fnM = "Nrm\{innerDeclName(mName)}_\{mem.name}"
@@ -1270,6 +1282,12 @@ class _CGen {
 				var fnM = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 				topLevelFuncNames[fnM] = true
 				funcDeclMap[fnM] = stmt
+			}
+		} else if stmt is Decl && !isForeign {
+			var gName = if stmt.isGenerated: "Nry\{stmt.symbol}" else: mangleSymbol(modPath, stmt.symbol)
+			var dt Type? = if stmt.type != null: stmt.type else: (if stmt.typeLiteral != null: stmt.typeLiteral.type else: null)
+			if dt != null {
+				globalVarTypes[gName] = dt
 			}
 		} else if stmt is Decl {
 			if isForeign { foreignSyms[stmt.symbol] = true }
@@ -2587,7 +2605,7 @@ class _CGen {
 		var cr CreateDecl? = null
 		var inheritedCtorBaseM = ""
 		for mem in cl.members {
-			if mem is CreateDecl {
+			if mem is CreateDecl && (mem as CreateDecl).name.count == 0 {
 				cr = mem as CreateDecl
 				break
 			}
@@ -2608,13 +2626,26 @@ class _CGen {
 				else { break }
 			}
 		}
+		emitClassCreator(inner, m, dName, isClos, cl, curOwnerType, cr, inheritedCtorBaseM, "", skipBody, splitMode)
+		for mem in cl.members {
+			if mem is CreateDecl && (mem as CreateDecl).name.count > 0 {
+				var acr = mem as CreateDecl
+				emitClassCreator(inner, m, dName, isClos, cl, curOwnerType, acr, "", acr.name, skipBody, splitMode)
+			}
+		}
+
+		curClass = null
+	}
+
+	func emitClassCreator(inner String, m String, dName String, isClos Bool, cl ClassDecl, curOwnerType Type?, cr CreateDecl?, inheritedCtorBaseM String, altName String, skipBody Bool, splitMode Bool) {
 		var crThrows = if cr != null: cr.canThrow else: false
 		var errRetType Type? = if crThrows: ErrorType(curOwnerType) else: curOwnerType
 		var retCType = "\{m}*"
 		if crThrows { retCType = cType(errRetType) }
 
-		var cName = "Nrc\{inner}"
-		var nName = "Nrn\{inner}"
+		var suffix = if altName.count > 0: "_\{altName}" else: ""
+		var cName = "Nrc\{inner}\{suffix}"
+		var nName = "Nrn\{inner}\{suffix}"
 
 		var cHead = "void"
 		if crThrows { cHead = cType(ErrorType(null)) }
@@ -2709,8 +2740,6 @@ class _CGen {
 				outFuncs.append(");\n    return _obj;\n}\n\n")
 			}
 		}
-
-		curClass = null
 	}
 
 	func countClassFields(cl ClassDecl) Int {
@@ -2796,13 +2825,28 @@ class _CGen {
 
 		var cr CreateDecl? = null
 		for mem in st.members {
-			if mem is CreateDecl {
+			if mem is CreateDecl && (mem as CreateDecl).name.count == 0 {
 				cr = mem as CreateDecl
 				break
 			}
 		}
-		var cName = "Nrc\{inner}"
-		var cSig = "\{m} \{cName}("
+		emitStructCreator(inner, m, st, cr, "", skipBody, splitMode)
+		for mem in st.members {
+			if mem is CreateDecl && (mem as CreateDecl).name.count > 0 {
+				var acr = mem as CreateDecl
+				emitStructCreator(inner, m, st, acr, acr.name, skipBody, splitMode)
+			}
+		}
+		curStruct = null
+	}
+
+	func emitStructCreator(inner String, m String, st StructDecl, cr CreateDecl?, altName String, skipBody Bool, splitMode Bool) {
+		var suffix = if altName.count > 0: "_\{altName}" else: ""
+		var cName = "Nrc\{inner}\{suffix}"
+		var crThrows = if cr != null: cr.canThrow else: false
+		var curOwnerType Type? = if st.type != null: st.type else: UnitType(st.name)
+		var retCType = if crThrows: cType(ErrorType(curOwnerType)) else: m
+		var cSig = "\{retCType} \{cName}("
 		var crRef = cr
 		if crRef != null && crRef.params.count > 0 {
 			var p = 0
@@ -2837,13 +2881,16 @@ class _CGen {
 			}
 			if crRef != null {
 				emitParamRetains(crRef.params, outFuncs)
-				curFuncRetType = UnitType("Void")
-				curCanThrow = crRef.canThrow
+				curFuncRetType = if crThrows: ErrorType(curOwnerType) else: UnitType("Void")
+				curCanThrow = crThrows
 				emitBlockContents(crRef.body, outFuncs, 1)
 			}
-			outFuncs.append("    return _val;\n}\n\n")
+			if crThrows {
+				outFuncs.append("    return (\{retCType}){ .is_error = 0, .value = _val };\n}\n\n")
+			} else {
+				outFuncs.append("    return _val;\n}\n\n")
+			}
 		}
-		curStruct = null
 	}
 
 	func emitPropertyImpl(inner String, ownerMangled String, isClass Bool, prop PropertyDecl, skipBody Bool = false) {
@@ -2893,6 +2940,23 @@ class _CGen {
 				outFuncs.append("}\n\n")
 			}
 		}
+	}
+
+	func tryEmitConstScalarInit(dv Node?, dt Type?) (ok Bool, cExpr String) {
+		if dv == null { return (ok: false, cExpr: "") }
+		if dv is IntLiteral {
+			return (ok: true, cExpr: "\{dv.value}LL")
+		}
+		if dv is FloatLiteral {
+			return (ok: true, cExpr: formatFloatLit(dv.value))
+		}
+		if dv is BoolLiteral {
+			return (ok: true, cExpr: if dv.value: "1" else: "0")
+		}
+		if dv is ByteLiteral {
+			return (ok: true, cExpr: "\{dv.value as Int}")
+		}
+		return (ok: false, cExpr: "")
 	}
 
 	func emitTopLevelNode(node Node?, isExternal Bool = false) {
@@ -2963,16 +3027,32 @@ class _CGen {
 			if splitMode && !node.symbol.startsWith("_") {
 				outDecls.append("extern \{cDeclVar(dt, gName)};\n")
 			}
-			outGlobals.append("\{gq}\{cDeclVar(dt, gName)} = {0};\n")
 			var dv = node.value
-			if dv != null {
-				inTopLevelMain = true
-				curFuncRetType = UnitType("Void")
-				curCanThrow = true
-				var rhs = emitExprWithPreStmts(dv, outMain, 1)
-				rhs = wrapAssignValue(dt, dv, rhs)
-				outMain.append("    \{gName} = \{rhs};\n")
-				inTopLevelMain = false
+			var constInit = tryEmitConstScalarInit(dv, dt)
+			if constInit.ok {
+				outGlobals.append("\{gq}\{cDeclVar(dt, gName)} = \{constInit.cExpr};\n")
+			} else {
+				outGlobals.append("\{gq}\{cDeclVar(dt, gName)} = {0};\n")
+				if dv != null {
+					if isLibrary {
+						inTopLevelMain = true
+						curFuncRetType = UnitType("Void")
+						curCanThrow = true
+						outFuncs.append("__attribute__((constructor)) static void NrxLibInit_\{gName}(void) {\n")
+						var rhs = emitExprWithPreStmts(dv, outFuncs, 1)
+						rhs = wrapAssignValue(dt, dv, rhs)
+						outFuncs.append("    \{gName} = \{rhs};\n}\n\n")
+						inTopLevelMain = false
+					} else {
+						inTopLevelMain = true
+						curFuncRetType = UnitType("Void")
+						curCanThrow = true
+						var rhs = emitExprWithPreStmts(dv, outMain, 1)
+						rhs = wrapAssignValue(dt, dv, rhs)
+						outMain.append("    \{gName} = \{rhs};\n")
+						inTopLevelMain = false
+					}
+				}
 			}
 		} else {
 			if isExternal { return }
@@ -4135,6 +4215,14 @@ class _CGen {
 			if varDeclTypes.has(raw) {
 				return emitNarrowedValue(varDeclTypes[raw], expr.type, raw)
 			}
+			var modG = mangleSymbol(curModulePath, sym)
+			if globalVarTypes.has(modG) {
+				return emitNarrowedValue(globalVarTypes[modG], expr.type, modG)
+			}
+			var rootG = mangleSymbol([], sym)
+			if globalVarTypes.has(rootG) {
+				return emitNarrowedValue(globalVarTypes[rootG], expr.type, rootG)
+			}
 			return raw
 		} else if expr is RefAdd {
 			var t Type? = if expr.type != null: expr.type else: expr.expr.type
@@ -4299,6 +4387,26 @@ class _CGen {
 						if expr.member == "maxValue" { return "DBL_MAX" }
 						if expr.member == "minSafeIntValue" { return "(-9007199254740991.0)" }
 						if expr.member == "maxSafeIntValue" { return "9007199254740991.0" }
+					}
+					if tName == "Math64" || tName == "Math" {
+						if expr.member == "pi" { return "3.14159265358979323846" }
+						if expr.member == "tau" { return "6.28318530717958647692" }
+						if expr.member == "e" { return "2.71828182845904523536" }
+						if expr.member == "ln2" { return "0.69314718055994530942" }
+						if expr.member == "ln10" { return "2.30258509299404568402" }
+						if expr.member == "sqrt2" { return "1.41421356237309504880" }
+						if expr.member == "inf" { return "((double)INFINITY)" }
+						if expr.member == "nan" { return "((double)NAN)" }
+					}
+					if tName == "Math32" {
+						if expr.member == "pi" { return "3.14159265358979323846f" }
+						if expr.member == "tau" { return "6.28318530717958647692f" }
+						if expr.member == "e" { return "2.71828182845904523536f" }
+						if expr.member == "ln2" { return "0.69314718055994530942f" }
+						if expr.member == "ln10" { return "2.30258509299404568402f" }
+						if expr.member == "sqrt2" { return "1.41421356237309504880f" }
+						if expr.member == "inf" { return "((float)INFINITY)" }
+						if expr.member == "nan" { return "((float)NAN)" }
 					}
 					var emKey = "\{mangleSymbol([], tName)}::\{expr.member}"
 					if enumMemberToFull.has(emKey) { return enumMemberToFull[emKey] }
@@ -4525,6 +4633,46 @@ class _CGen {
 		return tryExtractModuleChainImpl(n, emptyP)
 	}
 
+	func emitMathCall(is32 Bool, member String, args [Node]) String {
+		var sfx = if is32: "f" else: ""
+		if member == "abs" && args.count == 1 {
+			return "fabs\{sfx}(\{emitExpr(args[0])})"
+		}
+		if member == "min" && args.count == 2 {
+			return "fmin\{sfx}(\{emitExpr(args[0])}, \{emitExpr(args[1])})"
+		}
+		if member == "max" && args.count == 2 {
+			return "fmax\{sfx}(\{emitExpr(args[0])}, \{emitExpr(args[1])})"
+		}
+		if member == "isNaN" && args.count == 1 {
+			return "(isnan(\{emitExpr(args[0])}) ? 1 : 0)"
+		}
+		if member == "isInf" && args.count == 1 {
+			return "(isinf(\{emitExpr(args[0])}) ? 1 : 0)"
+		}
+		if member == "isFinite" && args.count == 1 {
+			return "(isfinite(\{emitExpr(args[0])}) ? 1 : 0)"
+		}
+		if member == "toRadians" && args.count == 1 {
+			var piLit = if is32: "3.14159265358979323846f" else: "3.14159265358979323846"
+			var d180 = if is32: "180.0f" else: "180.0"
+			return "((\{emitExpr(args[0])}) * (\{piLit} / \{d180}))"
+		}
+		if member == "toDegrees" && args.count == 1 {
+			var piLit = if is32: "3.14159265358979323846f" else: "3.14159265358979323846"
+			var d180 = if is32: "180.0f" else: "180.0"
+			return "((\{emitExpr(args[0])}) * (\{d180} / \{piLit}))"
+		}
+		var argStr = ""
+		var i = 0
+		while i < args.count {
+			if i > 0 { argStr.append(", ") }
+			argStr.append(emitExpr(args[i]))
+			i += 1
+		}
+		return "\{member}\{sfx}(\{argStr})"
+	}
+
 	func emitCallArgsList(args [Node], leadingComma Bool, params [FuncParam] = [], hasParams Bool = false) String {
 		var res = ""
 		var total = if hasParams && params.count > args.count: params.count else: args.count
@@ -4672,6 +4820,25 @@ class _CGen {
 					else { break }
 				}
 				return "Nrc\{innerDeclName(baseM)}((\{baseM}*)Nr_self\{emitCallArgsList(c.args, true, ps, hasCd)})"
+			}
+		}
+		# 2b. base.AltCreatorName(...) constructor call
+		if c.callee is MemberAccess && curClass != null {
+			var ma = c.callee
+			if ma.target is ID && ma.target.symbol == "base" {
+				var baseM = if classTable.has(curOwnerMangled): classTable[curOwnerMangled].baseMangledName else: ""
+				var curB = baseM
+				var guard = 0
+				while curB.count > 0 && guard < 64 {
+					guard += 1
+					var altKey = "\{curB}_\{ma.member}"
+					if altCreateDeclMap.has(altKey) {
+						var ps = altCreateDeclMap[altKey].params
+						return "Nrc\{innerDeclName(curB)}_\{ma.member}((\{curB}*)Nr_self\{emitCallArgsList(c.args, true, ps, true)})"
+					}
+					if classTable.has(curB) { curB = classTable[curB].baseMangledName }
+					else { break }
+				}
 			}
 		}
 		# 3. C.* builtins
@@ -5099,6 +5266,27 @@ class _CGen {
 					}
 				}
 			}
+			if baseCallee.target.type != null && baseCallee.target.type is UnitType {
+				var btName = (baseCallee.target.type as UnitType).symbol
+				if btName == "Math64" || btName == "Math" {
+					return emitMathCall(false, baseCallee.member, c.args)
+				}
+				if btName == "Math32" {
+					return emitMathCall(true, baseCallee.member, c.args)
+				}
+			}
+			if baseCallee.target.type != null && !(baseCallee.target.type is UnknownType) {
+				var clsM = resolveClassMangledFromType(baseCallee.target.type, curModulePath)
+				if classTable.has(clsM) && altCreateDeclMap.has("\{clsM}_\{baseCallee.member}") {
+					var ps = altCreateDeclMap["\{clsM}_\{baseCallee.member}"].params
+					return "Nrn\{innerDeclName(clsM)}_\{baseCallee.member}(\{emitCallArgsList(c.args, false, ps, true)})"
+				}
+				var stM = resolveStructMangledFromType(baseCallee.target.type, curModulePath)
+				if structTable.has(stM) && altCreateDeclMap.has("\{stM}_\{baseCallee.member}") {
+					var ps = altCreateDeclMap["\{stM}_\{baseCallee.member}"].params
+					return "Nrc\{innerDeclName(stM)}_\{baseCallee.member}(\{emitCallArgsList(c.args, false, ps, true)})"
+				}
+			}
 			var mc = tryExtractModuleChain(baseCallee.target)
 			if mc.ok {
 				var fnM = mangleDeclType(mc.items, baseCallee.member, gArgs)
@@ -5112,6 +5300,33 @@ class _CGen {
 					var ps [FuncParam] = if hasCd: createDeclMap[fnM].params else: []
 					return "Nrc\{innerDeclName(fnM)}(\{emitCallArgsList(c.args, false, ps, hasCd)})"
 				}
+				if mc.items.count >= 1 {
+					var typeName = mc.items[mc.items.count - 1]
+					var modItems [String] = []
+					var mi = 0
+					while mi < mc.items.count - 1 {
+						modItems.append(mc.items[mi])
+						mi += 1
+					}
+					var typeM = mangleDeclType(modItems, typeName, [])
+					var altKey = "\{typeM}_\{baseCallee.member}"
+					if !altCreateDeclMap.has(altKey) && modItems.count == 0 && curModulePath.count > 0 {
+						var modTypeM = mangleDeclType(curModulePath, typeName, [])
+						if altCreateDeclMap.has("\{modTypeM}_\{baseCallee.member}") {
+							typeM = modTypeM
+							altKey = "\{modTypeM}_\{baseCallee.member}"
+						}
+					}
+					if altCreateDeclMap.has(altKey) {
+						var ps = altCreateDeclMap[altKey].params
+						if classTable.has(typeM) {
+							return "Nrn\{innerDeclName(typeM)}_\{baseCallee.member}(\{emitCallArgsList(c.args, false, ps, true)})"
+						}
+						if structTable.has(typeM) {
+							return "Nrc\{innerDeclName(typeM)}_\{baseCallee.member}(\{emitCallArgsList(c.args, false, ps, true)})"
+						}
+					}
+				}
 				var hasFd = funcDeclMap.has(fnM)
 				var ps [FuncParam] = if hasFd: funcDeclMap[fnM].params else: []
 				if !hasFd && baseCallee.type != null && baseCallee.type is ClosureType {
@@ -5122,6 +5337,20 @@ class _CGen {
 					hasFd = true
 				}
 				return "\{fnM}(\{emitCallArgsList(c.args, false, ps, hasFd)})"
+			}
+
+			if baseCallee.target is GenericArgs && baseCallee.target.type != null {
+				var gTargetT = baseCallee.target.type
+				var clsM = resolveClassMangledFromType(gTargetT, curModulePath)
+				if classTable.has(clsM) && altCreateDeclMap.has("\{clsM}_\{baseCallee.member}") {
+					var ps = altCreateDeclMap["\{clsM}_\{baseCallee.member}"].params
+					return "Nrn\{innerDeclName(clsM)}_\{baseCallee.member}(\{emitCallArgsList(c.args, false, ps, true)})"
+				}
+				var stM = resolveStructMangledFromType(gTargetT, curModulePath)
+				if structTable.has(stM) && altCreateDeclMap.has("\{stM}_\{baseCallee.member}") {
+					var ps = altCreateDeclMap["\{stM}_\{baseCallee.member}"].params
+					return "Nrc\{innerDeclName(stM)}_\{baseCallee.member}(\{emitCallArgsList(c.args, false, ps, true)})"
+				}
 			}
 
 			var tt = baseCallee.target.type

@@ -569,6 +569,12 @@ class Parser {
 		var startR = get().range
 		advanceSkipNL()
 
+		var name = ""
+		if bound() && isKind(TokenKind.symbol) {
+			name = get().content
+			advanceSkipNL()
+		}
+
 		var paramRes = parseFuncParams()!
 		var params = paramRes.items
 
@@ -580,7 +586,7 @@ class Parser {
 
 		skipNL()
 		var body = parseBlock()!
-		return CreateDecl(mergeRange(startR, body.range), params, canThrow, body)
+		return CreateDecl(mergeRange(startR, body.range), params, canThrow, body, name)
 	}
 
 	func parseDestroyDecl() Node! {

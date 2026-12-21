@@ -1,0 +1,120 @@
+import TestSuite
+
+struct Point {
+	var x Float
+	var y Float
+
+	create(x Float, y Float) {
+		self.x = x
+		self.y = y
+	}
+
+	create Origin() {
+		self.x = 0.0
+		self.y = 0.0
+	}
+
+	create Diagonal(v Float) {
+		self.x = v
+		self.y = v
+	}
+}
+
+open class Shape {
+	var name String
+	var sides Int
+
+	create(name String, sides Int) {
+		self.name = name
+		self.sides = sides
+	}
+
+	create Triangle(name String) {
+		self.name = name
+		self.sides = 3
+	}
+
+	create Checked(name String, sides Int)! {
+		if sides < 0 {
+			return Error("negative sides")
+		}
+		self.name = name
+		self.sides = sides
+	}
+}
+
+class ColoredTriangle: Shape {
+	var color String
+
+	create(name String, color String) {
+		base.Triangle(name)
+		self.color = color
+	}
+
+	create Red(name String) {
+		base.Triangle(name)
+		self.color = "red"
+	}
+}
+
+struct Pair<T> {
+	var first T
+	var second T
+
+	create(first T, second T) {
+		self.first = first
+		self.second = second
+	}
+
+	create Same(value T) {
+		self.first = value
+		self.second = value
+	}
+}
+
+func main() {
+	var p1 = Point(1.0, 2.0)
+	assertEqFloat(p1.x, 1.0, "Point x")
+	assertEqFloat(p1.y, 2.0, "Point y")
+
+	var p2 = Point.Origin()
+	assertEqFloat(p2.x, 0.0, "Point.Origin x")
+	assertEqFloat(p2.y, 0.0, "Point.Origin y")
+
+	var p3 = Point.Diagonal(5.5)
+	assertEqFloat(p3.x, 5.5, "Point.Diagonal x")
+	assertEqFloat(p3.y, 5.5, "Point.Diagonal y")
+
+	var s1 = Shape.Triangle("tri")
+	assertEqString(s1.name, "tri", "Shape.Triangle name")
+	assertEqInt(s1.sides, 3, "Shape.Triangle sides")
+
+	var s2 = Shape.Checked("quad", 4) or {
+		fail("unexpected error")
+		return
+	}
+	assertEqInt(s2.sides, 4, "Shape.Checked ok")
+
+	var failed = false
+	var _s3 = Shape.Checked("bad", -1) or {
+		failed = true
+		Shape("fallback", 0)
+	}
+	assertTrue(failed, "Shape.Checked negative should fail")
+
+	var ct1 = ColoredTriangle("iso", "blue")
+	assertEqString(ct1.name, "iso", "ColoredTriangle name")
+	assertEqInt(ct1.sides, 3, "ColoredTriangle sides from base.Triangle")
+	assertEqString(ct1.color, "blue", "ColoredTriangle color")
+
+	var ct2 = ColoredTriangle.Red("eq")
+	assertEqString(ct2.name, "eq", "ColoredTriangle.Red name")
+	assertEqInt(ct2.sides, 3, "ColoredTriangle.Red sides")
+	assertEqString(ct2.color, "red", "ColoredTriangle.Red color")
+
+	var pr = Pair<Int>.Same(42)
+	assertEqInt(pr.first, 42, "Pair<Int>.Same first")
+	assertEqInt(pr.second, 42, "Pair<Int>.Same second")
+}
+
+main()

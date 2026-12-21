@@ -58,6 +58,14 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addBuiltinTypeHelper(ctx, "Float32", UnitType("Float32"))
 	_addBuiltinTypeHelper(ctx, "Float64", UnitType("Float64"))
 
+	var math64Sym = _registerMathType(ctx, "Math64", ctx.typeFloat)
+	_registerMathType(ctx, "Math32", UnitType("Float32"))
+	var mathAlias = SymbolInfo("Math", SymbolKind.typeAlias, br)
+	mathAlias.type = UnitType("Math64")
+	mathAlias.memberScope = math64Sym.memberScope
+	ctx.builtinScope.define(mathAlias)
+	ctx.globalTypes["Math"] = mathAlias
+
 	_addBuiltinTypeHelper(ctx, "String", ctx.typeString)
 	_addBuiltinTypeHelper(ctx, "Any", ctx.typeAny)
 	var strSym = ctx.builtinScope.lookupLocal("String")
@@ -741,5 +749,33 @@ func _addModuleBuiltinFunc(ctx AnalyzerContext, mScope Scope, modPath [String], 
 	sym.type = ClosureType(ps, ret)
 	sym.modulePath = modPath
 	mScope.define(sym)
+}
+
+func _registerMathType(ctx AnalyzerContext, name String, ft Type) SymbolInfo {
+	var sym = _addBuiltinTypeHelper(ctx, name, UnitType(name))
+	var props = ["pi", "tau", "e", "ln2", "ln10", "sqrt2", "inf", "nan"]
+	for p in props {
+		_addTypeFieldHelper(ctx, sym, p, ft, true)
+	}
+	var unaryFns = [
+		"sin", "cos", "tan", "asin", "acos", "atan",
+		"sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+		"exp", "exp2", "expm1", "log", "log10", "log2", "log1p",
+		"sqrt", "cbrt", "ceil", "floor", "round", "trunc",
+		"abs", "toRadians", "toDegrees"
+	]
+	for fn in unaryFns {
+		_addTypeMethodHelper(ctx, sym, fn, [ft], ft)
+	}
+	var binaryFns = ["atan2", "pow", "hypot", "fmod", "remainder", "copysign", "min", "max"]
+	for fn in binaryFns {
+		_addTypeMethodHelper(ctx, sym, fn, [ft, ft], ft)
+	}
+	_addTypeMethodHelper(ctx, sym, "fma", [ft, ft, ft], ft)
+	var predFns = ["isNaN", "isInf", "isFinite"]
+	for fn in predFns {
+		_addTypeMethodHelper(ctx, sym, fn, [ft], ctx.typeBool)
+	}
+	return sym
 }
 

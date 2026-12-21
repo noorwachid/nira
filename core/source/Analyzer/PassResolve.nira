@@ -264,6 +264,7 @@ class PassResolve {
 		else if stmt is UnionDecl { members = stmt.members }
 		else { return }
 
+		var hasDefaultCreate = false
 		for m in members {
 			var ms SymbolInfo? = null
 			if m is Decl {
@@ -293,6 +294,21 @@ class PassResolve {
 				s.modulePath = ownerSym.modulePath
 				s.isOpen = m.isOpen
 				s.isOverride = m.isOverride
+				ms = s
+			} else if m is CreateDecl {
+				if m.name.count == 0 {
+					if hasDefaultCreate {
+						ctx.reportError(m.range, "duplicate default creator in '\{ownerSym.name}'")
+					}
+					hasDefaultCreate = true
+					continue
+				}
+				var s = SymbolInfo(m.name, SymbolKind.creator, m.range)
+				s.declNode = m
+				s.setDeclScope(mScope)
+				s.ownerTypeName = ownerSym.name
+				s.declFilePath = ctx.currentFilePath
+				s.modulePath = ownerSym.modulePath
 				ms = s
 			} else {
 				continue

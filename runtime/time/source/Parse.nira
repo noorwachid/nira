@@ -216,7 +216,7 @@ func _parseDateAndOptionalTime(sc _Scanner, dateSep Byte, defaultOffsetSeconds I
 		return sc.fail("unexpected trailing character")
 	}
 
-	return makeDateTime(year, month, day, hour, minute, second, ns, offset)!
+	return DateTime.Validated(year, month, day, hour, minute, second, ns, offset)!
 }
 
 func parseIso8601(input String, defaultOffsetSeconds Int = 0) DateTime! {
@@ -254,7 +254,7 @@ func parseRfc3339(input String) DateTime! {
 	if !sc.isAtEnd() {
 		return sc.fail("unexpected trailing character")
 	}
-	return makeDateTime(year, month, day, hour, minute, second, ns, offset)!
+	return DateTime.Validated(year, month, day, hour, minute, second, ns, offset)!
 }
 
 func _matchWordIgnoreCase(s String, pos Int, word String) Bool {
@@ -336,7 +336,7 @@ func parseRfc2822(input String) DateTime! {
 		return sc.fail("unexpected trailing character")
 	}
 
-	return makeDateTime(year, month, day, hour, minute, second, 0, offset)!
+	return DateTime.Validated(year, month, day, hour, minute, second, 0, offset)!
 }
 
 func parseDateTime(input String, defaultOffsetSeconds Int = 0) DateTime! {
@@ -481,5 +481,5 @@ func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Dat
 		}
 	}
 
-	return makeDateTime(year, month, day, hour, minute, second, ns, offset)!
+	return DateTime.Validated(year, month, day, hour, minute, second, ns, offset)!
 }

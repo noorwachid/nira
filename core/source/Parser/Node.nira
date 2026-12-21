@@ -594,12 +594,14 @@ class FuncDecl: Node {
 }
 
 class CreateDecl: Node {
+	var name String
 	var params [FuncParam]
 	var canThrow Bool
 	var body Node
 
-	create(range Range, params [FuncParam], canThrow Bool, body Node) {
+	create(range Range, params [FuncParam], canThrow Bool, body Node, name String = "") {
 		base(range)
+		self.name = name
 		self.params = params
 		self.canThrow = canThrow
 		self.body = body

@@ -296,6 +296,7 @@ class NodeWriter {
 			endNode()
 		} else if node is CreateDecl {
 			beginNode(node)
+			if node.name.count > 0 { fieldStr("name", node.name) }
 			fieldParams("params", node.params)
 			if node.canThrow { fieldBool("canThrow", node.canThrow) }
 			fieldNode("body", node.body)

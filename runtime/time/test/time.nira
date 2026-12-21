@@ -2,90 +2,90 @@ import Time
 import TestSuite
 
 func testMonotonicClock() {
-	var prev = Time.monotonicNs()
+	var prev = Time.monotonic()
 	var i = 0
 	while i < 1000 {
-		var cur = Time.monotonicNs()
-		assertTrue(cur >= prev, "monotonic clock must never go backwards")
+		var cur = Time.monotonic()
+		assertTrue(cur.ns >= prev.ns, "monotonic clock must never go backwards")
 		prev = cur
 		i += 1
 	}
 
-	var t0 = Time.nowInstant()
-	Time.sleepMs(15)
-	var elapsedMs = t0.elapsedMs()
-	var elapsedNs = t0.elapsedNs()
+	var t0 = Time.Instant.Now()
+	Time.sleep(Time.Duration.Ms(15))
+	var elapsedMs = t0.elapsed.ms
+	var elapsedNs = t0.elapsed.ns
 	assertTrue(elapsedMs >= 10, "expected >= 10ms elapsed after 15ms sleep, got \{elapsedMs}")
 	assertTrue(elapsedNs >= 10000000, "expected >= 10ms in ns, got \{elapsedNs}")
 
-	var t1 = Time.nowInstant()
-	assertTrue(t1.durationSince(t0).asMilliseconds() >= 10, "durationSince should be >= 10ms")
+	var t1 = Time.Instant.Now()
+	assertTrue(t1.durationSince(t0).ms >= 10, "durationSince should be >= 10ms")
 
 	var sw = Time.Stopwatch()
-	assertFalse(sw.isRunning(), "new stopwatch should not be running")
-	assertEqInt(sw.elapsedNs(), 0, "new stopwatch elapsed should be 0")
+	assertFalse(sw.isRunning, "new stopwatch should not be running")
+	assertEqInt(sw.elapsed.ns, 0, "new stopwatch elapsed should be 0")
 
 	sw.start()
-	assertTrue(sw.isRunning(), "started stopwatch should be running")
-	Time.sleepMs(10)
+	assertTrue(sw.isRunning, "started stopwatch should be running")
+	Time.sleep(Time.Duration.Ms(10))
 	sw.stop()
-	assertFalse(sw.isRunning(), "stopped stopwatch should not be running")
-	var firstLap = sw.elapsedMs()
+	assertFalse(sw.isRunning, "stopped stopwatch should not be running")
+	var firstLap = sw.elapsed.ms
 	assertTrue(firstLap >= 8, "stopwatch first lap >= 8ms")
 
-	Time.sleepMs(10)
-	assertEqInt(sw.elapsedMs(), firstLap, "stopped stopwatch should not advance")
+	Time.sleep(Time.Duration.Ms(10))
+	assertEqInt(sw.elapsed.ms, firstLap, "stopped stopwatch should not advance")
 
 	sw.restart()
-	assertTrue(sw.isRunning(), "restarted stopwatch should be running")
-	Time.sleepMs(10)
-	assertTrue(sw.elapsedMs() >= 8, "restarted stopwatch >= 8ms")
+	assertTrue(sw.isRunning, "restarted stopwatch should be running")
+	Time.sleep(Time.Duration.Ms(10))
+	assertTrue(sw.elapsed.ms >= 8, "restarted stopwatch >= 8ms")
 
 	sw.reset()
-	assertFalse(sw.isRunning(), "reset stopwatch should not be running")
-	assertEqInt(sw.elapsedNs(), 0, "reset stopwatch elapsed should be 0")
+	assertFalse(sw.isRunning, "reset stopwatch should not be running")
+	assertEqInt(sw.elapsed.ns, 0, "reset stopwatch elapsed should be 0")
 }
 
 func testTimestampConversion() {
-	var epoch = Time.fromUnixSeconds(0)
+	var epoch = Time.DateTime.FromUnixSeconds(0)
 	assertEqString(epoch.formatIso8601(), "1970-01-01T00:00:00Z", "unix epoch 0")
-	assertEqInt(epoch.toUnixSeconds(), 0, "epoch toUnixSeconds")
-	assertEqInt(epoch.weekday(), 4, "1970-01-01 was Thursday (4)")
-	assertEqInt(epoch.dayOfYear(), 1, "epoch dayOfYear")
+	assertEqInt(epoch.unixSeconds, 0, "epoch unixSeconds")
+	assertEqInt(epoch.weekday, 4, "1970-01-01 was Thursday (4)")
+	assertEqInt(epoch.dayOfYear, 1, "epoch dayOfYear")
 
 	# Negative timestamp (pre-1970)
-	var pre = Time.fromUnixSeconds(-1)
+	var pre = Time.DateTime.FromUnixSeconds(-1)
 	assertEqString(pre.formatIso8601(), "1969-12-31T23:59:59Z", "unix -1s")
-	assertEqInt(pre.toUnixSeconds(), -1, "pre-1970 toUnixSeconds")
+	assertEqInt(pre.unixSeconds, -1, "pre-1970 unixSeconds")
 
-	var preMs = Time.fromUnixMs(-1500)
+	var preMs = Time.DateTime.FromUnixMs(-1500)
 	assertEqString(preMs.formatIso8601(), "1969-12-31T23:59:58.5Z", "unix -1500ms")
-	assertEqInt(preMs.toUnixMs(), -1500, "pre-1970 toUnixMs")
+	assertEqInt(preMs.unixMs, -1500, "pre-1970 unixMs")
 
 	# Leap day 2024-02-29T12:34:56.789Z
-	var leap = Time.makeDateTime(2024, 2, 29, 12, 34, 56, 789000000, 0) or {
-		fail("makeDateTime leap failed: \{error.message}")
+	var leap = Time.DateTime.Validated(2024, 2, 29, 12, 34, 56, 789000000, 0) or {
+		fail("DateTime.Validated leap failed: \{error.message}")
 		return
 	}
-	assertTrue(leap.isLeapYear(), "2024 is leap year")
+	assertTrue(leap.isLeapYear, "2024 is leap year")
 	assertFalse(Time.isLeapYear(2100), "2100 is not leap year")
 	assertTrue(Time.isLeapYear(2000), "2000 is leap year")
-	assertEqInt(leap.dayOfYear(), 60, "2024-02-29 is day 60")
+	assertEqInt(leap.dayOfYear, 60, "2024-02-29 is day 60")
 
-	var leapSec = leap.toUnixSeconds()
-	var roundTrip = Time.fromUnixNs(leap.toUnixNs())
+	var leapSec = leap.unixSeconds
+	var roundTrip = Time.DateTime.FromUnixNs(leap.unixNs)
 	assertTrue(roundTrip.equals(leap), "nanosecond roundtrip")
-	assertEqInt(roundTrip.toUnixSeconds(), leapSec, "second roundtrip")
+	assertEqInt(roundTrip.unixSeconds, leapSec, "second roundtrip")
 	assertEqInt(roundTrip.nanosecond, 789000000, "nanosecond preserved")
 
 	# Offset conversion: 2026-12-15T11:32:49+07:00 == 2026-12-15T04:32:49Z
-	var localDt = Time.makeDateTime(2026, 12, 15, 11, 32, 49, 0, 7 * 3600) or {
-		fail("makeDateTime failed: \{error.message}")
+	var localDt = Time.DateTime.Validated(2026, 12, 15, 11, 32, 49, 0, 7 * 3600) or {
+		fail("DateTime.Validated failed: \{error.message}")
 		return
 	}
-	var utcDt = localDt.toUtc()
-	assertEqString(utcDt.formatIso8601(), "2026-12-15T04:32:49Z", "toUtc conversion")
-	assertEqInt(localDt.toUnixSeconds(), utcDt.toUnixSeconds(), "same instant in unix seconds")
+	var utcDt = localDt.utc
+	assertEqString(utcDt.formatIso8601(), "2026-12-15T04:32:49Z", "utc conversion")
+	assertEqInt(localDt.unixSeconds, utcDt.unixSeconds, "same instant in unix seconds")
 	assertTrue(localDt.equals(utcDt), "same instant equals")
 	assertEqString(utcDt.withOffset(-5 * 3600).formatIso8601(), "2026-12-14T23:32:49-05:00", "withOffset -05:00")
 }
@@ -162,28 +162,29 @@ func testParseErrorCases() {
 	var okInvalidMonth = false
 	var _2 = Time.parseIso8601("2026-13-01") or {
 		okInvalidMonth = true
-		Time.fromUnixSeconds(0)
+		Time.DateTime.FromUnixSeconds(0)
 	}
 	assertTrue(okInvalidMonth, "month 13 should fail")
 
 	var okTrailing = false
 	var _3 = Time.parseIso8601("2026-12-15T10:00:00Zextra") or {
 		okTrailing = true
-		Time.fromUnixSeconds(0)
+		Time.DateTime.FromUnixSeconds(0)
 	}
 	assertTrue(okTrailing, "trailing chars should fail")
 
 	var okBadHour = false
 	var _4 = Time.parseRfc3339("2026-12-15T25:00:00Z") or {
 		okBadHour = true
-		Time.fromUnixSeconds(0)
+		Time.DateTime.FromUnixSeconds(0)
 	}
 	assertTrue(okBadHour, "hour 25 should fail")
 }
 
 func testDurationAndArithmetic() {
-	var d = Time.durationHours(2).add(Time.durationMinutes(30))
-	assertEqInt(d.asSeconds(), 9000, "2h30m in seconds")
+	var d = Time.Duration.Hour(2).add(Time.Duration.Minute(30))
+	assertEqInt(d.second, 9000, "2h30m in seconds")
+	assertEqInt(d.ms, 9000000, "2h30m in ms")
 
 	var start = Time.parseIso8601("2026-12-15T23:00:00Z") or {
 		fail("parse failed")
@@ -191,7 +192,7 @@ func testDurationAndArithmetic() {
 	}
 	var nextDay = start.addDuration(d)
 	assertEqString(nextDay.formatIso8601(), "2026-12-16T01:30:00Z", "addDuration across midnight")
-	assertEqInt(nextDay.diff(start).asSeconds(), 9000, "diff seconds")
+	assertEqInt(nextDay.diff(start).second, 9000, "diff seconds")
 }
 
 func testWallClock() {
@@ -200,9 +201,9 @@ func testWallClock() {
 	assertTrue(nowSec > 1700000000, "nowUnixSeconds should be > 2023")
 	assertTrue(nowMs >= nowSec * 1000, "nowUnixMs >= nowSec * 1000")
 
-	var utc = Time.nowUtc()
+	var utc = Time.DateTime.NowUtc()
 	assertTrue(utc.year >= 2024, "nowUtc year >= 2024")
-	var loc = Time.nowLocal()
+	var loc = Time.DateTime.NowLocal()
 	assertTrue(loc.year >= 2024, "nowLocal year >= 2024")
 }
 

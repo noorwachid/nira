@@ -183,7 +183,7 @@ class GenericCloner {
 				cloneAndSubNode(node.body, inner)
 			)
 		} else if node is CreateDecl {
-			return CreateDecl(r, cloneAndSubParams(node.params, bindings), node.canThrow, cloneAndSubNode(node.body, bindings))
+			return CreateDecl(r, cloneAndSubParams(node.params, bindings), node.canThrow, cloneAndSubNode(node.body, bindings), node.name)
 		} else if node is DestroyDecl { return DestroyDecl(r, cloneAndSubNode(node.body, bindings)) } else if node is PropertyDecl {
 			return PropertyDecl(
 				r,

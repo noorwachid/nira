@@ -7,6 +7,7 @@ class PassTypeCheck {
 	var currentReturnType Type?
 	var currentCanThrow Bool
 	var inFunction Bool
+	var inCreateDecl Bool
 	var narrowStack [NarrowFact]
 	var collectedReturnTypes [Type]
 
@@ -23,6 +24,7 @@ class PassTypeCheck {
 		self.currentReturnType = null
 		self.currentCanThrow = true
 		self.inFunction = false
+		self.inCreateDecl = false
 		self.narrowStack = []
 		self.collectedReturnTypes = []
 		self.materializedTypes = [:]
@@ -682,17 +684,178 @@ class PassTypeCheck {
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
 		var savedInFn = inFunction
+		var savedInCreate = inCreateDecl
 
 		currentReturnType = if cr.canThrow: ErrorType(null) else: ctx.typeVoid
 		currentCanThrow = cr.canThrow
 		inFunction = true
+		inCreateDecl = true
 		var checkedBody = checkBlockWithScope(crScope, cr.body)
 		if checkedBody != null { cr.body = checkedBody }
+
+		validateCreateDeclBody(cr)
 
 		currentReturnType = savedRet
 		currentCanThrow = savedThrow
 		inFunction = savedInFn
+		inCreateDecl = savedInCreate
 		return node
+	}
+
+	func validateCreateDeclBody(cr CreateDecl) {
+		if cr.range.start.line == 0 && cr.range.start.column == 0 { return }
+		if currentOwnerType == null || currentOwnerType.declNode == null { return }
+		var ownerDecl = currentOwnerType.declNode
+		var members [Node] = []
+		var isDerivedClass = false
+		if ownerDecl is ClassDecl {
+			var cl = ownerDecl as ClassDecl
+			if cl.isGenerated { return }
+			members = cl.members
+			isDerivedClass = cl.baseType != null
+		} else if ownerDecl is StructDecl {
+			var st = ownerDecl as StructDecl
+			if st.isGenerated { return }
+			members = st.members
+		} else {
+			return
+		}
+
+		var ownFields [String: Bool] = [:]
+		var hasBadFieldInit = false
+		for m in members {
+			if m is Decl {
+				var fd = m as Decl
+				if !fd.isGenerated {
+					if fd.value != null { hasBadFieldInit = true }
+					ownFields[fd.symbol] = true
+				}
+			}
+		}
+
+		var assignedFields [String: Bool] = [:]
+		var baseCalls = 0
+		var hasOwnFieldInit = false
+		var st = _CreateValidationState(ownFields, assignedFields, baseCalls, hasOwnFieldInit, isDerivedClass)
+		scanCreateNode(cr.body, st)
+
+		if !hasBadFieldInit {
+			for m in members {
+				if m is Decl {
+					var fd = m as Decl
+					if !fd.isGenerated && !st.assignedFields.has(fd.symbol) {
+						ctx.reportError(cr.range, "field '\{fd.symbol}' must be initialized in 'create'")
+					}
+				}
+			}
+		}
+	}
+
+	func isBaseCreatorCallNode(n Node) Bool {
+		if !(n is Call) { return false }
+		var c = n as Call
+		if c.callee is ID && c.callee.symbol == "base" { return true }
+		if c.callee is MemberAccess {
+			var ma = c.callee as MemberAccess
+			if ma.target is ID && ma.target.symbol == "base" {
+				if currentOwnerType != null && currentOwnerType.declNode != null && currentOwnerType.declNode is ClassDecl {
+					var cl = currentOwnerType.declNode as ClassDecl
+					if cl.baseType != null {
+						var bSym = ctx.resolveTypeSymbol(cl.baseType.type, ctx.rootScope)
+						if bSym != null && bSym.declNode != null && bSym.declNode is ClassDecl {
+							if findAltCreateInClass(bSym.declNode as ClassDecl, ma.member, ctx.rootScope) != null {
+								return true
+							}
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	func scanCreateNode(n Node?, st _CreateValidationState) {
+		if n == null { return }
+		if n is Block {
+			for s in n.body {
+				scanCreateNode(s, st)
+			}
+			return
+		}
+		if n is If {
+			scanCreateNode(n.condition, st)
+			scanCreateNode(n.thenBranch, st)
+			scanCreateNode(n.elseBranch, st)
+			return
+		}
+		if n is While {
+			scanCreateNode(n.condition, st)
+			scanCreateNode(n.body, st)
+			return
+		}
+		if n is For {
+			scanCreateNode(n.iterable, st)
+			scanCreateNode(n.body, st)
+			return
+		}
+		if n is Switch {
+			scanCreateNode(n.target, st)
+			for c in n.cases {
+				scanCreateNode(c.body, st)
+			}
+			return
+		}
+		if n is Decl {
+			scanCreateNode(n.value, st)
+			return
+		}
+		if n is Return {
+			scanCreateNode(n.value, st)
+			return
+		}
+		if n is Assign {
+			var asgn = n as Assign
+			scanCreateNode(asgn.value, st)
+			var targetName = ""
+			if asgn.target is ID {
+				targetName = asgn.target.symbol
+			} else if asgn.target is MemberAccess {
+				var ma = asgn.target as MemberAccess
+				if ma.target is ID && ma.target.symbol == "self" {
+					targetName = ma.member
+				}
+			}
+			if targetName.count > 0 && st.ownFields.has(targetName) {
+				st.assignedFields[targetName] = true
+				st.hasOwnFieldInit = true
+			} else {
+				scanCreateNode(asgn.target, st)
+			}
+			return
+		}
+		if n is Call {
+			if isBaseCreatorCallNode(n) {
+				st.baseCalls += 1
+				if st.baseCalls > 1 {
+					ctx.reportError(n.range, "constructor can only call a single 'base' constructor")
+				} else if st.hasOwnFieldInit {
+					ctx.reportError(n.range, "'base' constructor must be called before initializing fields")
+				}
+			}
+			for a in n.args {
+				scanCreateNode(a, st)
+			}
+			return
+		}
+		if n is ErrorOr {
+			scanCreateNode(n.expr, st)
+			scanCreateNode(n.handler, st)
+			return
+		}
+		if n is ErrorPropagate {
+			scanCreateNode(n.expr, st)
+			return
+		}
 	}
 
 	func checkDestroyDecl(scope Scope, node Node) Node {
@@ -1567,6 +1730,11 @@ class PassTypeCheck {
 		var foundMem = lookupMemberInTypeWithSubstitution(scope, tt, ma.member, ma.range)
 		if foundMem.found && foundMem.memSym != null {
 			var mem = foundMem.memSym
+			if mem.kind == SymbolKind.creator {
+				ctx.reportError(ma.range, "creator '\{ma.member}' must be called on type '\{typeToString(tt)}', not an instance")
+				orig.type = ctx.typeUnknown
+				return orig
+			}
 			ctx.checkSymbolVisibility(scope, mem, ma.range)
 			var memType = foundMem.memberType
 			if wrapThrowingGetter && mem.declNode != null && mem.declNode is PropertyDecl {
@@ -1702,6 +1870,40 @@ class PassTypeCheck {
 			return orig
 		}
 
+		# 1b. `base.AltCreatorName(...)`
+		if call.callee is MemberAccess {
+			var ma = call.callee
+			if ma.target is ID && ma.target.symbol == "base" {
+				if currentOwnerType != null && currentOwnerType.declNode != null && currentOwnerType.declNode is ClassDecl {
+					var cl = currentOwnerType.declNode as ClassDecl
+					var baseSym = if cl.baseType != null: ctx.resolveTypeSymbol(cl.baseType.type, scope) else: null
+					if baseSym != null && baseSym.declNode != null && baseSym.declNode is ClassDecl {
+						var baseBindings [String: Type] = [:]
+						if cl.baseType != null && cl.baseType.type != null && cl.baseType.type is GenericType {
+							var bcl = baseSym.declNode as ClassDecl
+							var gt = cl.baseType.type as GenericType
+							if bcl.typeParams.count == gt.args.count {
+								var i = 0
+								while i < bcl.typeParams.count {
+									baseBindings[bcl.typeParams[i]] = gt.args[i]
+									i += 1
+								}
+							}
+						}
+						var altCr = findAltCreateInClass(baseSym.declNode as ClassDecl, ma.member, scope)
+						if altCr != null {
+							if !inCreateDecl {
+								ctx.reportError(call.range, "base creator '\{ma.member}' can only be called inside 'create'")
+							}
+							checkCreateArgs(scope, altCr, call, baseBindings)
+							orig.type = ctx.typeVoid
+							return orig
+						}
+					}
+				}
+			}
+		}
+
 		# 2. Builtin `print(...)`
 		if call.callee is ID && call.callee.symbol == "print" {
 			var i = 0
@@ -1711,6 +1913,40 @@ class PassTypeCheck {
 			}
 			orig.type = ctx.typeVoid
 			return orig
+		}
+
+		# 1b. `base.AltCreatorName(...)`
+		if call.callee is MemberAccess {
+			var ma = call.callee
+			if ma.target is ID && ma.target.symbol == "base" {
+				if currentOwnerType != null && currentOwnerType.declNode != null && currentOwnerType.declNode is ClassDecl {
+					var cl = currentOwnerType.declNode as ClassDecl
+					var baseSym = if cl.baseType != null: ctx.resolveTypeSymbol(cl.baseType.type, scope) else: null
+					if baseSym != null && baseSym.declNode != null && baseSym.declNode is ClassDecl {
+						var baseBindings [String: Type] = [:]
+						if cl.baseType != null && cl.baseType.type != null && cl.baseType.type is GenericType {
+							var bcl = baseSym.declNode as ClassDecl
+							var gt = cl.baseType.type as GenericType
+							if bcl.typeParams.count == gt.args.count {
+								var i = 0
+								while i < bcl.typeParams.count {
+									baseBindings[bcl.typeParams[i]] = gt.args[i]
+									i += 1
+								}
+							}
+						}
+						var altCr = findAltCreateInClass(baseSym.declNode as ClassDecl, ma.member, scope)
+						if altCr != null {
+							if !inCreateDecl {
+								ctx.reportError(call.range, "base creator '\{ma.member}' can only be called inside 'create'")
+							}
+							checkCreateArgs(scope, altCr, call, baseBindings)
+							orig.type = ctx.typeVoid
+							return orig
+						}
+					}
+				}
+			}
 		}
 
 		# 3. `C.addressOf(x)`
@@ -1995,6 +2231,69 @@ class PassTypeCheck {
 			return orig
 		}
 
+		# 4b. Alternative creator call: `Type.AltName(...)`, `Module.Type.AltName(...)`, `Type<T>.AltName(...)`
+		if call.callee is MemberAccess {
+			var ma = call.callee as MemberAccess
+			var altTargetNode = ma.target
+			var altGa GenericArgs? = null
+			if altTargetNode is GenericArgs {
+				var g = altTargetNode as GenericArgs
+				altGa = g
+				altTargetNode = g.target
+			}
+			var altTypeSym = resolveCalleeSymbol(scope, altTargetNode)
+			if altTypeSym != null && (altTypeSym.kind == SymbolKind.class || altTypeSym.kind == SymbolKind.struct) {
+				var altCr CreateDecl? = null
+				if altTypeSym.declNode != null {
+					if altTypeSym.declNode is ClassDecl {
+						altCr = findAltCreateInClass(altTypeSym.declNode as ClassDecl, ma.member, scope)
+					} else if altTypeSym.declNode is StructDecl {
+						altCr = findAltCreateInStruct(altTypeSym.declNode as StructDecl, ma.member)
+					}
+				}
+				if altCr != null {
+					if altTargetNode is MemberAccess {
+						altTargetNode = checkExpr(scope, altTargetNode, null)
+					} else {
+						altTargetNode.type = altTypeSym.type
+					}
+					var typeParams [String] = []
+					if altTypeSym.declNode is ClassDecl {
+						typeParams = (altTypeSym.declNode as ClassDecl).typeParams
+					} else if altTypeSym.declNode is StructDecl {
+						typeParams = (altTypeSym.declNode as StructDecl).typeParams
+					}
+					var ctorBindings [String: Type] = [:]
+					var constructedType Type? = altTypeSym.type
+					if altGa != null {
+						var argTypes [Type] = []
+						for argLit in altGa.args {
+							var ct = ctx.canonicalizeType(argLit.type, scope)
+							argLit.type = ct
+							ensureMaterializedType(scope, ct, argLit.range)
+							argTypes.append(if ct != null: ct else: ctx.typeUnknown)
+						}
+						materializeType(scope, altTypeSym, argTypes, altGa.range)
+						if typeParams.count == argTypes.count {
+							var i = 0
+							while i < typeParams.count {
+								ctorBindings[typeParams[i]] = argTypes[i]
+								i += 1
+							}
+						}
+						var baseType Type = if altTypeSym.type != null: altTypeSym.type else: UnitType(altTypeSym.name)
+						constructedType = GenericType(baseType, argTypes)
+						altGa.type = constructedType
+					} else if typeParams.count > 0 {
+						ctx.reportError(ma.target.range, "generic type requires type arguments")
+					}
+					var ctorThrows = checkCreateArgs(scope, altCr, call, ctorBindings)
+					orig.type = if ctorThrows: ErrorType(constructedType) else: constructedType
+					return orig
+				}
+			}
+		}
+
 		# 5. General callable
 		var checkedCallee = checkExpr(scope, call.callee, null)
 		call.callee = checkedCallee
@@ -2062,7 +2361,7 @@ class PassTypeCheck {
 
 	func findCreateInClass(cl ClassDecl, scope Scope) CreateDecl? {
 		for m in cl.members {
-			if m is CreateDecl {
+			if m is CreateDecl && (m as CreateDecl).name.count == 0 {
 				return m as CreateDecl
 			}
 		}
@@ -2075,6 +2374,35 @@ class PassTypeCheck {
 			}
 			if baseSym != null && baseSym.declNode != null && baseSym.declNode is ClassDecl {
 				return findCreateInClass(baseSym.declNode as ClassDecl, scope)
+			}
+		}
+		return null
+	}
+
+	func findAltCreateInClass(cl ClassDecl, name String, scope Scope) CreateDecl? {
+		for m in cl.members {
+			if m is CreateDecl && (m as CreateDecl).name == name {
+				return m as CreateDecl
+			}
+		}
+		if cl.baseType != null {
+			var baseSym = ctx.resolveTypeSymbol(cl.baseType.type, scope)
+			if baseSym != null && cl.baseType.type != null && cl.baseType.type is GenericType {
+				var gt = cl.baseType.type as GenericType
+				var matBase = materializeType(scope, baseSym, gt.args, cl.baseType.range)
+				if matBase != null { baseSym = matBase }
+			}
+			if baseSym != null && baseSym.declNode != null && baseSym.declNode is ClassDecl {
+				return findAltCreateInClass(baseSym.declNode as ClassDecl, name, scope)
+			}
+		}
+		return null
+	}
+
+	func findAltCreateInStruct(st StructDecl, name String) CreateDecl? {
+		for m in st.members {
+			if m is CreateDecl && (m as CreateDecl).name == name {
+				return m as CreateDecl
 			}
 		}
 		return null
@@ -2130,7 +2458,7 @@ class PassTypeCheck {
 		var cr CreateDecl? = null
 		var fields [Decl] = []
 		for m in st.members {
-			if m is CreateDecl {
+			if m is CreateDecl && (m as CreateDecl).name.count == 0 {
 				cr = m as CreateDecl
 				break
 			}
@@ -2765,6 +3093,13 @@ class PassTypeCheck {
 				}
 				ms.type = buildFuncType(sigScope, m)
 				memSc.define(ms)
+			} else if m is CreateDecl && m.name.count > 0 {
+				var ms = SymbolInfo(m.name, SymbolKind.creator, m.range)
+				ms.declNode = m
+				ms.setDeclScope(memSc)
+				ms.ownerTypeName = matSym.name
+				ms.modulePath = matSym.modulePath
+				memSc.define(ms)
 			}
 		}
 
@@ -2913,5 +3248,21 @@ class PassTypeCheck {
 
 	func cloneAndSubRootDecl(node Node, bindings [String: Type]) Node {
 		return GenericCloner(ctx).cloneAndSubRootDecl(node, bindings)
+	}
+}
+
+class _CreateValidationState {
+	var ownFields [String: Bool]
+	var assignedFields [String: Bool]
+	var baseCalls Int
+	var hasOwnFieldInit Bool
+	var isDerivedClass Bool
+
+	create(ownFields [String: Bool], assignedFields [String: Bool], baseCalls Int, hasOwnFieldInit Bool, isDerivedClass Bool) {
+		self.ownFields = ownFields
+		self.assignedFields = assignedFields
+		self.baseCalls = baseCalls
+		self.hasOwnFieldInit = hasOwnFieldInit
+		self.isDerivedClass = isDerivedClass
 	}
 }
