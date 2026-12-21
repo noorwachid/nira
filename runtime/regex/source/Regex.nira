@@ -1,7 +1,3 @@
-func _strPtr(s String) C.Pointer<Byte> {
-	return if s.count > 0: C.stringToPointer(s) else: null
-}
-
 enum RegexFlag {
 	caseInsensitive,
 	multiline,
@@ -36,7 +32,7 @@ class Regex {
 
 	create(pattern String, flags Flags<RegexFlag> = [])! {
 		var re = nira_regex_compile(
-			_strPtr(pattern),
+			if pattern.count > 0: C.stringToPointer(pattern) else: null,
 			pattern.count as Int64,
 			if flags.contains(.caseInsensitive): 1 as Int32 else: 0 as Int32,
 			if flags.contains(.multiline): 1 as Int32 else: 0 as Int32,
@@ -65,7 +61,7 @@ class Regex {
 		if md == null {
 			return false
 		}
-		var rc = nira_regex_exec(self._re, md, _strPtr(input), input.count as Int64, 0 as Int64)
+		var rc = nira_regex_exec(self._re, md, if input.count > 0: C.stringToPointer(input) else: null, input.count as Int64, 0 as Int64)
 		nira_regex_match_data_free(md)
 		return rc >= (0 as Int32)
 	}
@@ -97,7 +93,7 @@ class Regex {
 		if md == null {
 			return null
 		}
-		var rc = nira_regex_exec(self._re, md, _strPtr(input), input.count as Int64, 0 as Int64)
+		var rc = nira_regex_exec(self._re, md, if input.count > 0: C.stringToPointer(input) else: null, input.count as Int64, 0 as Int64)
 		if rc < (0 as Int32) {
 			nira_regex_match_data_free(md)
 			return null
@@ -117,7 +113,7 @@ class Regex {
 			return results
 		}
 		var pos = 0
-		var subjPtr = _strPtr(input)
+		var subjPtr = if input.count > 0: C.stringToPointer(input) else: null
 		var subjLen = input.count as Int64
 		while pos <= input.count {
 			var rc = nira_regex_exec(self._re, md, subjPtr, subjLen, pos as Int64)
@@ -143,9 +139,9 @@ class Regex {
 		var outLen = 0 as Int64
 		var ptr = nira_regex_replace(
 			self._re,
-			_strPtr(input),
+			if input.count > 0: C.stringToPointer(input) else: null,
 			input.count as Int64,
-			_strPtr(replacement),
+			if replacement.count > 0: C.stringToPointer(replacement) else: null,
 			replacement.count as Int64,
 			0 as Int32,
 			C.addressOf(outLen)
@@ -165,9 +161,9 @@ class Regex {
 		var outLen = 0 as Int64
 		var ptr = nira_regex_replace(
 			self._re,
-			_strPtr(input),
+			if input.count > 0: C.stringToPointer(input) else: null,
 			input.count as Int64,
-			_strPtr(replacement),
+			if replacement.count > 0: C.stringToPointer(replacement) else: null,
 			replacement.count as Int64,
 			1 as Int32,
 			C.addressOf(outLen)

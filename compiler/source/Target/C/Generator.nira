@@ -4537,12 +4537,22 @@ class _CGen {
 				var isForeign = foreignTypeSyms.has((se.decl as StructDecl).name)
 				var targetIsSelfPtr = curStruct != null && expr.target is ID && expr.target.symbol == "self"
 				if hasPropertyMember(se.decl, expr.member) {
-					var recvArg = if targetIsSelfPtr: emitExpr(expr.target) else: ""
-					if !targetIsSelfPtr {
-						var lv = emitLValue(expr.target)
-						recvArg = "&(\{lv})"
+					var propFn = "Nrpg\{innerDeclName(ownerM)}_\{expr.member}"
+					if targetIsSelfPtr {
+						return "\{propFn}(\{emitExpr(expr.target)})"
 					}
-					return "Nrpg\{innerDeclName(ownerM)}_\{expr.member}(\{recvArg})"
+					if isSubscriptBasedLValue(expr.target) {
+						return "\{propFn}(&(\{emitMutLValueExpr(expr.target)}))"
+					}
+					if isAddressableLValue(expr.target) {
+						return "\{propFn}(&(\{emitLValue(expr.target)}))"
+					}
+					var recv = emitExpr(expr.target)
+					var hName = "NryStprop_\{nextTmp()}"
+					var sig = "\{cType(expr.type)} \{hName}(\{ownerM} _s)"
+					extraProtos.append("static \{sig};\n")
+					extraHelpers.append("static \{sig} {\n    return \{propFn}(&_s);\n}\n\n")
+					return "\{hName}(\{recv})"
 				}
 				if targetIsSelfPtr {
 					return "(Nr_self->Nr_\{expr.member})"

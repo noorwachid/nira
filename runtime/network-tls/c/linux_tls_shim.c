@@ -161,6 +161,19 @@ void nira_tls_ctx_free(void* ctx, void* alpnHolder) {
 	}
 }
 
+static void nira_tls_configure_sni(SSL* ssl, SSL_CTX* ctx, int32_t isServer, const uint8_t* serverName) {
+	if (!isServer && serverName && serverName[0]) {
+		SSL_set_tlsext_host_name(ssl, (const char*)serverName);
+		if (SSL_CTX_get_verify_mode(ctx) & SSL_VERIFY_PEER) {
+#if OPENSSL_VERSION_NUMBER >= 0x40000000L
+			SSL_set1_dnsname(ssl, (const char*)serverName);
+#else
+			SSL_set1_host(ssl, (const char*)serverName);
+#endif
+		}
+	}
+}
+
 void* nira_tls_ssl_handshake(void* ctxPtr, int32_t fd, uint8_t* serverName, int32_t isServer) {
 	if (!ctxPtr || fd < 0) {
 		snprintf(nira_tls_err_buf, sizeof(nira_tls_err_buf), "invalid TLS context or fd");
@@ -177,12 +190,7 @@ void* nira_tls_ssl_handshake(void* ctxPtr, int32_t fd, uint8_t* serverName, int3
 		SSL_free(ssl);
 		return NULL;
 	}
-	if (!isServer && serverName && serverName[0]) {
-		SSL_set_tlsext_host_name(ssl, (const char*)serverName);
-		if (SSL_CTX_get_verify_mode(ctx) & SSL_VERIFY_PEER) {
-			SSL_set1_host(ssl, (const char*)serverName);
-		}
-	}
+	nira_tls_configure_sni(ssl, ctx, isServer, serverName);
 
 	int rc = isServer ? SSL_accept(ssl) : SSL_connect(ssl);
 	if (rc != 1) {
@@ -283,12 +291,7 @@ void* nira_tls_ssl_new_bio(void* ctxPtr, uint8_t* serverName, int32_t isServer) 
 		return NULL;
 	}
 	SSL_set_bio(ssl, rbio, wbio);
-	if (!isServer && serverName && serverName[0]) {
-		SSL_set_tlsext_host_name(ssl, (const char*)serverName);
-		if (SSL_CTX_get_verify_mode(ctx) & SSL_VERIFY_PEER) {
-			SSL_set1_host(ssl, (const char*)serverName);
-		}
-	}
+	nira_tls_configure_sni(ssl, ctx, isServer, serverName);
 	if (isServer) {
 		SSL_set_accept_state(ssl);
 	} else {
