@@ -8,7 +8,7 @@ RUNTIME_DIR="$PREFIX/share/nira/runtime"
 STAGE_COMPILER="$SCRIPT_DIR/compiler/build/debug/bin/nira"
 BOOTSTRAP_DIR="$SCRIPT_DIR/../nirasea"
 BOOTSTRAP_C="$BOOTSTRAP_DIR/compiler.c"
-BOOTSTRAP_REPO="git@github.com:noorwachid/nirasea.git"
+BOOTSTRAP_REPO="https://github.com/noorwachid/nirasea.git"
 
 CC_BIN=""
 if command -v gcc >/dev/null 2>&1; then
