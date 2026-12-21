@@ -1,0 +1,264 @@
+func _strPtr(s String) C.Pointer<Byte> {
+	return if s.count > 0: C.stringToPointer(s) else: null
+}
+
+func _isWhitespace(b Byte) Bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == (11 as Byte) || b == (12 as Byte)
+}
+
+func insensitiveContains(a String, b String) Bool {
+	if b.count == 0 {
+		return true
+	}
+	return insensitiveFind(a, b) >= 0
+}
+
+func insensitiveStartsWith(a String, b String) Bool {
+	if b.count == 0 {
+		return true
+	}
+	if b.count > a.count {
+		return false
+	}
+	return nira_sh_starts_with_ci(
+		_strPtr(a),
+		a.count as Int64,
+		_strPtr(b),
+		b.count as Int64
+	) != (0 as Int32)
+}
+
+func insensitiveEndsWith(a String, b String) Bool {
+	if b.count == 0 {
+		return true
+	}
+	if b.count > a.count {
+		return false
+	}
+	return nira_sh_ends_with_ci(
+		_strPtr(a),
+		a.count as Int64,
+		_strPtr(b),
+		b.count as Int64
+	) != (0 as Int32)
+}
+
+func insensitiveCompare(a String, b String) Int {
+	return nira_sh_compare_ci(
+		_strPtr(a),
+		a.count as Int64,
+		_strPtr(b),
+		b.count as Int64
+	) as Int
+}
+
+func insensitiveFind(a String, b String) Int {
+	if b.count == 0 {
+		return 0
+	}
+	if b.count > a.count {
+		return -1
+	}
+	return nira_sh_kmp_find_ci(
+		_strPtr(a),
+		a.count as Int64,
+		_strPtr(b),
+		b.count as Int64,
+		0 as Int64
+	) as Int
+}
+
+func insensitiveFindAll(a String, b String) [Int] {
+	var results [Int] = []
+	if b.count == 0 || b.count > a.count {
+		return results
+	}
+
+	var hayPtr = _strPtr(a)
+	var patPtr = _strPtr(b)
+	var hayLen = a.count as Int64
+	var patLen = b.count as Int64
+
+	var lps = nira_sh_kmp_lps_new_ci(patPtr, patLen)
+	if lps == null {
+		return results
+	}
+
+	var pos = 0 as Int64
+	while pos <= hayLen - patLen {
+		var found = nira_sh_kmp_find_ci_with_lps(hayPtr, hayLen, patPtr, patLen, lps, pos)
+		if found < (0 as Int64) {
+			break
+		}
+		results.append(found as Int)
+		pos = found + patLen
+	}
+
+	nira_sh_kmp_lps_free(lps)
+	return results
+}
+
+func insensitiveReplace(input String, target String, replacement String) String {
+	if target.count == 0 || target.count > input.count {
+		return input
+	}
+	var outLen = 0 as Int64
+	var outPtr = nira_sh_replace_ci(
+		_strPtr(input),
+		input.count as Int64,
+		_strPtr(target),
+		target.count as Int64,
+		_strPtr(replacement),
+		replacement.count as Int64,
+		C.addressOf(outLen)
+	)
+	if outLen <= (0 as Int64) || outPtr == null {
+		if outPtr != null {
+			nira_sh_free(outPtr as C.AnyPointer)
+		}
+		return ""
+	}
+	var res = C.pointerToString(outPtr, outLen as Int)
+	nira_sh_free(outPtr as C.AnyPointer)
+	return res
+}
+
+func insensitiveReplaceAll(input String, target String, replacement String) String {
+	if target.count == 0 || target.count > input.count {
+		return input
+	}
+	var outLen = 0 as Int64
+	var outPtr = nira_sh_replace_all_ci(
+		_strPtr(input),
+		input.count as Int64,
+		_strPtr(target),
+		target.count as Int64,
+		_strPtr(replacement),
+		replacement.count as Int64,
+		C.addressOf(outLen)
+	)
+	if outLen <= (0 as Int64) || outPtr == null {
+		if outPtr != null {
+			nira_sh_free(outPtr as C.AnyPointer)
+		}
+		return ""
+	}
+	var res = C.pointerToString(outPtr, outLen as Int)
+	nira_sh_free(outPtr as C.AnyPointer)
+	return res
+}
+
+func toUpperCase(input String) String {
+	if input.count == 0 {
+		return ""
+	}
+	var buf = ByteBuffer(input.count)
+	nira_sh_to_upper(_strPtr(input), input.count as Int64, C.byteBufferToPointer(buf))
+	return C.pointerToString(C.byteBufferToPointer(buf), input.count)
+}
+
+func toLowerCase(input String) String {
+	if input.count == 0 {
+		return ""
+	}
+	var buf = ByteBuffer(input.count)
+	nira_sh_to_lower(_strPtr(input), input.count as Int64, C.byteBufferToPointer(buf))
+	return C.pointerToString(C.byteBufferToPointer(buf), input.count)
+}
+
+func join(input [String], delimiter String) String {
+	if input.count == 0 {
+		return ""
+	}
+	if input.count == 1 {
+		return input[0]
+	}
+	var out = ""
+	var i = 0
+	while i < input.count {
+		if i > 0 {
+			out.append(delimiter)
+		}
+		out.append(input[i])
+		i += 1
+	}
+	return out
+}
+
+func split(input String, delimiter String) [String] {
+	var parts [String] = []
+	if delimiter.count == 0 {
+		var i = 0
+		while i < input.count {
+			parts.append(input.slice(i, 1))
+			i += 1
+		}
+		return parts
+	}
+
+	var rest = input
+	while true {
+		var idx = rest.find(delimiter)
+		if idx < 0 {
+			parts.append(rest)
+			break
+		}
+		parts.append(rest.slice(0, idx))
+		var nextStart = idx + delimiter.count
+		rest = rest.slice(nextStart, rest.count - nextStart)
+	}
+	return parts
+}
+
+func repeat(input String, amount Int) String {
+	if amount <= 0 || input.count == 0 {
+		return ""
+	}
+	if amount == 1 {
+		return input
+	}
+	var out = ""
+	var i = 0
+	while i < amount {
+		out.append(input)
+		i += 1
+	}
+	return out
+}
+
+func trimStart(input String) String {
+	var start = 0
+	while start < input.count && _isWhitespace(input[start]) {
+		start += 1
+	}
+	if start == 0 {
+		return input
+	}
+	return input.slice(start, input.count - start)
+}
+
+func trimEnd(input String) String {
+	var end = input.count
+	while end > 0 && _isWhitespace(input[end - 1]) {
+		end -= 1
+	}
+	if end == input.count {
+		return input
+	}
+	return input.slice(0, end)
+}
+
+func trim(input String) String {
+	var start = 0
+	while start < input.count && _isWhitespace(input[start]) {
+		start += 1
+	}
+	var end = input.count
+	while end > start && _isWhitespace(input[end - 1]) {
+		end -= 1
+	}
+	if start == 0 && end == input.count {
+		return input
+	}
+	return input.slice(start, end - start)
+}

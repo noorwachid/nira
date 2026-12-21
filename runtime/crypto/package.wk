@@ -1,0 +1,22 @@
+(
+	id: "Crypto",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Crypto.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_crypto_shim.c",
+				],
+				libraries: [
+					"crypto",
+				],
+			),
+		),
+	),
+)

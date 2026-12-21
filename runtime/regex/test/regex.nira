@@ -1,0 +1,83 @@
+import Regex
+import TestSuite
+
+func testCompileAndError() {
+	var re = Regex.compile("[a-z]+") or {
+		fail("compile failed: \{error.message}")
+		return
+	}
+	assertTrue(re.isMatch("hello123"), "isMatch")
+	assertFalse(re.isMatch("12345"), "isMatch false")
+	re.close()
+
+	var gotErr = false
+	var _ = Regex.compile("[unclosed") or {
+		gotErr = true
+		Regex.Regex()
+	}
+	assertTrue(gotErr, "invalid regex should fail to compile")
+}
+
+func testFindAndGroups() {
+	var re = Regex.compile("(\\w+)=(\\d+)") or {
+		fail("compile failed: \{error.message}")
+		return
+	}
+	var m = re.find("foo=12 bar=34")
+	assertTrue(m != null, "find should match")
+	if m != null {
+		assertEqString(m.matched, "foo=12", "matched")
+		assertEqInt(m.start, 0, "start")
+		assertEqInt(m.end, 6, "end")
+		assertEqInt(m.groups.count, 3, "groups count")
+		assertEqString(m.groups[0], "foo=12", "group 0")
+		assertEqString(m.groups[1], "foo", "group 1")
+		assertEqString(m.groups[2], "12", "group 2")
+	}
+
+	var all = re.findAll("foo=12 bar=34 baz=56")
+	assertEqInt(all.count, 3, "findAll count")
+	assertEqString(all[1].groups[1], "bar", "findAll[1] group 1")
+	assertEqString(all[2].groups[2], "56", "findAll[2] group 2")
+	re.close()
+}
+
+func testReplaceSplitAndFlags() {
+	var re = Regex.compile("([a-z]+)-(\\d+)") or {
+		fail("compile failed: \{error.message}")
+		return
+	}
+	assertEqString(re.replace("a-1 b-2", "$2:$1"), "1:a b-2", "replace first")
+	assertEqString(re.replaceAll("a-1 b-2", "$2:$1"), "1:a 2:b", "replaceAll")
+	re.close()
+
+	var parts = Regex.split("[,;\\s]+", "one, two;  three") or {
+		fail("split failed: \{error.message}")
+		return
+	}
+	assertEqInt(parts.count, 3, "split count")
+	assertEqString(parts[0], "one", "split[0]")
+	assertEqString(parts[1], "two", "split[1]")
+	assertEqString(parts[2], "three", "split[2]")
+
+	var ci = Regex.isMatch("hello", "HeLLo", true) or {
+		fail("isMatch failed: \{error.message}")
+		return
+	}
+	assertTrue(ci, "case insensitive flag")
+
+	var ml = Regex.compile("^bar", false, true) or {
+		fail("multiline compile failed: \{error.message}")
+		return
+	}
+	assertTrue(ml.isMatch("foo\nbar"), "multiline ^ matches line 2")
+	ml.close()
+}
+
+func main() {
+	testCompileAndError()
+	testFindAndGroups()
+	testReplaceSplitAndFlags()
+}
+
+main()

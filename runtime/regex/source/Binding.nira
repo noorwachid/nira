@@ -1,0 +1,39 @@
+foreign C {
+	func nira_regex_last_error() C.Pointer<Byte>
+	func nira_regex_last_error_offset() Int64
+
+	func nira_regex_compile(
+		pattern C.Pointer<Byte>,
+		patLen Int64,
+		caseInsensitive Int32,
+		multiline Int32,
+		dotAll Int32
+	) C.AnyPointer
+
+	func nira_regex_free(rePtr C.AnyPointer)
+	func nira_regex_match_data_new(rePtr C.AnyPointer) C.AnyPointer
+	func nira_regex_match_data_free(mdPtr C.AnyPointer)
+
+	func nira_regex_exec(
+		rePtr C.AnyPointer,
+		mdPtr C.AnyPointer,
+		subject C.Pointer<Byte>,
+		subjLen Int64,
+		startOffset Int64
+	) Int32
+
+	func nira_regex_group_start(mdPtr C.AnyPointer, index Int32) Int64
+	func nira_regex_group_end(mdPtr C.AnyPointer, index Int32) Int64
+
+	func nira_regex_replace(
+		rePtr C.AnyPointer,
+		subject C.Pointer<Byte>,
+		subjLen Int64,
+		rep C.Pointer<Byte>,
+		repLen Int64,
+		global Int32,
+		outLen C.Pointer<Int64>
+	) C.Pointer<Byte>
+
+	func nira_regex_free_buf(ptr C.AnyPointer)
+}

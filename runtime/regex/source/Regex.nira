@@ -1,0 +1,246 @@
+func _strPtr(s String) C.Pointer<Byte> {
+	return if s.count > 0: C.stringToPointer(s) else: null
+}
+
+class RegexError: Error {
+	var offset Int
+
+	create(message String, offset Int = -1) {
+		self.message = message
+		self.offset = offset
+	}
+}
+
+struct RegexMatch {
+	var matched String
+	var start Int
+	var end Int
+	var groups [String]
+
+	create(matched String = "", start Int = 0, end Int = 0, groups [String] = []) {
+		self.matched = matched
+		self.start = start
+		self.end = end
+		self.groups = groups
+	}
+}
+
+class Regex {
+	var _re C.AnyPointer
+
+	create(re C.AnyPointer = null) {
+		self._re = re
+	}
+
+	func close() {
+		if self._re != null {
+			nira_regex_free(self._re)
+			self._re = null
+		}
+	}
+
+	func isMatch(input String) Bool {
+		if self._re == null {
+			return false
+		}
+		var md = nira_regex_match_data_new(self._re)
+		if md == null {
+			return false
+		}
+		var rc = nira_regex_exec(self._re, md, _strPtr(input), input.count as Int64, 0 as Int64)
+		nira_regex_match_data_free(md)
+		return rc >= (0 as Int32)
+	}
+
+	func _extractMatch(md C.AnyPointer, input String, groupCount Int) RegexMatch {
+		var s0 = nira_regex_group_start(md, 0 as Int32) as Int
+		var e0 = nira_regex_group_end(md, 0 as Int32) as Int
+		var full = if s0 >= 0 && e0 >= s0: input.slice(s0, e0 - s0) else: ""
+		var groups [String] = []
+		var i = 0
+		while i < groupCount {
+			var gs = nira_regex_group_start(md, i as Int32) as Int
+			var ge = nira_regex_group_end(md, i as Int32) as Int
+			if gs >= 0 && ge >= gs {
+				groups.append(input.slice(gs, ge - gs))
+			} else {
+				groups.append("")
+			}
+			i += 1
+		}
+		return RegexMatch(full, s0, e0, groups)
+	}
+
+	func find(input String) RegexMatch? {
+		if self._re == null {
+			return null
+		}
+		var md = nira_regex_match_data_new(self._re)
+		if md == null {
+			return null
+		}
+		var rc = nira_regex_exec(self._re, md, _strPtr(input), input.count as Int64, 0 as Int64)
+		if rc < (0 as Int32) {
+			nira_regex_match_data_free(md)
+			return null
+		}
+		var m = _extractMatch(md, input, rc as Int)
+		nira_regex_match_data_free(md)
+		return m
+	}
+
+	func findAll(input String) [RegexMatch] {
+		var results [RegexMatch] = []
+		if self._re == null {
+			return results
+		}
+		var md = nira_regex_match_data_new(self._re)
+		if md == null {
+			return results
+		}
+		var pos = 0
+		var subjPtr = _strPtr(input)
+		var subjLen = input.count as Int64
+		while pos <= input.count {
+			var rc = nira_regex_exec(self._re, md, subjPtr, subjLen, pos as Int64)
+			if rc < (0 as Int32) {
+				break
+			}
+			var m = _extractMatch(md, input, rc as Int)
+			results.append(m)
+			if m.end == m.start {
+				pos = m.end + 1
+			} else {
+				pos = m.end
+			}
+		}
+		nira_regex_match_data_free(md)
+		return results
+	}
+
+	func replace(input String, replacement String) String {
+		if self._re == null {
+			return input
+		}
+		var outLen = 0 as Int64
+		var ptr = nira_regex_replace(
+			self._re,
+			_strPtr(input),
+			input.count as Int64,
+			_strPtr(replacement),
+			replacement.count as Int64,
+			0 as Int32,
+			C.addressOf(outLen)
+		)
+		if ptr == null {
+			return input
+		}
+		var res = if outLen > (0 as Int64): C.pointerToString(ptr, outLen as Int) else: ""
+		nira_regex_free_buf(ptr as C.AnyPointer)
+		return res
+	}
+
+	func replaceAll(input String, replacement String) String {
+		if self._re == null {
+			return input
+		}
+		var outLen = 0 as Int64
+		var ptr = nira_regex_replace(
+			self._re,
+			_strPtr(input),
+			input.count as Int64,
+			_strPtr(replacement),
+			replacement.count as Int64,
+			1 as Int32,
+			C.addressOf(outLen)
+		)
+		if ptr == null {
+			return input
+		}
+		var res = if outLen > (0 as Int64): C.pointerToString(ptr, outLen as Int) else: ""
+		nira_regex_free_buf(ptr as C.AnyPointer)
+		return res
+	}
+
+	func split(input String) [String] {
+		var parts [String] = []
+		if self._re == null {
+			parts.append(input)
+			return parts
+		}
+		var matches = findAll(input)
+		var lastEnd = 0
+		var i = 0
+		while i < matches.count {
+			var m = matches[i]
+			parts.append(input.slice(lastEnd, m.start - lastEnd))
+			lastEnd = m.end
+			i += 1
+		}
+		parts.append(input.slice(lastEnd, input.count - lastEnd))
+		return parts
+	}
+}
+
+func compile(
+	pattern String,
+	caseInsensitive Bool = false,
+	multiline Bool = false,
+	dotAll Bool = false
+) Regex! {
+	var re = nira_regex_compile(
+		_strPtr(pattern),
+		pattern.count as Int64,
+		if caseInsensitive: 1 as Int32 else: 0 as Int32,
+		if multiline: 1 as Int32 else: 0 as Int32,
+		if dotAll: 1 as Int32 else: 0 as Int32
+	)
+	if re == null {
+		var msg = C.zPointerToString(nira_regex_last_error())
+		var off = nira_regex_last_error_offset() as Int
+		return RegexError(msg, off)
+	}
+	return Regex(re)
+}
+
+func isMatch(pattern String, input String, caseInsensitive Bool = false) Bool! {
+	var re = compile(pattern, caseInsensitive)!
+	var matched = re.isMatch(input)
+	re.close()
+	return matched
+}
+
+func find(pattern String, input String, caseInsensitive Bool = false) RegexMatch?! {
+	var re = compile(pattern, caseInsensitive)!
+	var m = re.find(input)
+	re.close()
+	return m
+}
+
+func findAll(pattern String, input String, caseInsensitive Bool = false) [RegexMatch]! {
+	var re = compile(pattern, caseInsensitive)!
+	var ms = re.findAll(input)
+	re.close()
+	return ms
+}
+
+func replace(pattern String, input String, replacement String, caseInsensitive Bool = false) String! {
+	var re = compile(pattern, caseInsensitive)!
+	var out = re.replace(input, replacement)
+	re.close()
+	return out
+}
+
+func replaceAll(pattern String, input String, replacement String, caseInsensitive Bool = false) String! {
+	var re = compile(pattern, caseInsensitive)!
+	var out = re.replaceAll(input, replacement)
+	re.close()
+	return out
+}
+
+func split(pattern String, input String, caseInsensitive Bool = false) [String]! {
+	var re = compile(pattern, caseInsensitive)!
+	var parts = re.split(input)
+	re.close()
+	return parts
+}

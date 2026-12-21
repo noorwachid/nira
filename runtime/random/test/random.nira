@@ -1,0 +1,155 @@
+import Random
+import TestSuite
+
+func testDeterministicSeed() {
+	var r1 = Random.Random(12345)
+	var r2 = Random.Random(12345)
+
+	var i = 0
+	while i < 20 {
+		assertEqInt(r1.nextInt(), r2.nextInt(), "seeded nextInt mismatch")
+		assertEqInt(r1.nextInt32() as Int, r2.nextInt32() as Int, "seeded nextInt32 mismatch")
+		assertEqInt(r1.nextInt64() as Int, r2.nextInt64() as Int, "seeded nextInt64 mismatch")
+		assertEqInt(r1.nextByte() as Int, r2.nextByte() as Int, "seeded nextByte mismatch")
+		assertEqBool(r1.nextBool(), r2.nextBool(), "seeded nextBool mismatch")
+		assertEqFloat(r1.nextFloat(), r2.nextFloat(), "seeded nextFloat mismatch")
+		assertEqFloat(r1.nextFloat64() as Float, r2.nextFloat64() as Float, "seeded nextFloat64 mismatch")
+		assertEqFloat(r1.nextFloat32() as Float, r2.nextFloat32() as Float, "seeded nextFloat32 mismatch")
+		i += 1
+	}
+
+	# Re-seeding resets sequence
+	r1.seed(999)
+	r2.seed(999)
+	var b1 = r1.nextBytes(19)
+	var b2 = r2.nextBytes(19)
+	assertEqInt(b1.count, 19, "nextBytes(19) count")
+	var k = 0
+	while k < 19 {
+		assertEqInt(b1[k] as Int, b2[k] as Int, "nextBytes deterministic byte \{k}")
+		k += 1
+	}
+	assertEqInt(r1.nextBytes(0).count, 0, "nextBytes(0) empty")
+	assertEqInt(r1.nextBytes(-3).count, 0, "nextBytes(-3) empty")
+}
+
+func testEntropySeeding() {
+	var a = Random.Random()
+	var b = Random.Random()
+	var same = true
+	var i = 0
+	while i < 4 {
+		if a.nextInt() != b.nextInt() {
+			same = false
+		}
+		i += 1
+	}
+	assertFalse(same, "two unseeded Random instances should differ")
+}
+
+func testRangesAndHelpers() {
+	var rng = Random.Random(42)
+
+	var i = 0
+	while i < 200 {
+		var f = rng.nextFloat()
+		assertTrue(f >= 0.0 && f < 1.0, "nextFloat in [0, 1)")
+
+		var f32 = rng.nextFloat32()
+		assertTrue(f32 >= (0.0 as Float32) && f32 < (1.0 as Float32), "nextFloat32 in [0, 1)")
+
+		var f64 = rng.nextFloat64()
+		assertTrue(f64 >= (0.0 as Float64) && f64 < (1.0 as Float64), "nextFloat64 in [0, 1)")
+
+		var bi = rng.betweenInt(-10, 10)
+		assertTrue(bi >= -10 && bi <= 10, "betweenInt(-10, 10)")
+
+		var bi32 = rng.betweenInt32(5 as Int32, 15 as Int32)
+		assertTrue(bi32 >= (5 as Int32) && bi32 <= (15 as Int32), "betweenInt32(5, 15)")
+
+		var bi64 = rng.betweenInt64(100 as Int64, 200 as Int64)
+		assertTrue(bi64 >= (100 as Int64) && bi64 <= (200 as Int64), "betweenInt64(100, 200)")
+
+		var bb = rng.betweenByte(10 as Byte, 20 as Byte)
+		assertTrue(bb >= (10 as Byte) && bb <= (20 as Byte), "betweenByte(10, 20)")
+
+		var bf = rng.betweenFloat(-2.5, 3.5)
+		assertTrue(bf >= -2.5 && bf < 3.5, "betweenFloat(-2.5, 3.5)")
+
+		var bf32 = rng.betweenFloat32(1.0 as Float32, 4.0 as Float32)
+		assertTrue(bf32 >= (1.0 as Float32) && bf32 < (4.0 as Float32), "betweenFloat32(1, 4)")
+
+		var bf64 = rng.betweenFloat64(10.0 as Float64, 20.0 as Float64)
+		assertTrue(bf64 >= (10.0 as Float64) && bf64 < (20.0 as Float64), "betweenFloat64(10, 20)")
+
+		i += 1
+	}
+
+	# Degenerate bounds (min >= max)
+	assertEqInt(rng.betweenInt(7, 7), 7, "betweenInt min == max")
+	assertEqInt(rng.betweenInt(10, 5), 10, "betweenInt min > max")
+	assertEqFloat(rng.betweenFloat(3.0, 1.0), 3.0, "betweenFloat min > max")
+
+	assertFalse(rng.chance(0.0), "chance(0.0) always false")
+	assertTrue(rng.chance(1.0), "chance(1.0) always true")
+
+	var empty [Int] = []
+	assertTrue(rng.pick<Int>(empty) == null, "pick empty returns null")
+
+	var items = [10, 20, 30, 40]
+	var picked = rng.pick<Int>(items)
+	assertTrue(picked != null, "pick non-empty not null")
+	if picked != null {
+		assertTrue(picked == 10 || picked == 20 || picked == 30 || picked == 40, "pick element in items")
+	}
+
+	var shuffled = rng.shuffle<Int>(items)
+	assertEqInt(shuffled.count, 4, "shuffle count")
+	var sum = shuffled[0] + shuffled[1] + shuffled[2] + shuffled[3]
+	assertEqInt(sum, 100, "shuffle preserves elements")
+}
+
+func testGlobalSharedRandom() {
+	Random.seed(777)
+	var g1 = Random.nextInt()
+	var g2 = Random.nextInt32()
+	var g3 = Random.nextInt64()
+	var g4 = Random.nextByte()
+	var g5 = Random.nextFloat()
+	var g6 = Random.nextFloat32()
+	var g7 = Random.nextFloat64()
+	var g8 = Random.nextBytes(8)
+	assertEqInt(g8.count, 8, "global nextBytes(8)")
+	assertTrue(g5 >= 0.0 && g5 < 1.0, "global nextFloat")
+	assertTrue(g6 >= (0.0 as Float32) && g6 < (1.0 as Float32), "global nextFloat32")
+	assertTrue(g7 >= (0.0 as Float64) && g7 < (1.0 as Float64), "global nextFloat64")
+
+	# Re-seeding global RNG reproduces exact same sequence
+	Random.seed(777)
+	assertEqInt(Random.nextInt(), g1, "global reseed nextInt")
+	assertEqInt(Random.nextInt32() as Int, g2 as Int, "global reseed nextInt32")
+	assertEqInt(Random.nextInt64() as Int, g3 as Int, "global reseed nextInt64")
+	assertEqInt(Random.nextByte() as Int, g4 as Int, "global reseed nextByte")
+
+	var r = Random.betweenInt(1, 6)
+	assertTrue(r >= 1 && r <= 6, "global betweenInt(1, 6)")
+	var rf = Random.betweenFloat(0.0, 10.0)
+	assertTrue(rf >= 0.0 && rf < 10.0, "global betweenFloat(0, 10)")
+	var rb = Random.betweenByte(0 as Byte, 5 as Byte)
+	assertTrue(rb >= (0 as Byte) && rb <= (5 as Byte), "global betweenByte(0, 5)")
+
+	assertTrue(Random.chance(1.0), "global chance(1.0)")
+	var picked = Random.pick<String>(["a", "b", "c"])
+	assertTrue(picked != null, "global pick")
+	var shuf = Random.shuffle<Int>([1, 2, 3])
+	assertEqInt(shuf.count, 3, "global shuffle")
+}
+
+func main() {
+	testDeterministicSeed()
+	testEntropySeeding()
+	testRangesAndHelpers()
+	testGlobalSharedRandom()
+}
+
+main()

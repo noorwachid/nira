@@ -1,0 +1,131 @@
+import StringHelper
+import TestSuite
+
+func testInsensitiveChecks() {
+	assertTrue(StringHelper.insensitiveContains("Hello World", "hello"), "contains lower")
+	assertTrue(StringHelper.insensitiveContains("Hello World", "WORLD"), "contains upper")
+	assertTrue(StringHelper.insensitiveContains("Hello World", "o wO"), "contains mixed")
+	assertTrue(StringHelper.insensitiveContains("Hello", ""), "contains empty needle")
+	assertFalse(StringHelper.insensitiveContains("", "a"), "empty contains non-empty")
+	assertFalse(StringHelper.insensitiveContains("Hello", "world"), "contains missing")
+	# Ensure bitmask does not confuse space (0x20) with NUL or '[' (0x5B) with '{' (0x7B)
+	assertFalse(StringHelper.insensitiveContains("a[b", "a{b"), "non-letter [ vs {")
+	assertFalse(StringHelper.insensitiveContains("a b", "a\0b"), "space vs nul")
+
+	assertTrue(StringHelper.insensitiveStartsWith("Hello World", "heLLo"), "startsWith match")
+	assertTrue(StringHelper.insensitiveStartsWith("Hello", ""), "startsWith empty")
+	assertFalse(StringHelper.insensitiveStartsWith("Hi", "hello"), "startsWith longer")
+	assertFalse(StringHelper.insensitiveStartsWith("Hello", "world"), "startsWith mismatch")
+
+	assertTrue(StringHelper.insensitiveEndsWith("Hello World", "wOrLd"), "endsWith match")
+	assertTrue(StringHelper.insensitiveEndsWith("Hello", ""), "endsWith empty")
+	assertFalse(StringHelper.insensitiveEndsWith("Hi", "hello"), "endsWith longer")
+	assertFalse(StringHelper.insensitiveEndsWith("Hello", "hell"), "endsWith mismatch")
+}
+
+func testInsensitiveCompare() {
+	assertEqInt(StringHelper.insensitiveCompare("Hello", "hElLo"), 0, "compare equal")
+	assertEqInt(StringHelper.insensitiveCompare("abc", "ABD"), -1, "compare less")
+	assertEqInt(StringHelper.insensitiveCompare("abd", "ABC"), 1, "compare greater")
+	assertEqInt(StringHelper.insensitiveCompare("abc", "ABCD"), -1, "compare shorter")
+	assertEqInt(StringHelper.insensitiveCompare("ABCD", "abc"), 1, "compare longer")
+	assertEqInt(StringHelper.insensitiveCompare("", ""), 0, "compare empty")
+}
+
+func testInsensitiveFindAndFindAll() {
+	assertEqInt(StringHelper.insensitiveFind("Hello World", "ELLO"), 1, "find middle")
+	assertEqInt(StringHelper.insensitiveFind("Hello World", "world"), 6, "find suffix")
+	assertEqInt(StringHelper.insensitiveFind("Hello World", "xyz"), -1, "find missing")
+	assertEqInt(StringHelper.insensitiveFind("Hello", ""), 0, "find empty")
+	assertEqInt(StringHelper.insensitiveFind("Hi", "HELLO"), -1, "find longer")
+	assertEqInt(StringHelper.insensitiveFind("abABcababABD", "AbAbD"), 7, "find kmp backtrack")
+
+	var fa1 = StringHelper.insensitiveFindAll("HeLLo worLd", "l")
+	assertEqInt(fa1.count, 3, "findAll count")
+	assertEqInt(fa1[0], 2, "findAll[0]")
+	assertEqInt(fa1[1], 3, "findAll[1]")
+	assertEqInt(fa1[2], 9, "findAll[2]")
+
+	var fa2 = StringHelper.insensitiveFindAll("AaAa", "AA")
+	assertEqInt(fa2.count, 2, "findAll non-overlapping count")
+	assertEqInt(fa2[0], 0, "findAll non-overlapping[0]")
+	assertEqInt(fa2[1], 2, "findAll non-overlapping[1]")
+
+	assertEqInt(StringHelper.insensitiveFindAll("Hello", "").count, 0, "findAll empty")
+	assertEqInt(StringHelper.insensitiveFindAll("Hello", "z").count, 0, "findAll missing")
+
+	# Long pattern (> 256 bytes) to exercise heap LPS path
+	var pat = StringHelper.repeat("aB", 135)
+	var hay = "xx\{StringHelper.repeat("Ab", 140)}yy"
+	assertTrue(StringHelper.insensitiveContains(hay, pat), "long pattern contains")
+	assertEqInt(StringHelper.insensitiveFind(hay, pat), 2, "long pattern find")
+	assertEqInt(StringHelper.insensitiveFindAll(hay, pat).count, 1, "long pattern findAll")
+}
+
+func testInsensitiveReplace() {
+	assertEqString(StringHelper.insensitiveReplace("Hello World", "LO", "p"), "Help World", "replace first")
+	assertEqString(StringHelper.insensitiveReplace("Hello World", "xyz", "abc"), "Hello World", "replace missing")
+	assertEqString(StringHelper.insensitiveReplace("Hello", "", "x"), "Hello", "replace empty target")
+	assertEqString(StringHelper.insensitiveReplace("Hello World", "WORLD", "Nira Programming"), "Hello Nira Programming", "replace grow")
+
+	assertEqString(StringHelper.insensitiveReplaceAll("HeLLo worLd", "l", "X"), "HeXXo worXd", "replaceAll chars")
+	assertEqString(StringHelper.insensitiveReplaceAll("AaAa", "aa", "b"), "bb", "replaceAll non-overlapping")
+	assertEqString(StringHelper.insensitiveReplaceAll("aAa", "A", ""), "", "replaceAll to empty")
+	assertEqString(StringHelper.insensitiveReplaceAll("Hello", "xyz", "abc"), "Hello", "replaceAll missing")
+	assertEqString(StringHelper.insensitiveReplaceAll("Hello", "", "x"), "Hello", "replaceAll empty target")
+}
+
+func testCaseAndTransform() {
+	assertEqString(StringHelper.toUpperCase("Hello, World! 123"), "HELLO, WORLD! 123", "toUpperCase")
+	assertEqString(StringHelper.toUpperCase(""), "", "toUpperCase empty")
+	assertEqString(StringHelper.toLowerCase("Hello, WORLD! 123"), "hello, world! 123", "toLowerCase")
+	assertEqString(StringHelper.toLowerCase(""), "", "toLowerCase empty")
+
+	assertEqString(StringHelper.join([], ","), "", "join empty")
+	assertEqString(StringHelper.join(["only"], ","), "only", "join single")
+	assertEqString(StringHelper.join(["a", "b", "c"], "-"), "a-b-c", "join multi")
+	assertEqString(StringHelper.join(["a", "b", "c"], ""), "abc", "join empty delim")
+
+	var s1 = StringHelper.split("a,b,c", ",")
+	assertEqInt(s1.count, 3, "split count")
+	assertEqString(s1[0], "a", "split[0]")
+	assertEqString(s1[1], "b", "split[1]")
+	assertEqString(s1[2], "c", "split[2]")
+
+	var s2 = StringHelper.split(",a,,b,", ",")
+	assertEqInt(s2.count, 5, "split edges count")
+	assertEqString(s2[0], "", "split edges[0]")
+	assertEqString(s2[1], "a", "split edges[1]")
+	assertEqString(s2[2], "", "split edges[2]")
+	assertEqString(s2[3], "b", "split edges[3]")
+	assertEqString(s2[4], "", "split edges[4]")
+
+	var s3 = StringHelper.split("abc", "")
+	assertEqInt(s3.count, 3, "split empty delim count")
+	assertEqString(s3[0], "a", "split empty delim[0]")
+	assertEqString(s3[2], "c", "split empty delim[2]")
+	assertEqInt(StringHelper.split("", "").count, 0, "split empty input & delim")
+
+	assertEqString(StringHelper.repeat("ab", 3), "ababab", "repeat 3")
+	assertEqString(StringHelper.repeat("ab", 1), "ab", "repeat 1")
+	assertEqString(StringHelper.repeat("ab", 0), "", "repeat 0")
+	assertEqString(StringHelper.repeat("ab", -5), "", "repeat negative")
+	assertEqString(StringHelper.repeat("", 5), "", "repeat empty")
+
+	assertEqString(StringHelper.trim("  \t\n hello world \r\n "), "hello world", "trim")
+	assertEqString(StringHelper.trimStart("  \t hello "), "hello ", "trimStart")
+	assertEqString(StringHelper.trimEnd("  hello \t\n "), "  hello", "trimEnd")
+	assertEqString(StringHelper.trim("   \t\n  "), "", "trim all whitespace")
+	assertEqString(StringHelper.trim(""), "", "trim empty")
+	assertEqString(StringHelper.trim("abc"), "abc", "trim none")
+}
+
+func main() {
+	testInsensitiveChecks()
+	testInsensitiveCompare()
+	testInsensitiveFindAndFindAll()
+	testInsensitiveReplace()
+	testCaseAndTransform()
+}
+
+main()

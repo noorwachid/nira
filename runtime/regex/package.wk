@@ -1,0 +1,22 @@
+(
+	id: "Regex",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Regex.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_regex_shim.c",
+				],
+				libraries: [
+					"pcre2-8",
+				],
+			),
+		),
+	),
+)

@@ -1,0 +1,15 @@
+(
+	id: "Random",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Random.nira",
+	],
+
+	c: (
+		sources: [
+			"c/random_shim.c",
+		],
+	),
+)
