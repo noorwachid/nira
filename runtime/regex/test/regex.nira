@@ -2,24 +2,23 @@ import Regex
 import TestSuite
 
 func testCompileAndError() {
-	var re = Regex.compile("[a-z]+") or {
+	var re = Regex.Regex("[a-z]+") or {
 		fail("compile failed: \{error.message}")
 		return
 	}
 	assertTrue(re.isMatch("hello123"), "isMatch")
 	assertFalse(re.isMatch("12345"), "isMatch false")
-	re.close()
 
 	var gotErr = false
-	var _ = Regex.compile("[unclosed") or {
+	var _ Regex.Regex? = Regex.Regex("[unclosed") or {
 		gotErr = true
-		Regex.Regex()
+		null
 	}
 	assertTrue(gotErr, "invalid regex should fail to compile")
 }
 
 func testFindAndGroups() {
-	var re = Regex.compile("(\\w+)=(\\d+)") or {
+	var re = Regex.Regex("(\\w+)=(\\d+)") or {
 		fail("compile failed: \{error.message}")
 		return
 	}
@@ -39,39 +38,49 @@ func testFindAndGroups() {
 	assertEqInt(all.count, 3, "findAll count")
 	assertEqString(all[1].groups[1], "bar", "findAll[1] group 1")
 	assertEqString(all[2].groups[2], "56", "findAll[2] group 2")
-	re.close()
 }
 
 func testReplaceSplitAndFlags() {
-	var re = Regex.compile("([a-z]+)-(\\d+)") or {
+	var re = Regex.Regex("([a-z]+)-(\\d+)") or {
 		fail("compile failed: \{error.message}")
 		return
 	}
 	assertEqString(re.replace("a-1 b-2", "$2:$1"), "1:a b-2", "replace first")
 	assertEqString(re.replaceAll("a-1 b-2", "$2:$1"), "1:a 2:b", "replaceAll")
-	re.close()
 
-	var parts = Regex.split("[,;\\s]+", "one, two;  three") or {
-		fail("split failed: \{error.message}")
+	var splitRe = Regex.Regex("[,;\\s]+") or {
+		fail("split compile failed: \{error.message}")
 		return
 	}
+	var parts = splitRe.split("one, two;  three")
 	assertEqInt(parts.count, 3, "split count")
 	assertEqString(parts[0], "one", "split[0]")
 	assertEqString(parts[1], "two", "split[1]")
 	assertEqString(parts[2], "three", "split[2]")
 
-	var ci = Regex.isMatch("hello", "HeLLo", true) or {
-		fail("isMatch failed: \{error.message}")
+	var ciRe = Regex.Regex("hello", [.caseInsensitive]) or {
+		fail("caseInsensitive compile failed: \{error.message}")
 		return
 	}
-	assertTrue(ci, "case insensitive flag")
+	assertTrue(ciRe.isMatch("HeLLo"), "case insensitive flag")
 
-	var ml = Regex.compile("^bar", false, true) or {
+	var ml = Regex.Regex("^bar", [.multiline]) or {
 		fail("multiline compile failed: \{error.message}")
 		return
 	}
 	assertTrue(ml.isMatch("foo\nbar"), "multiline ^ matches line 2")
-	ml.close()
+
+	var da = Regex.Regex("a.b", [.dotAll]) or {
+		fail("dotAll compile failed: \{error.message}")
+		return
+	}
+	assertTrue(da.isMatch("a\nb"), "dotAll . matches newline")
+
+	var multi = Regex.Regex("^hello", [.caseInsensitive, .multiline]) or {
+		fail("multi-flag compile failed: \{error.message}")
+		return
+	}
+	assertTrue(multi.isMatch("world\nHELLO"), "caseInsensitive + multiline")
 }
 
 func main() {

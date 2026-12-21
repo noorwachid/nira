@@ -2,6 +2,12 @@ func _strPtr(s String) C.Pointer<Byte> {
 	return if s.count > 0: C.stringToPointer(s) else: null
 }
 
+enum RegexFlag {
+	caseInsensitive,
+	multiline,
+	dotAll,
+}
+
 class RegexError: Error {
 	var offset Int
 
@@ -28,11 +34,23 @@ struct RegexMatch {
 class Regex {
 	var _re C.AnyPointer
 
-	create(re C.AnyPointer = null) {
+	create(pattern String, flags Flags<RegexFlag> = [])! {
+		var re = nira_regex_compile(
+			_strPtr(pattern),
+			pattern.count as Int64,
+			if flags.contains(.caseInsensitive): 1 as Int32 else: 0 as Int32,
+			if flags.contains(.multiline): 1 as Int32 else: 0 as Int32,
+			if flags.contains(.dotAll): 1 as Int32 else: 0 as Int32
+		)
+		if re == null {
+			var msg = C.zPointerToString(nira_regex_last_error())
+			var off = nira_regex_last_error_offset() as Int
+			return RegexError(msg, off)
+		}
 		self._re = re
 	}
 
-	func close() {
+	destroy {
 		if self._re != null {
 			nira_regex_free(self._re)
 			self._re = null
@@ -180,67 +198,4 @@ class Regex {
 		parts.append(input.slice(lastEnd, input.count - lastEnd))
 		return parts
 	}
-}
-
-func compile(
-	pattern String,
-	caseInsensitive Bool = false,
-	multiline Bool = false,
-	dotAll Bool = false
-) Regex! {
-	var re = nira_regex_compile(
-		_strPtr(pattern),
-		pattern.count as Int64,
-		if caseInsensitive: 1 as Int32 else: 0 as Int32,
-		if multiline: 1 as Int32 else: 0 as Int32,
-		if dotAll: 1 as Int32 else: 0 as Int32
-	)
-	if re == null {
-		var msg = C.zPointerToString(nira_regex_last_error())
-		var off = nira_regex_last_error_offset() as Int
-		return RegexError(msg, off)
-	}
-	return Regex(re)
-}
-
-func isMatch(pattern String, input String, caseInsensitive Bool = false) Bool! {
-	var re = compile(pattern, caseInsensitive)!
-	var matched = re.isMatch(input)
-	re.close()
-	return matched
-}
-
-func find(pattern String, input String, caseInsensitive Bool = false) RegexMatch?! {
-	var re = compile(pattern, caseInsensitive)!
-	var m = re.find(input)
-	re.close()
-	return m
-}
-
-func findAll(pattern String, input String, caseInsensitive Bool = false) [RegexMatch]! {
-	var re = compile(pattern, caseInsensitive)!
-	var ms = re.findAll(input)
-	re.close()
-	return ms
-}
-
-func replace(pattern String, input String, replacement String, caseInsensitive Bool = false) String! {
-	var re = compile(pattern, caseInsensitive)!
-	var out = re.replace(input, replacement)
-	re.close()
-	return out
-}
-
-func replaceAll(pattern String, input String, replacement String, caseInsensitive Bool = false) String! {
-	var re = compile(pattern, caseInsensitive)!
-	var out = re.replaceAll(input, replacement)
-	re.close()
-	return out
-}
-
-func split(pattern String, input String, caseInsensitive Bool = false) [String]! {
-	var re = compile(pattern, caseInsensitive)!
-	var parts = re.split(input)
-	re.close()
-	return parts
 }
