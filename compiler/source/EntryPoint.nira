@@ -1385,9 +1385,9 @@ func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 		out.append("\n/* === Unity Foreign Symbol Bridges === */\n")
 		for b in bridges {
 			out.append("#undef \{b.name}\n")
-			var retPrefix = if b.retType == "void": "" else: "return "
+			var retPrefix = if b.retType == "void": "" else: "return (\{b.retType})"
 			out.append("\{b.retType} \{b.name}(\{b.params}) {\n")
-			out.append("    \{retPrefix}((\{b.retType} (*)(\{b.paramTypes}))(void*)__nr_unity_c_\{b.name})(\{b.argNames});\n")
+			out.append("    \{retPrefix}__nr_unity_c_\{b.name}(\{b.argNames});\n")
 			out.append("}\n")
 		}
 	}
