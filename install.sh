@@ -6,7 +6,9 @@ PREFIX="${PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 RUNTIME_DIR="$PREFIX/share/nira/runtime"
 STAGE_COMPILER="$SCRIPT_DIR/compiler/build/debug/bin/nira"
-BOOTSTRAP_C="$SCRIPT_DIR/../nirasea/compiler.c"
+BOOTSTRAP_DIR="$SCRIPT_DIR/../nirasea"
+BOOTSTRAP_C="$BOOTSTRAP_DIR/compiler.c"
+BOOTSTRAP_REPO="git@github.com:noorwachid/nirasea.git"
 
 CC_BIN=""
 if command -v gcc >/dev/null 2>&1; then
@@ -24,13 +26,23 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 if [ ! -x "$STAGE_COMPILER" ]; then
 	if command -v nira >/dev/null 2>&1; then
 		STAGE_COMPILER="$(command -v nira)"
-	elif [ -f "$BOOTSTRAP_C" ]; then
-		echo "==> Bootstrapping nira compiler from $BOOTSTRAP_C..."
-		"$CC_BIN" -O2 "$BOOTSTRAP_C" -o "$TMP_DIR/bootstrap-nira" -lm
-		STAGE_COMPILER="$TMP_DIR/bootstrap-nira"
 	else
-		echo "error: bootstrap nira compiler not found at $STAGE_COMPILER, in PATH, or at $BOOTSTRAP_C" >&2
-		exit 1
+		if [ ! -e "$BOOTSTRAP_DIR" ]; then
+			if ! command -v git >/dev/null 2>&1; then
+				echo "error: git is required to clone $BOOTSTRAP_REPO" >&2
+				exit 1
+			fi
+			echo "==> Cloning nirasea bootstrap compiler to $BOOTSTRAP_DIR..."
+			git clone "$BOOTSTRAP_REPO" "$BOOTSTRAP_DIR"
+		fi
+		if [ -f "$BOOTSTRAP_C" ]; then
+			echo "==> Bootstrapping nira compiler from $BOOTSTRAP_C..."
+			"$CC_BIN" -O2 "$BOOTSTRAP_C" -o "$TMP_DIR/bootstrap-nira" -lm
+			STAGE_COMPILER="$TMP_DIR/bootstrap-nira"
+		else
+			echo "error: bootstrap nira compiler not found at $STAGE_COMPILER, in PATH, or at $BOOTSTRAP_C" >&2
+			exit 1
+		fi
 	fi
 fi
 
