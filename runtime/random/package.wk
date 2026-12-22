@@ -12,4 +12,14 @@
 			"c/random_shim.c",
 		],
 	),
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_random_shim.c",
+				],
+			),
+		),
+	),
 )

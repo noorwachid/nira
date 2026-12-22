@@ -1,8 +1,13 @@
 import Crypto
+import Crypto.Aes
+import Crypto.Hash
+import Crypto.Hmac
+import Crypto.Pbkdf2
+import Crypto.Rsa
 import TestSuite
 
 func testHashesAndHmac() {
-	var s256 = Crypto.sha256Hex("abc") or {
+	var s256 = Crypto.Hash.sha256Hex("abc") or {
 		fail("sha256Hex failed: \{error.message}")
 		return
 	}
@@ -12,7 +17,7 @@ func testHashesAndHmac() {
 		"sha256Hex('abc')"
 	)
 
-	var s512 = Crypto.sha512Hex("abc") or {
+	var s512 = Crypto.Hash.sha512Hex("abc") or {
 		fail("sha512Hex failed: \{error.message}")
 		return
 	}
@@ -22,20 +27,20 @@ func testHashesAndHmac() {
 		"sha512Hex('abc')"
 	)
 
-	var s1 = Crypto.sha1Hex("abc") or {
+	var s1 = Crypto.Hash.sha1Hex("abc") or {
 		fail("sha1Hex failed: \{error.message}")
 		return
 	}
 	assertEqString(s1, "a9993e364706816aba3e25717850c26c9cd0d89d", "sha1Hex('abc')")
 
-	var m5 = Crypto.md5Hex("abc") or {
+	var m5 = Crypto.Hash.md5Hex("abc") or {
 		fail("md5Hex failed: \{error.message}")
 		return
 	}
 	assertEqString(m5, "900150983cd24fb0d6963f7d28e17f72", "md5Hex('abc')")
 
 	# RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
-	var h256 = Crypto.hmacSha256Hex("Jefe", "what do ya want for nothing?") or {
+	var h256 = Crypto.Hmac.sha256Hex("Jefe", "what do ya want for nothing?") or {
 		fail("hmacSha256Hex failed: \{error.message}")
 		return
 	}
@@ -57,12 +62,12 @@ func testAesCbcAndGcm() {
 	}
 	var msg = "Hello Nira AES encryption!".toBytes()
 
-	var ct = Crypto.aesCbcEncrypt(key, iv16, msg) or {
-		fail("aesCbcEncrypt failed: \{error.message}")
+	var ct = Crypto.Aes.cbcEncrypt(key, iv16, msg) or {
+		fail("cbcEncrypt failed: \{error.message}")
 		return
 	}
-	var pt = Crypto.aesCbcDecrypt(key, iv16, ct) or {
-		fail("aesCbcDecrypt failed: \{error.message}")
+	var pt = Crypto.Aes.cbcDecrypt(key, iv16, ct) or {
+		fail("cbcDecrypt failed: \{error.message}")
 		return
 	}
 	assertTrue(Crypto.constantTimeEqual(msg, pt), "AES-256-CBC roundtrip")
@@ -72,14 +77,14 @@ func testAesCbcAndGcm() {
 		return
 	}
 	var aad = "header-aad".toBytes()
-	var gcm = Crypto.aesGcmEncrypt(key, iv12, msg, aad) or {
-		fail("aesGcmEncrypt failed: \{error.message}")
+	var gcm = Crypto.Aes.gcmEncrypt(key, iv12, msg, aad) or {
+		fail("gcmEncrypt failed: \{error.message}")
 		return
 	}
 	assertEqInt(gcm.tag.count, 16, "AES-GCM tag length")
 
-	var gcmPt = Crypto.aesGcmDecrypt(key, iv12, gcm.ciphertext, gcm.tag, aad) or {
-		fail("aesGcmDecrypt failed: \{error.message}")
+	var gcmPt = Crypto.Aes.gcmDecrypt(key, iv12, gcm.ciphertext, gcm.tag, aad) or {
+		fail("gcmDecrypt failed: \{error.message}")
 		return
 	}
 	assertTrue(Crypto.constantTimeEqual(msg, gcmPt), "AES-256-GCM roundtrip")
@@ -88,7 +93,7 @@ func testAesCbcAndGcm() {
 	var badTag = gcm.tag
 	badTag[0] = ((badTag[0] as Int) ^ 1) as Byte
 	var authFailed = false
-	var _ = Crypto.aesGcmDecrypt(key, iv12, gcm.ciphertext, badTag, aad) or {
+	var _ = Crypto.Aes.gcmDecrypt(key, iv12, gcm.ciphertext, badTag, aad) or {
 		authFailed = true
 		var empty [Byte] = []
 		empty
@@ -98,7 +103,7 @@ func testAesCbcAndGcm() {
 
 func testPbkdf2AndHex() {
 	# RFC 6070-style vector: password="password", salt="salt", c=1, dkLen=32
-	var dk = Crypto.pbkdf2Sha256("password".toBytes(), "salt".toBytes(), 1, 32) or {
+	var dk = Crypto.Pbkdf2.sha256("password".toBytes(), "salt".toBytes(), 1, 32) or {
 		fail("pbkdf2Sha256 failed: \{error.message}")
 		return
 	}
@@ -119,37 +124,37 @@ func testPbkdf2AndHex() {
 }
 
 func testRsa() {
-	var kp = Crypto.rsaGenerateKeyPair(2048) or {
-		fail("rsaGenerateKeyPair failed: \{error.message}")
+	var kp = Crypto.Rsa.generateKeyPair(2048) or {
+		fail("generateKeyPair failed: \{error.message}")
 		return
 	}
 	assertTrue(kp.publicKeyPem.contains("BEGIN PUBLIC KEY"), "public key PEM header")
 	assertTrue(kp.privateKeyPem.contains("BEGIN PRIVATE KEY"), "private key PEM header")
 
 	var msg = "Hello RSA OAEP & SHA256!".toBytes()
-	var ct = Crypto.rsaEncrypt(kp.publicKeyPem, msg) or {
-		fail("rsaEncrypt failed: \{error.message}")
+	var ct = Crypto.Rsa.encrypt(kp.publicKeyPem, msg) or {
+		fail("encrypt failed: \{error.message}")
 		return
 	}
-	var pt = Crypto.rsaDecrypt(kp.privateKeyPem, ct) or {
-		fail("rsaDecrypt failed: \{error.message}")
+	var pt = Crypto.Rsa.decrypt(kp.privateKeyPem, ct) or {
+		fail("decrypt failed: \{error.message}")
 		return
 	}
 	assertTrue(Crypto.constantTimeEqual(msg, pt), "RSA encrypt/decrypt roundtrip")
 
-	var sig = Crypto.rsaSignSha256(kp.privateKeyPem, msg) or {
-		fail("rsaSignSha256 failed: \{error.message}")
+	var sig = Crypto.Rsa.signSha256(kp.privateKeyPem, msg) or {
+		fail("signSha256 failed: \{error.message}")
 		return
 	}
-	var valid = Crypto.rsaVerifySha256(kp.publicKeyPem, msg, sig) or {
-		fail("rsaVerifySha256 failed: \{error.message}")
+	var valid = Crypto.Rsa.verifySha256(kp.publicKeyPem, msg, sig) or {
+		fail("verifySha256 failed: \{error.message}")
 		return
 	}
 	assertTrue(valid, "RSA signature should verify")
 
 	var tampered = "Hello RSA OAEP & SHA256?".toBytes()
-	var invalid = Crypto.rsaVerifySha256(kp.publicKeyPem, tampered, sig) or {
-		fail("rsaVerifySha256 tampered failed: \{error.message}")
+	var invalid = Crypto.Rsa.verifySha256(kp.publicKeyPem, tampered, sig) or {
+		fail("verifySha256 tampered failed: \{error.message}")
 		return
 	}
 	assertFalse(invalid, "RSA signature must fail on tampered data")

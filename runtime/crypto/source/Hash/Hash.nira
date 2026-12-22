@@ -1,0 +1,61 @@
+import Crypto
+
+func _bytesPtr(b [Byte]) C.Pointer<Byte> {
+	return if b.count > 0: C.bytesToPointer(b) else: null
+}
+
+func _lastErr() String {
+	return C.zPointerToString(nira_crypto_last_error())
+}
+
+func _hash(alg String, data [Byte]) [Byte]! {
+	var buf = ByteBuffer(64)
+	var outLen = 0 as Int64
+	var rc = nira_crypto_hash(
+		C.stringToZPointer(alg),
+		_bytesPtr(data),
+		data.count as Int64,
+		C.byteBufferToPointer(buf),
+		C.addressOf(outLen)
+	)
+	if rc != (0 as Int32) {
+		return CryptoError(_lastErr())
+	}
+	return C.pointerToBytes(C.byteBufferToPointer(buf), outLen as Int)
+}
+
+func sha256(data [Byte]) [Byte]! {
+	return _hash("sha256", data)!
+}
+
+func sha256Hex(input String) String! {
+	var digest = _hash("sha256", input.toBytes())!
+	return Crypto.toHex(digest)
+}
+
+func sha512(data [Byte]) [Byte]! {
+	return _hash("sha512", data)!
+}
+
+func sha512Hex(input String) String! {
+	var digest = _hash("sha512", input.toBytes())!
+	return Crypto.toHex(digest)
+}
+
+func sha1(data [Byte]) [Byte]! {
+	return _hash("sha1", data)!
+}
+
+func sha1Hex(input String) String! {
+	var digest = _hash("sha1", input.toBytes())!
+	return Crypto.toHex(digest)
+}
+
+func md5(data [Byte]) [Byte]! {
+	return _hash("md5", data)!
+}
+
+func md5Hex(input String) String! {
+	var digest = _hash("md5", input.toBytes())!
+	return Crypto.toHex(digest)
+}

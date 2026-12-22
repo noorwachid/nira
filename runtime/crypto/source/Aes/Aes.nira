@@ -1,0 +1,115 @@
+import Crypto
+
+struct GcmResult {
+	var ciphertext [Byte]
+	var tag [Byte]
+
+	create(ciphertext [Byte] = [], tag [Byte] = []) {
+		self.ciphertext = ciphertext
+		self.tag = tag
+	}
+}
+
+func _bytesPtr(b [Byte]) C.Pointer<Byte> {
+	return if b.count > 0: C.bytesToPointer(b) else: null
+}
+
+func _lastErr() String {
+	return C.zPointerToString(nira_crypto_last_error())
+}
+
+func cbcEncrypt(key [Byte], iv [Byte], plaintext [Byte]) [Byte]! {
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_aes_cbc_encrypt(
+		_bytesPtr(key),
+		key.count as Int64,
+		_bytesPtr(iv),
+		iv.count as Int64,
+		_bytesPtr(plaintext),
+		plaintext.count as Int64,
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	return out
+}
+
+func cbcDecrypt(key [Byte], iv [Byte], ciphertext [Byte]) [Byte]! {
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_aes_cbc_decrypt(
+		_bytesPtr(key),
+		key.count as Int64,
+		_bytesPtr(iv),
+		iv.count as Int64,
+		_bytesPtr(ciphertext),
+		ciphertext.count as Int64,
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	return out
+}
+
+func gcmEncrypt(key [Byte], iv [Byte], plaintext [Byte], aad [Byte] = []) GcmResult! {
+	var tagBuf = ByteBuffer(16)
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_aes_gcm_encrypt(
+		_bytesPtr(key),
+		key.count as Int64,
+		_bytesPtr(iv),
+		iv.count as Int64,
+		_bytesPtr(plaintext),
+		plaintext.count as Int64,
+		_bytesPtr(aad),
+		aad.count as Int64,
+		C.byteBufferToPointer(tagBuf),
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	if outLen <= (0 as Int64) {
+		var empty [Byte] = []
+		nira_crypto_free(ptr as C.AnyPointer)
+		var tag0 = C.pointerToBytes(C.byteBufferToPointer(tagBuf), 16)
+		return GcmResult(empty, tag0)
+	}
+	var ct = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	var tag = C.pointerToBytes(C.byteBufferToPointer(tagBuf), 16)
+	return GcmResult(ct, tag)
+}
+
+func gcmDecrypt(key [Byte], iv [Byte], ciphertext [Byte], tag [Byte], aad [Byte] = []) [Byte]! {
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_aes_gcm_decrypt(
+		_bytesPtr(key),
+		key.count as Int64,
+		_bytesPtr(iv),
+		iv.count as Int64,
+		_bytesPtr(ciphertext),
+		ciphertext.count as Int64,
+		_bytesPtr(aad),
+		aad.count as Int64,
+		_bytesPtr(tag),
+		tag.count as Int64,
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	if outLen <= (0 as Int64) {
+		var empty [Byte] = []
+		nira_crypto_free(ptr as C.AnyPointer)
+		return empty
+	}
+	var pt = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	return pt
+}
