@@ -10,7 +10,7 @@ class TestHandler: HttpHandler {
 
 	override func handle(req HttpRequest) HttpResponse {
 		if req.method == "POST" && req.path == "/echo" {
-			return Network.Http.jsonResponse(201, "{\"echo\":\"\{req.bodyText()}\"}")
+			return Network.Http.jsonResponse(201, "{\"echo\":\"\{req.getBodyText()}\"}")
 		}
 		return Network.Http.textResponse(200, "hello \{req.method} \{req.path}")
 	}
@@ -45,7 +45,7 @@ func testHttp1ServerAndFetch() {
 		fail("listenSync failed: \{error.message}")
 		return
 	}
-	var addr = srv.localAddress() or {
+	var addr = srv.getLocalAddress() or {
 		fail("localAddress failed: \{error.message}")
 		srv.close()
 		return
@@ -62,7 +62,7 @@ func testHttp1ServerAndFetch() {
 	assertEqInt(resp1.status, 200, "h1 GET status")
 	assertTrue(resp1.ok, "h1 GET ok")
 	assertEqString(resp1.version, "HTTP/1.1", "h1 version")
-	assertEqString(resp1.text(), "hello GET /ping", "h1 GET body")
+	assertEqString(resp1.getText(), "hello GET /ping", "h1 GET body")
 	await srvTask1 or {
 		fail("srvTask1 failed: \{error.message}")
 		srv.close()
@@ -77,7 +77,7 @@ func testHttp1ServerAndFetch() {
 		return
 	}
 	assertEqInt(resp2.status, 201, "h1 POST status")
-	assertEqString(resp2.text(), "{\"echo\":\"nira-payload\"}", "h1 POST body")
+	assertEqString(resp2.getText(), "{\"echo\":\"nira-payload\"}", "h1 POST body")
 	await srvTask2 or {
 		fail("srvTask2 failed: \{error.message}")
 		srv.close()
@@ -93,7 +93,7 @@ func testHttp2ServerAndFetch() {
 		fail("h2c listen failed: \{error.message}")
 		return
 	}
-	var addr = srv.localAddress() or {
+	var addr = srv.getLocalAddress() or {
 		fail("h2c localAddress failed: \{error.message}")
 		srv.close()
 		return
@@ -113,7 +113,7 @@ func testHttp2ServerAndFetch() {
 	}
 	assertEqInt(resp.status, 201, "h2c POST status")
 	assertEqString(resp.version, "HTTP/2", "h2c version")
-	assertEqString(resp.text(), "{\"echo\":\"h2-body\"}", "h2c POST body")
+	assertEqString(resp.getText(), "{\"echo\":\"h2-body\"}", "h2c POST body")
 	await srvTask or {
 		fail("h2c srvTask failed: \{error.message}")
 		srv.close()
@@ -145,7 +145,7 @@ func testHttpsH2AlpnAndFetch() {
 		fail("listenTlsSync failed: \{error.message}")
 		return
 	}
-	var addr = srv.localAddress() or {
+	var addr = srv.getLocalAddress() or {
 		fail("https localAddress failed: \{error.message}")
 		srv.close()
 		return
@@ -159,7 +159,7 @@ func testHttpsH2AlpnAndFetch() {
 	}
 	assertEqInt(resp.status, 200, "https h2 status")
 	assertEqString(resp.version, "HTTP/2", "https ALPN negotiated HTTP/2")
-	assertEqString(resp.text(), "hello GET /secure", "https h2 body")
+	assertEqString(resp.getText(), "hello GET /secure", "https h2 body")
 	await srvTask or {
 		fail("https srvTask failed: \{error.message}")
 		srv.close()
@@ -203,8 +203,8 @@ func testHttp3SessionExchange() {
 
 	var srvSid = srv.findClosedStream()
 	assertEqInt(srvSid, 0, "h3 server received stream 0")
-	assertEqString(srv.streamMethod(0), "GET", "h3 method")
-	assertEqString(srv.streamPath(0), "/h3-test", "h3 path")
+	assertEqString(srv.getStreamMethod(0), "GET", "h3 method")
+	assertEqString(srv.getStreamPath(0), "/h3-test", "h3 path")
 
 	var respBytes [Byte] = []
 	var msg = "hello-http3"
@@ -223,10 +223,10 @@ func testHttp3SessionExchange() {
 
 	var cliSid = cli.findClosedStream()
 	assertEqInt(cliSid, 0, "h3 client received stream 0")
-	assertEqInt(cli.streamStatus(0), 200, "h3 response status")
-	var resp = HttpResponse(cli.streamStatus(0), cli.streamBody(0), cli.streamHeaders(0), "", "HTTP/3")
-	assertEqString(resp.text(), "hello-http3", "h3 response body")
-	assertEqString(resp.header("x-proto"), "h3", "h3 response header")
+	assertEqInt(cli.getStreamStatus(0), 200, "h3 response status")
+	var resp = HttpResponse(cli.getStreamStatus(0), cli.getStreamBody(0), cli.getStreamHeaders(0), "", "HTTP/3")
+	assertEqString(resp.getText(), "hello-http3", "h3 response body")
+	assertEqString(resp.getHeader("x-proto"), "h3", "h3 response header")
 
 	cli.close()
 	srv.close()

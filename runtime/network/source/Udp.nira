@@ -9,7 +9,7 @@ struct UdpPacket {
 		self.address = address
 	}
 
-	func text() String {
+	func getText() String {
 		if data.count == 0 { return "" }
 		return String.fromBytes(data) or { "" }
 	}
@@ -22,7 +22,7 @@ class UdpSocket {
 		self.socket = socket
 	}
 
-	func fd() Int {
+	func getFd() Int {
 		return socket.fd
 	}
 
@@ -34,8 +34,12 @@ class UdpSocket {
 		socket.close()
 	}
 
-	func localAddress() SocketAddress! {
-		return socket.localAddress()!
+	destroy {
+		close()
+	}
+
+	func getLocalAddress() SocketAddress! {
+		return socket.getLocalAddress()!
 	}
 
 	func setRecvTimeoutMs(ms Int) Bool! {
@@ -149,7 +153,7 @@ class UdpSocket {
 			return empty
 		}
 		var buf = ByteBuffer(maxBytes)
-		var n = await AsyncIO.read(self.fd(), -1, buf)!
+		var n = await AsyncIO.read(self.getFd(), -1, buf)!
 		if n <= 0 {
 			return empty
 		}
@@ -164,7 +168,7 @@ class UdpSocket {
 			return 0
 		}
 		var buf = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-		var written = await AsyncIO.write(self.fd(), -1, buf, data.count)!
+		var written = await AsyncIO.write(self.getFd(), -1, buf, data.count)!
 		return written
 	}
 

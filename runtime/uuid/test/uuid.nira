@@ -31,7 +31,7 @@ func testNilAndMax() {
 	assertEqString(n.toString(), "00000000-0000-0000-0000-000000000000", "nil toString")
 	assertEqString(n.toCompactString(), "00000000000000000000000000000000", "nil toCompactString")
 	assertEqString(n.toUrn(), "urn:uuid:00000000-0000-0000-0000-000000000000", "nil toUrn")
-	assertEqInt(n.version(), 0, "nil version")
+	assertEqInt(n.getVersion(), 0, "nil version")
 
 	var m = Uuid.max()
 	assertTrue(m.isMax(), "max UUID should satisfy isMax()")
@@ -50,8 +50,8 @@ func testUuidV4() {
 	var i = 0
 	while i < 100 {
 		var u = Uuid.v4()
-		assertEqInt(u.version(), 4, "v4 version must be 4")
-		assertEqInt(u.variant(), 2, "v4 variant must be RFC 9562 (2)")
+		assertEqInt(u.getVersion(), 4, "v4 version must be 4")
+		assertEqInt(u.getVariant(), 2, "v4 variant must be RFC 9562 (2)")
 		assertFalse(u.isNil(), "v4 must not be nil")
 
 		var s = u.toString()
@@ -68,20 +68,20 @@ func testUuidV4() {
 	}
 
 	var gotErr = false
-	var _ = prev.timestampMs() or {
+	var _ = prev.getTimestampMs() or {
 		gotErr = true
 		0
 	}
-	assertTrue(gotErr, "timestampMs() on v4 should raise error")
+	assertTrue(gotErr, "getTimestampMs() on v4 should raise error")
 }
 
 func testUuidV7() {
 	var prev = Uuid.v7()
-	assertEqInt(prev.version(), 7, "v7 version must be 7")
-	assertEqInt(prev.variant(), 2, "v7 variant must be RFC 9562 (2)")
+	assertEqInt(prev.getVersion(), 7, "v7 version must be 7")
+	assertEqInt(prev.getVariant(), 2, "v7 variant must be RFC 9562 (2)")
 
-	var ts = prev.timestampMs() or {
-		fail("timestampMs() on v7 failed: \{error.message}")
+	var ts = prev.getTimestampMs() or {
+		fail("getTimestampMs() on v7 failed: \{error.message}")
 		return
 	}
 	assertTrue(ts > 1700000000000, "v7 timestampMs should be > 2023")
@@ -89,8 +89,8 @@ func testUuidV7() {
 	var i = 0
 	while i < 5000 {
 		var cur = Uuid.v7()
-		assertEqInt(cur.version(), 7, "v7 version must be 7")
-		assertEqInt(cur.variant(), 2, "v7 variant must be 2")
+		assertEqInt(cur.getVersion(), 7, "v7 version must be 7")
+		assertEqInt(cur.getVariant(), 2, "v7 variant must be 2")
 		assertTrue(_isValidUuidFormat(cur.toString()), "v7 string format invalid")
 		assertEqInt(prev.compare(cur), -1, "v7 must be strictly monotonic at iteration \{i}")
 		prev = cur
@@ -102,9 +102,9 @@ func testUuidV7() {
 		fail("v7FromTimestampMs failed: \{error.message}")
 		return
 	}
-	assertEqInt(custom.version(), 7, "custom v7 version")
-	assertEqInt(custom.variant(), 2, "custom v7 variant")
-	var gotMs = custom.timestampMs() or {
+	assertEqInt(custom.getVersion(), 7, "custom v7 version")
+	assertEqInt(custom.getVariant(), 2, "custom v7 variant")
+	var gotMs = custom.getTimestampMs() or {
 		fail("custom timestampMs failed: \{error.message}")
 		return
 	}
@@ -132,8 +132,8 @@ func testParseAndBytes() {
 		return
 	}
 	assertEqString(u1.toString(), raw, "canonical roundtrip")
-	assertEqInt(u1.version(), 7, "parsed v7 version")
-	assertEqInt(u1.variant(), 2, "parsed v7 variant")
+	assertEqInt(u1.getVersion(), 7, "parsed v7 version")
+	assertEqInt(u1.getVariant(), 2, "parsed v7 variant")
 
 	var uUpper = Uuid.parse("01941F29-7C00-7ABC-8DEF-0123456789AB") or {
 		fail("parse uppercase failed: \{error.message}")

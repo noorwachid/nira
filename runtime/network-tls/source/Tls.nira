@@ -75,7 +75,11 @@ class TlsStream {
 		}
 	}
 
-	func alpnProtocol() String {
+	destroy {
+		close()
+	}
+
+	func getAlpnProtocol() String {
 		if sslHandle == null { return "" }
 		var outLen Int64 = 0 as Int64
 		var ptr = nira_tls_alpn_selected(sslHandle, C.addressOf(outLen))
@@ -83,17 +87,17 @@ class TlsStream {
 		return C.pointerToString(ptr, outLen as Int)
 	}
 
-	func tlsVersion() String {
+	func getTlsVersion() String {
 		if sslHandle == null { return "" }
 		return C.zPointerToString(nira_tls_version(sslHandle))
 	}
 
-	func cipherName() String {
+	func getCipherName() String {
 		if sslHandle == null { return "" }
 		return C.zPointerToString(nira_tls_cipher(sslHandle))
 	}
 
-	func peerVerified() Bool {
+	func isPeerVerified() Bool {
 		if sslHandle == null { return false }
 		return nira_tls_peer_verified(sslHandle) != (0 as Int32)
 	}
@@ -129,7 +133,7 @@ class TlsStream {
 			return lastTlsError("failed to create TLS client context")
 		}
 		var sni = if config.serverName.count > 0: config.serverName else: host
-		var ssl = nira_tls_ssl_handshake(ctx, tcp.fd() as Int32, C.stringToZPointer(sni), 0 as Int32)
+		var ssl = nira_tls_ssl_handshake(ctx, tcp.getFd() as Int32, C.stringToZPointer(sni), 0 as Int32)
 		if ssl == null {
 			nira_tls_ctx_free(ctx, null)
 			return lastTlsError("TLS client handshake failed")
@@ -358,8 +362,8 @@ class TlsListener {
 		self.closed = ctx == null
 	}
 
-	func localAddress() SocketAddress! {
-		return listener.localAddress()!
+	func getLocalAddress() SocketAddress! {
+		return listener.getLocalAddress()!
 	}
 
 	func close() {
@@ -372,6 +376,10 @@ class TlsListener {
 			}
 			closed = true
 		}
+	}
+
+	destroy {
+		close()
 	}
 
 	func listenSync(host String, port Int, config TlsConfig, backlog Int = 128) Bool! {
@@ -408,7 +416,7 @@ class TlsListener {
 			return TlsError("TLS listener is closed")
 		}
 		var tcp = listener.acceptSync()!
-		var ssl = nira_tls_ssl_handshake(ctxHandle, tcp.fd() as Int32, null, 1 as Int32)
+		var ssl = nira_tls_ssl_handshake(ctxHandle, tcp.getFd() as Int32, null, 1 as Int32)
 		if ssl == null {
 			tcp.close()
 			return lastTlsError("TLS server handshake failed")

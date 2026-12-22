@@ -94,6 +94,10 @@ class Signal {
 		}
 	}
 
+	destroy {
+		stop()
+	}
+
 	func ignore() Bool {
 		if _code <= 0 { return false }
 		return nira_signal_ignore(_code as Int32) == (0 as Int32)

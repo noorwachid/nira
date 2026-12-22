@@ -6,7 +6,7 @@ class Queue<T> {
 		_items.append(item)
 	}
 
-	func dequeue() T {
+	func dequeue() T? {
 		var first = _items.first
 		_items.remove(_items.count - 1)
 		return first

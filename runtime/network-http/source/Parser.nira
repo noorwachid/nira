@@ -16,6 +16,10 @@ class Http1Parser {
 		}
 	}
 
+	destroy {
+		close()
+	}
+
 	func execute(data [Byte]) Bool! {
 		if _ptr == null {
 			return HttpError("http1 parser is closed")
@@ -41,17 +45,17 @@ class Http1Parser {
 		return rc == (1 as Int32)
 	}
 
-	func status() Int {
+	func getStatus() Int {
 		if _ptr == null { return 0 }
 		return nira_http1_parser_status(_ptr) as Int
 	}
 
-	func method() String {
+	func getMethod() String {
 		if _ptr == null { return "" }
 		return C.zPointerToString(nira_http1_parser_method(_ptr))
 	}
 
-	func url() String {
+	func getUrl() String {
 		if _ptr == null { return "" }
 		var len Int64 = 0 as Int64
 		var p = nira_http1_parser_url(_ptr, C.addressOf(len))
@@ -59,7 +63,7 @@ class Http1Parser {
 		return C.pointerToString(p, len as Int)
 	}
 
-	func statusText() String {
+	func getStatusText() String {
 		if _ptr == null { return "" }
 		var len Int64 = 0 as Int64
 		var p = nira_http1_parser_status_text(_ptr, C.addressOf(len))
@@ -67,7 +71,7 @@ class Http1Parser {
 		return C.pointerToString(p, len as Int)
 	}
 
-	func headers() [Header] {
+	func getHeaders() [Header] {
 		if _ptr == null { return [] }
 		var len Int64 = 0 as Int64
 		var p = nira_http1_parser_headers(_ptr, C.addressOf(len))
@@ -75,7 +79,7 @@ class Http1Parser {
 		return unpackHeaders(C.pointerToString(p, len as Int))
 	}
 
-	func body() [Byte] {
+	func getBody() [Byte] {
 		var empty [Byte] = []
 		if _ptr == null { return empty }
 		var len Int64 = 0 as Int64
@@ -99,6 +103,10 @@ class Http2Session {
 			nira_h2_session_free(_ptr)
 			_ptr = null
 		}
+	}
+
+	destroy {
+		close()
 	}
 
 	func submitRequest(
@@ -174,12 +182,12 @@ class Http2Session {
 		return nira_h2_find_closed_stream(_ptr) as Int
 	}
 
-	func streamStatus(streamId Int) Int {
+	func getStreamStatus(streamId Int) Int {
 		if _ptr == null { return 0 }
 		return nira_h2_stream_status(_ptr, streamId as Int64) as Int
 	}
 
-	func streamMethod(streamId Int) String {
+	func getStreamMethod(streamId Int) String {
 		if _ptr == null { return "" }
 		var len Int64 = 0 as Int64
 		var p = nira_h2_stream_method(_ptr, streamId as Int64, C.addressOf(len))
@@ -187,7 +195,7 @@ class Http2Session {
 		return C.pointerToString(p, len as Int)
 	}
 
-	func streamPath(streamId Int) String {
+	func getStreamPath(streamId Int) String {
 		if _ptr == null { return "" }
 		var len Int64 = 0 as Int64
 		var p = nira_h2_stream_path(_ptr, streamId as Int64, C.addressOf(len))
@@ -195,7 +203,7 @@ class Http2Session {
 		return C.pointerToString(p, len as Int)
 	}
 
-	func streamHeaders(streamId Int) [Header] {
+	func getStreamHeaders(streamId Int) [Header] {
 		if _ptr == null { return [] }
 		var len Int64 = 0 as Int64
 		var p = nira_h2_stream_headers(_ptr, streamId as Int64, C.addressOf(len))
@@ -203,7 +211,7 @@ class Http2Session {
 		return unpackHeaders(C.pointerToString(p, len as Int))
 	}
 
-	func streamBody(streamId Int) [Byte] {
+	func getStreamBody(streamId Int) [Byte] {
 		var empty [Byte] = []
 		if _ptr == null { return empty }
 		var len Int64 = 0 as Int64
@@ -239,6 +247,10 @@ class Http3Session {
 			nira_h3_session_free(_ptr)
 			_ptr = null
 		}
+	}
+
+	destroy {
+		close()
 	}
 
 	func submitRequest(
@@ -327,12 +339,12 @@ class Http3Session {
 		return nira_h3_find_closed_stream(_ptr) as Int
 	}
 
-	func streamStatus(streamId Int) Int {
+	func getStreamStatus(streamId Int) Int {
 		if _ptr == null { return 0 }
 		return nira_h3_stream_status(_ptr, streamId as Int64) as Int
 	}
 
-	func streamMethod(streamId Int) String {
+	func getStreamMethod(streamId Int) String {
 		if _ptr == null { return "" }
 		var len Int64 = 0 as Int64
 		var p = nira_h3_stream_method(_ptr, streamId as Int64, C.addressOf(len))
@@ -340,7 +352,7 @@ class Http3Session {
 		return C.pointerToString(p, len as Int)
 	}
 
-	func streamPath(streamId Int) String {
+	func getStreamPath(streamId Int) String {
 		if _ptr == null { return "" }
 		var len Int64 = 0 as Int64
 		var p = nira_h3_stream_path(_ptr, streamId as Int64, C.addressOf(len))
@@ -348,7 +360,7 @@ class Http3Session {
 		return C.pointerToString(p, len as Int)
 	}
 
-	func streamHeaders(streamId Int) [Header] {
+	func getStreamHeaders(streamId Int) [Header] {
 		if _ptr == null { return [] }
 		var len Int64 = 0 as Int64
 		var p = nira_h3_stream_headers(_ptr, streamId as Int64, C.addressOf(len))
@@ -356,7 +368,7 @@ class Http3Session {
 		return unpackHeaders(C.pointerToString(p, len as Int))
 	}
 
-	func streamBody(streamId Int) [Byte] {
+	func getStreamBody(streamId Int) [Byte] {
 		var empty [Byte] = []
 		if _ptr == null { return empty }
 		var len Int64 = 0 as Int64

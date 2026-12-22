@@ -50,6 +50,10 @@ class Socket {
 		}
 	}
 
+	destroy {
+		close()
+	}
+
 	func setReuseAddr(enabled Bool) Bool! {
 		var rc = nira_net_set_reuseaddr(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
 		if rc < (0 as Int32) {
@@ -90,14 +94,14 @@ class Socket {
 		return true
 	}
 
-	func localAddress() SocketAddress! {
+	func getLocalAddress() SocketAddress! {
 		if isClosed() {
 			return NetworkError("socket is closed")
 		}
 		return _readSockAddr(fd, true)!
 	}
 
-	func remoteAddress() SocketAddress! {
+	func getRemoteAddress() SocketAddress! {
 		if isClosed() {
 			return NetworkError("socket is closed")
 		}

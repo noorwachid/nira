@@ -102,11 +102,11 @@ struct Uuid {
 		}
 	}
 
-	func version() Int {
+	func getVersion() Int {
 		return (((bytes[6] as Int) & 255) >> 4) & 15
 	}
 
-	func variant() Int {
+	func getVariant() Int {
 		var b8 = (bytes[8] as Int) & 255
 		if (b8 & 128) == 0 {
 			return 0
@@ -142,8 +142,8 @@ struct Uuid {
 		return true
 	}
 
-	func timestampMs() Int! {
-		if version() != 7 {
+	func getTimestampMs() Int! {
+		if getVersion() != 7 {
 			return UuidError("timestampMs is only supported for UUID v7")
 		}
 		var ts = 0

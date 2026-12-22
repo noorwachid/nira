@@ -112,6 +112,10 @@ class Stream {
 		}
 	}
 
+	destroy {
+		close()
+	}
+
 	func read(maxBytes Int = 4096) Task<[Byte]> {
 		return await IO.readHandle(_handle, maxBytes)!
 	}

@@ -25,7 +25,7 @@ func _resolveRequestBody(options FetchOptions) [Byte] {
 func _buildHttp1RequestHead(parsed ParsedUrl, method String, headers [Header], bodyLen Int) String {
 	var head = "\{method} \{parsed.path} HTTP/1.1\r\n"
 	if !hasHeader(headers, "Host") {
-		head.append("Host: \{parsed.authority()}\r\n")
+		head.append("Host: \{parsed.getAuthority()}\r\n")
 	}
 	if !hasHeader(headers, "Connection") {
 		head.append("Connection: close\r\n")
@@ -71,10 +71,10 @@ func _fetchH1Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, hea
 	}
 
 	var resp = HttpResponse(
-		parser.status(),
-		parser.body(),
-		parser.headers(),
-		parser.statusText(),
+		parser.getStatus(),
+		parser.getBody(),
+		parser.getHeaders(),
+		parser.getStatusText(),
 		"HTTP/1.1",
 		url
 	)
@@ -110,10 +110,10 @@ func _fetchH1Tls(tls TlsStream, parsed ParsedUrl, url String, method String, hea
 	}
 
 	var resp = HttpResponse(
-		parser.status(),
-		parser.body(),
-		parser.headers(),
-		parser.statusText(),
+		parser.getStatus(),
+		parser.getBody(),
+		parser.getHeaders(),
+		parser.getStatusText(),
 		"HTTP/1.1",
 		url
 	)
@@ -123,7 +123,7 @@ func _fetchH1Tls(tls TlsStream, parsed ParsedUrl, url String, method String, hea
 
 func _fetchH2Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
 	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.authority(), parsed.path, headers, bodyBytes) or {
+	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
 		h2.close()
 		return error
 	}
@@ -165,11 +165,11 @@ func _fetchH2Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, hea
 		return HttpError("HTTP/2 stream closed before response completed")
 	}
 
-	var status = h2.streamStatus(sid)
+	var status = h2.getStreamStatus(sid)
 	var resp = HttpResponse(
 		status,
-		h2.streamBody(sid),
-		h2.streamHeaders(sid),
+		h2.getStreamBody(sid),
+		h2.getStreamHeaders(sid),
 		defaultStatusText(status),
 		"HTTP/2",
 		url
@@ -180,7 +180,7 @@ func _fetchH2Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, hea
 
 func _fetchH2Tls(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
 	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.authority(), parsed.path, headers, bodyBytes) or {
+	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
 		h2.close()
 		return error
 	}
@@ -222,11 +222,11 @@ func _fetchH2Tls(tls TlsStream, parsed ParsedUrl, url String, method String, hea
 		return HttpError("HTTP/2 stream closed before response completed")
 	}
 
-	var status = h2.streamStatus(sid)
+	var status = h2.getStreamStatus(sid)
 	var resp = HttpResponse(
 		status,
-		h2.streamBody(sid),
-		h2.streamHeaders(sid),
+		h2.getStreamBody(sid),
+		h2.getStreamHeaders(sid),
 		defaultStatusText(status),
 		"HTTP/2",
 		url
@@ -257,7 +257,7 @@ func fetchSync(url String, options FetchOptions = (:)) HttpResponse! {
 		)
 		var tls = TlsStream()
 		tls.connectSync(parsed.host, parsed.port, tlsCfg)!
-		var selected = tls.alpnProtocol()
+		var selected = tls.getAlpnProtocol()
 		if options.version == HttpVersion.http2 || (options.version == HttpVersion.auto && selected == "h2") {
 			var resp = _fetchH2Tls(tls, parsed, url, method, options.headers, bodyBytes) or {
 				tls.close()
@@ -326,10 +326,10 @@ func _fetchH1TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 	}
 
 	var resp = HttpResponse(
-		parser.status(),
-		parser.body(),
-		parser.headers(),
-		parser.statusText(),
+		parser.getStatus(),
+		parser.getBody(),
+		parser.getHeaders(),
+		parser.getStatusText(),
 		"HTTP/1.1",
 		url
 	)
@@ -365,10 +365,10 @@ func _fetchH1TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String
 	}
 
 	var resp = HttpResponse(
-		parser.status(),
-		parser.body(),
-		parser.headers(),
-		parser.statusText(),
+		parser.getStatus(),
+		parser.getBody(),
+		parser.getHeaders(),
+		parser.getStatusText(),
 		"HTTP/1.1",
 		url
 	)
@@ -378,7 +378,7 @@ func _fetchH1TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String
 
 func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
 	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.authority(), parsed.path, headers, bodyBytes) or {
+	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
 		h2.close()
 		return error
 	}
@@ -420,11 +420,11 @@ func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 		return Error("HTTP/2 stream closed before response completed")
 	}
 
-	var status = h2.streamStatus(sid)
+	var status = h2.getStreamStatus(sid)
 	var resp = HttpResponse(
 		status,
-		h2.streamBody(sid),
-		h2.streamHeaders(sid),
+		h2.getStreamBody(sid),
+		h2.getStreamHeaders(sid),
 		Network.Http.defaultStatusText(status),
 		"HTTP/2",
 		url
@@ -435,7 +435,7 @@ func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 
 func _fetchH2TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
 	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.authority(), parsed.path, headers, bodyBytes) or {
+	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
 		h2.close()
 		return error
 	}
@@ -477,11 +477,11 @@ func _fetchH2TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String
 		return Error("HTTP/2 stream closed before response completed")
 	}
 
-	var status = h2.streamStatus(sid)
+	var status = h2.getStreamStatus(sid)
 	var resp = HttpResponse(
 		status,
-		h2.streamBody(sid),
-		h2.streamHeaders(sid),
+		h2.getStreamBody(sid),
+		h2.getStreamHeaders(sid),
 		Network.Http.defaultStatusText(status),
 		"HTTP/2",
 		url
@@ -517,7 +517,7 @@ func fetch(url String, options FetchOptions = (:)) Task<HttpResponse> {
 		var tlsCfg = Network.Http._makeClientTlsConfig(options.insecureTls, options.caFile, alpn, parsed.host)
 		var tls = TlsStream()
 		await tls.connect(parsed.host, parsed.port, tlsCfg)!
-		var selected = tls.alpnProtocol()
+		var selected = tls.getAlpnProtocol()
 		if options.version == HttpVersion.http2 || (options.version == HttpVersion.auto && selected == "h2") {
 			var resp = await Network.Http._fetchH2TlsAsync(tls, parsed, url, method, options.headers, bodyBytes) or {
 				tls.close()

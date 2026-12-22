@@ -41,7 +41,7 @@ func testTcpAsync() {
 		fail("listenSync failed: \{error.message}")
 		return
 	}
-	var addr = listener.localAddress() or {
+	var addr = listener.getLocalAddress() or {
 		fail("localAddress failed: \{error.message}")
 		listener.close()
 		return
@@ -91,7 +91,7 @@ func testUdpAsync() {
 		fail("udp bindSync failed: \{error.message}")
 		return
 	}
-	var srvAddr = srv.localAddress() or {
+	var srvAddr = srv.getLocalAddress() or {
 		fail("udp localAddress failed: \{error.message}")
 		srv.close()
 		return

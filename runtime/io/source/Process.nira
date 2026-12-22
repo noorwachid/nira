@@ -261,6 +261,10 @@ class Process {
 		_stdout.close()
 		_stderr.close()
 	}
+
+	destroy {
+		close()
+	}
 }
 
 func getArgv() [String] {

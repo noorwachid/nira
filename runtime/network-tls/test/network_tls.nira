@@ -36,7 +36,7 @@ func testTlsHandshakeAndEcho() {
 		fail("TLS listenSync failed: \{error.message}")
 		return
 	}
-	var addr = listener.localAddress() or {
+	var addr = listener.getLocalAddress() or {
 		fail("TLS localAddress failed: \{error.message}")
 		listener.close()
 		return
@@ -55,8 +55,8 @@ func testTlsHandshakeAndEcho() {
 		listener.close()
 		return
 	}
-	assertEqString(client.alpnProtocol(), "h2", "ALPN negotiated h2")
-	assertTrue(client.tlsVersion().count > 0, "TLS version populated")
+	assertEqString(client.getAlpnProtocol(), "h2", "ALPN negotiated h2")
+	assertTrue(client.getTlsVersion().count > 0, "TLS version populated")
 
 	await client.write("secret-nira".toBytes()) or {
 		fail("TLS write failed: \{error.message}")

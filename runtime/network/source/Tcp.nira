@@ -7,7 +7,7 @@ class TcpStream {
 		self.socket = socket
 	}
 
-	func fd() Int {
+	func getFd() Int {
 		return socket.fd
 	}
 
@@ -19,12 +19,16 @@ class TcpStream {
 		socket.close()
 	}
 
-	func localAddress() SocketAddress! {
-		return socket.localAddress()!
+	destroy {
+		close()
 	}
 
-	func remoteAddress() SocketAddress! {
-		return socket.remoteAddress()!
+	func getLocalAddress() SocketAddress! {
+		return socket.getLocalAddress()!
+	}
+
+	func getRemoteAddress() SocketAddress! {
+		return socket.getRemoteAddress()!
 	}
 
 	func setNoDelay(enabled Bool) Bool! {
@@ -145,7 +149,7 @@ class TcpStream {
 			return empty
 		}
 		var buf = ByteBuffer(maxBytes)
-		var n = await AsyncIO.read(self.fd(), -1, buf)!
+		var n = await AsyncIO.read(self.getFd(), -1, buf)!
 		if n <= 0 {
 			return empty
 		}
@@ -174,7 +178,7 @@ class TcpStream {
 			return 0
 		}
 		var buf = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-		var written = await AsyncIO.write(self.fd(), -1, buf, data.count)!
+		var written = await AsyncIO.write(self.getFd(), -1, buf, data.count)!
 		return written
 	}
 
@@ -192,7 +196,7 @@ class TcpStream {
 				C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
 			else:
 				self._sliceToByteBuffer(data, offset, remaining)
-			var written = await AsyncIO.write(self.fd(), -1, buf, remaining)!
+			var written = await AsyncIO.write(self.getFd(), -1, buf, remaining)!
 			if written <= 0 {
 				return Error("tcp writeAll stalled")
 			}
@@ -209,7 +213,7 @@ class TcpListener {
 		self.socket = socket
 	}
 
-	func fd() Int {
+	func getFd() Int {
 		return socket.fd
 	}
 
@@ -221,8 +225,12 @@ class TcpListener {
 		socket.close()
 	}
 
-	func localAddress() SocketAddress! {
-		return socket.localAddress()!
+	destroy {
+		close()
+	}
+
+	func getLocalAddress() SocketAddress! {
+		return socket.getLocalAddress()!
 	}
 
 	func listenSync(host String, port Int, backlog Int = 128) Bool! {

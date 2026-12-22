@@ -46,11 +46,11 @@ class HttpServer {
 		self.tlsListener = tlsListener
 	}
 
-	func localAddress() SocketAddress! {
+	func getLocalAddress() SocketAddress! {
 		if isTls {
-			return tlsListener.localAddress()!
+			return tlsListener.getLocalAddress()!
 		}
-		return tcpListener.localAddress()!
+		return tcpListener.getLocalAddress()!
 	}
 
 	func close() {
@@ -59,6 +59,10 @@ class HttpServer {
 		} else {
 			tcpListener.close()
 		}
+	}
+
+	destroy {
+		close()
 	}
 
 	func listenSync(host String, port Int, backlog Int = 128) Bool! {
@@ -124,10 +128,10 @@ class HttpServer {
 
 			if sid > 0 {
 				var req = HttpRequest(
-					h2.streamMethod(sid),
-					h2.streamPath(sid),
-					h2.streamHeaders(sid),
-					h2.streamBody(sid),
+					h2.getStreamMethod(sid),
+					h2.getStreamPath(sid),
+					h2.getStreamHeaders(sid),
+					h2.getStreamBody(sid),
 					HttpVersion.http2
 				)
 				var resp = handler(req)
@@ -169,10 +173,10 @@ class HttpServer {
 		}
 
 		var req = HttpRequest(
-			parser.method(),
-			parser.url(),
-			parser.headers(),
-			parser.body(),
+			parser.getMethod(),
+			parser.getUrl(),
+			parser.getHeaders(),
+			parser.getBody(),
 			HttpVersion.http1
 		)
 		parser.close()
@@ -186,7 +190,7 @@ class HttpServer {
 	}
 
 	func _serveTlsConn(tls TlsStream, handler (HttpRequest) -> HttpResponse) Bool! {
-		var alpn = tls.alpnProtocol()
+		var alpn = tls.getAlpnProtocol()
 		if alpn == "h2" {
 			var h2 = Http2Session(true)
 			var initSend = h2.memSend()
@@ -220,10 +224,10 @@ class HttpServer {
 
 			if sid > 0 {
 				var req = HttpRequest(
-					h2.streamMethod(sid),
-					h2.streamPath(sid),
-					h2.streamHeaders(sid),
-					h2.streamBody(sid),
+					h2.getStreamMethod(sid),
+					h2.getStreamPath(sid),
+					h2.getStreamHeaders(sid),
+					h2.getStreamBody(sid),
 					HttpVersion.http2
 				)
 				var resp = handler(req)
@@ -262,10 +266,10 @@ class HttpServer {
 		}
 
 		var req = HttpRequest(
-			parser.method(),
-			parser.url(),
-			parser.headers(),
-			parser.body(),
+			parser.getMethod(),
+			parser.getUrl(),
+			parser.getHeaders(),
+			parser.getBody(),
 			HttpVersion.http1
 		)
 		parser.close()
@@ -340,10 +344,10 @@ class HttpServer {
 
 			if sid > 0 {
 				var req = HttpRequest(
-					h2.streamMethod(sid),
-					h2.streamPath(sid),
-					h2.streamHeaders(sid),
-					h2.streamBody(sid),
+					h2.getStreamMethod(sid),
+					h2.getStreamPath(sid),
+					h2.getStreamHeaders(sid),
+					h2.getStreamBody(sid),
 					HttpVersion.http2
 				)
 				var resp = handler.handle(req)
@@ -385,10 +389,10 @@ class HttpServer {
 		}
 
 		var req = HttpRequest(
-			parser.method(),
-			parser.url(),
-			parser.headers(),
-			parser.body(),
+			parser.getMethod(),
+			parser.getUrl(),
+			parser.getHeaders(),
+			parser.getBody(),
 			HttpVersion.http1
 		)
 		parser.close()
@@ -402,7 +406,7 @@ class HttpServer {
 	}
 
 	func _serveTlsConnAsync(tls TlsStream, handler HttpHandler) Task<Bool> {
-		var alpn = tls.alpnProtocol()
+		var alpn = tls.getAlpnProtocol()
 		if alpn == "h2" {
 			var h2 = Http2Session(true)
 			var initSend = h2.memSend()
@@ -436,10 +440,10 @@ class HttpServer {
 
 			if sid > 0 {
 				var req = HttpRequest(
-					h2.streamMethod(sid),
-					h2.streamPath(sid),
-					h2.streamHeaders(sid),
-					h2.streamBody(sid),
+					h2.getStreamMethod(sid),
+					h2.getStreamPath(sid),
+					h2.getStreamHeaders(sid),
+					h2.getStreamBody(sid),
 					HttpVersion.http2
 				)
 				var resp = handler.handle(req)
@@ -478,10 +482,10 @@ class HttpServer {
 		}
 
 		var req = HttpRequest(
-			parser.method(),
-			parser.url(),
-			parser.headers(),
-			parser.body(),
+			parser.getMethod(),
+			parser.getUrl(),
+			parser.getHeaders(),
+			parser.getBody(),
 			HttpVersion.http1
 		)
 		parser.close()

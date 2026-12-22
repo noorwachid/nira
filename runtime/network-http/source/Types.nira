@@ -139,7 +139,7 @@ struct ParsedUrl {
 		self.path = path
 	}
 
-	func authority() String {
+	func getAuthority() String {
 		if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
 			return host
 		}
@@ -268,11 +268,11 @@ class HttpRequest {
 		self.url = if url.count > 0: url else: path
 	}
 
-	func header(name String) String {
+	func getHeader(name String) String {
 		return findHeader(headers, name)
 	}
 
-	func bodyText() String {
+	func getBodyText() String {
 		if body.count == 0 { return "" }
 		return String.fromBytes(body) or { "" }
 	}
@@ -304,16 +304,16 @@ class HttpResponse {
 		self.ok = status >= 200 && status < 300
 	}
 
-	func header(name String) String {
+	func getHeader(name String) String {
 		return findHeader(headers, name)
 	}
 
-	func text() String {
+	func getText() String {
 		if body.count == 0 { return "" }
 		return String.fromBytes(body) or { "" }
 	}
 
-	func bytes() [Byte] {
+	func getBytes() [Byte] {
 		return body
 	}
 }

@@ -1,6 +1,5 @@
 class A {
-	var b WeakRef<B>
-
+	var b WeakRef<B> # default to null
 	create () {
 	}
 }
@@ -15,3 +14,4 @@ class B {
 var a = A()
 var b = B(a)
 a.b = WeakRef(b)
+

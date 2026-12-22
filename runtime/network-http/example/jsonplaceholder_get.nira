@@ -11,7 +11,7 @@ func testJsonPlaceholderGet() {
 	assertEqInt(resp.status, 200, "status should be 200")
 	assertTrue(resp.ok, "resp.ok should be true")
 
-	var body = resp.text()
+	var body = resp.getText()
 	assertTrue(body.count > 0, "response body should not be empty")
 
 	var parsed = Marshall.Json.parse(body) or {
