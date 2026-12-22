@@ -9,6 +9,8 @@ class PassTypeCheck {
 	var inFunction Bool
 	var inCreateDecl Bool
 	var narrowStack [NarrowFact]
+	var weakLockCounter Int
+	var pendingWeakDecls [Node]
 	var collectedReturnTypes [Type]
 
 	var materializedTypes [String: SymbolInfo]
@@ -26,6 +28,8 @@ class PassTypeCheck {
 		self.inFunction = false
 		self.inCreateDecl = false
 		self.narrowStack = []
+		self.weakLockCounter = 0
+		self.pendingWeakDecls = []
 		self.collectedReturnTypes = []
 		self.materializedTypes = [:]
 		self.materializedFuncs = [:]
@@ -246,8 +250,17 @@ class PassTypeCheck {
 					var s = src.body[i]
 					if !(s is TypeAliasDecl) && !(s is EnumDecl) && !(s is ForeignDecl) && !(s is Decl) &&
 						!(s is ClassDecl) && !(s is InterfaceDecl) && !(s is StructDecl) && !(s is UnionDecl) && !(s is FuncDecl) {
+						var savedPending [Node] = pendingWeakDecls
+						pendingWeakDecls = []
 						var checked = checkStmt(scope, s)
 						if checked != null { src.body[i] = checked }
+						if pendingWeakDecls.count > 0 {
+							for wd in pendingWeakDecls {
+								src.body.insert(i, wd)
+								i += 1
+							}
+						}
+						pendingWeakDecls = savedPending
 					}
 					i += 1
 				}
@@ -302,6 +315,8 @@ class PassTypeCheck {
 				if declaredType != null {
 					if !ctx.isAssignable(declaredType, valType, dl.value) {
 						reportTypeMismatch(checkedVal.range, declaredType, valType)
+					} else {
+						dl.value = wrapWeakRefValue(declaredType, dl.value)
 					}
 				} else {
 					if ctx.isVoidType(valType) {
@@ -354,6 +369,8 @@ class PassTypeCheck {
 			if currentReturnType != null {
 				if !ctx.isAssignable(currentReturnType, checkedRet.type, stmt.value) {
 					reportTypeMismatch(checkedRet.range, currentReturnType, checkedRet.type)
+				} else {
+					stmt.value = wrapWeakRefValue(currentReturnType, stmt.value)
 				}
 			} else {
 				if checkedRet.type != null {
@@ -362,12 +379,17 @@ class PassTypeCheck {
 			}
 			return stmt
 		} else if stmt is While {
+			var savedPending [Node] = pendingWeakDecls
+			pendingWeakDecls = []
 			var cond = checkExpr(scope, stmt.condition, ctx.typeBool)
 			stmt.condition = cond
 			if !ctx.isAssignable(ctx.typeBool, cond.type, cond) {
 				reportTypeMismatch(cond.range, ctx.typeBool, cond.type)
 			}
 			var facts = extractNarrowFacts(cond)
+			prepareWeakFacts(facts.thenFacts)
+			var whileWeakDecls [Node] = pendingWeakDecls
+			pendingWeakDecls = savedPending
 			var savedNarrowCount = narrowStack.count
 			for fact in facts.thenFacts {
 				narrowStack.append(fact)
@@ -376,6 +398,21 @@ class PassTypeCheck {
 			if checkedBody != null { stmt.body = checkedBody }
 			while narrowStack.count > savedNarrowCount {
 				narrowStack.remove(narrowStack.count - 1)
+			}
+			if whileWeakDecls.count > 0 && stmt.body is Block {
+				var blk = stmt.body as Block
+				var guardCond = UnOp(stmt.range, Op.logicNot, cond)
+				guardCond.type = ctx.typeBool
+				var guardIf = If(stmt.range, guardCond, Block(stmt.range, [Break(stmt.range, null)]), null)
+				var insertIdx = 0
+				for wd in whileWeakDecls {
+					blk.body.insert(insertIdx, wd)
+					insertIdx += 1
+				}
+				blk.body.insert(insertIdx, guardIf)
+				var trueLit = BoolLiteral(stmt.range, true)
+				trueLit.type = ctx.typeBool
+				stmt.condition = trueLit
 			}
 			return stmt
 		} else if stmt is For {
@@ -479,23 +516,32 @@ class PassTypeCheck {
 				ctx.reportError(asgn.range, "assignment to throwing property must handle error with '!' or 'or'")
 			}
 		} else {
-			var idSym SymbolInfo? = null
 			if asgn.target is ID {
-				idSym = ctx.lookupSymbol(scope, asgn.target.symbol)
-			}
-			asgn.target = checkExpr(scope, asgn.target, null)
-			if idSym != null && idSym.type != null {
-				var ds = idSym.getDeclScope()
-				asgn.target.type = ctx.canonicalizeType(idSym.type, if ds != null: ds else: scope)
-			} else if asgn.target is MemberAccess {
-				var ma = asgn.target
-				var pathKey = buildAccessPath(ma)
-				if pathKey.count > 0 && lookupNarrowedType(pathKey) != null && ma.target.type != null {
-					var foundMem = lookupMemberInTypeWithSubstitution(scope, ma.target.type, ma.member, ma.range)
-					if foundMem.found && foundMem.memberType != null {
-						asgn.target.type = foundMem.memberType
-					}
+				var idSym = ctx.lookupSymbol(scope, asgn.target.symbol)
+				if idSym != null && idSym.type != null {
+					var ds = idSym.getDeclScope()
+					asgn.target.type = ctx.canonicalizeType(idSym.type, if ds != null: ds else: scope)
+				} else {
+					asgn.target = checkExpr(scope, asgn.target, null)
 				}
+			} else if asgn.target is MemberAccess {
+				var ma = asgn.target as MemberAccess
+				var pathKey = buildAccessPath(ma)
+				if pathKey.count > 0 && lookupNarrowedType(pathKey) != null {
+					ma.target = checkExpr(scope, ma.target, null)
+					if ma.target.type != null {
+						var foundMem = lookupMemberInTypeWithSubstitution(scope, ma.target.type, ma.member, ma.range)
+						if foundMem.found && foundMem.memberType != null {
+							asgn.target.type = foundMem.memberType
+						} else {
+							asgn.target.type = ctx.typeUnknown
+						}
+					}
+				} else {
+					asgn.target = checkExpr(scope, asgn.target, null)
+				}
+			} else {
+				asgn.target = checkExpr(scope, asgn.target, null)
 			}
 		}
 
@@ -506,6 +552,8 @@ class PassTypeCheck {
 		asgn.value = checkedVal
 		if !ctx.isAssignable(asgn.target.type, checkedVal.type, asgn.value) {
 			reportTypeMismatch(checkedVal.range, asgn.target.type, checkedVal.type)
+		} else {
+			asgn.value = wrapWeakRefValue(asgn.target.type, asgn.value)
 		}
 		asgn.type = asgn.target.type
 		return origNode
@@ -551,19 +599,31 @@ class PassTypeCheck {
 		var savedNarrowCount = narrowStack.count
 		var i = 0
 		while i < blk.body.count {
+			var savedPending [Node] = pendingWeakDecls
+			pendingWeakDecls = []
 			var checkedSt = checkStmt(blockScope, blk.body[i])
 			if checkedSt != null { blk.body[i] = checkedSt }
+			if pendingWeakDecls.count > 0 {
+				for wd in pendingWeakDecls {
+					blk.body.insert(i, wd)
+					i += 1
+				}
+			}
+			pendingWeakDecls = savedPending
 			var st = blk.body[i]
 			if st is If {
 				var facts = extractNarrowFacts(st.condition)
 				if st.elseBranch == null && branchAlwaysExits(st.thenBranch) {
+					prepareWeakFacts(facts.elseFacts)
 					for fact in facts.elseFacts { narrowStack.append(fact) }
 				} else if st.elseBranch != null {
 					var tExits = branchAlwaysExits(st.thenBranch)
 					var eExits = branchAlwaysExits(st.elseBranch)
 					if tExits && !eExits {
+						prepareWeakFacts(facts.elseFacts)
 						for fact in facts.elseFacts { narrowStack.append(fact) }
 					} else if eExits && !tExits {
+						prepareWeakFacts(facts.thenFacts)
 						for fact in facts.thenFacts { narrowStack.append(fact) }
 					}
 				}
@@ -743,7 +803,9 @@ class PassTypeCheck {
 			for m in members {
 				if m is Decl {
 					var fd = m as Decl
-					if !fd.isGenerated && !st.assignedFields.has(fd.symbol) {
+					var fdType Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
+					var isWeakField = fdType != null && ctx.isWeakRefType(fdType)
+					if !fd.isGenerated && !isWeakField && !st.assignedFields.has(fd.symbol) {
 						ctx.reportError(cr.range, "field '\{fd.symbol}' must be initialized in 'create'")
 					}
 				}
@@ -1099,9 +1161,15 @@ class PassTypeCheck {
 					return expr
 				}
 			}
-			var narrowed = lookupNarrowedType(expr.symbol)
-			if narrowed != null {
-				expr.type = narrowed
+			var narrowedFact = lookupNarrowedFact(expr.symbol)
+			if narrowedFact != null {
+				if narrowedFact.isWeakRef && narrowedFact.lockVar.count > 0 {
+					var lockedId = ID(expr.range, narrowedFact.lockVar)
+					lockedId.type = narrowedFact.type
+					lockedId.isGenerated = true
+					return lockedId
+				}
+				expr.type = narrowedFact.type
 				return expr
 			}
 			var sym = ctx.lookupSymbol(scope, expr.symbol)
@@ -1295,6 +1363,8 @@ class PassTypeCheck {
 				elemType = item.type
 			} else if !ctx.isAssignable(elemType, item.type, item) {
 				reportTypeMismatch(item.range, elemType, item.type)
+			} else {
+				list.items[i] = wrapWeakRefValue(elemType, list.items[i])
 			}
 			i += 1
 		}
@@ -1515,6 +1585,7 @@ class PassTypeCheck {
 		if bo.op == Op.logicAnd || bo.op == Op.logicOr {
 			var lrFacts = extractNarrowFacts(leftNode)
 			var facts = if bo.op == Op.logicAnd: lrFacts.thenFacts else: lrFacts.elseFacts
+			prepareWeakFacts(facts)
 			for fact in facts { narrowStack.append(fact) }
 		}
 		var rightNode = checkExpr(scope, bo.right, leftNode.type)
@@ -1667,9 +1738,15 @@ class PassTypeCheck {
 
 		var pathKey = buildAccessPath(orig)
 		if pathKey.count > 0 {
-			var narrowed = lookupNarrowedType(pathKey)
-			if narrowed != null {
-				orig.type = narrowed
+			var narrowedFact = lookupNarrowedFact(pathKey)
+			if narrowedFact != null {
+				if narrowedFact.isWeakRef && narrowedFact.lockVar.count > 0 {
+					var lockedId = ID(orig.range, narrowedFact.lockVar)
+					lockedId.type = narrowedFact.type
+					lockedId.isGenerated = true
+					return lockedId
+				}
+				orig.type = narrowedFact.type
 				return orig
 			}
 		}
@@ -1685,6 +1762,11 @@ class PassTypeCheck {
 		}
 		if tt is OptionalType {
 			ctx.reportError(ma.range, "cannot access member on nullable type without null check")
+			orig.type = ctx.typeUnknown
+			return orig
+		}
+		if ctx.isWeakRefType(tt) && ma.member != "value" {
+			ctx.reportError(ma.range, "cannot access member on WeakRef without null check")
 			orig.type = ctx.typeUnknown
 			return orig
 		}
@@ -2347,6 +2429,8 @@ class PassTypeCheck {
 			call.args[i] = checkedArg
 			if expArg != null && !ctx.isAssignable(expArg, checkedArg.type, checkedArg) {
 				reportTypeMismatch(checkedArg.range, expArg, checkedArg.type)
+			} else if expArg != null {
+				call.args[i] = wrapWeakRefValue(expArg, call.args[i])
 			}
 			i += 1
 		}
@@ -2441,6 +2525,8 @@ class PassTypeCheck {
 			call.args[i] = checkedArg
 			if exp != null && !ctx.isAssignable(exp, checkedArg.type, checkedArg) {
 				reportTypeMismatch(checkedArg.range, exp, checkedArg.type)
+			} else if exp != null {
+				call.args[i] = wrapWeakRefValue(exp, call.args[i])
 			}
 			i += 1
 		}
@@ -2485,6 +2571,8 @@ class PassTypeCheck {
 				call.args[i] = checkedArg
 				if exp != null && !ctx.isAssignable(exp, checkedArg.type, checkedArg) {
 					reportTypeMismatch(checkedArg.range, exp, checkedArg.type)
+				} else if exp != null {
+					call.args[i] = wrapWeakRefValue(exp, call.args[i])
 				}
 				i += 1
 			}
@@ -2600,6 +2688,8 @@ class PassTypeCheck {
 		}
 
 		var facts = extractNarrowFacts(cond)
+		prepareWeakFacts(facts.thenFacts)
+		prepareWeakFacts(facts.elseFacts)
 		var savedNarrowCount = narrowStack.count
 		for f in facts.thenFacts { narrowStack.append(f) }
 		var checkedThen = checkBranch(scope, ifn.thenBranch, expectedType)
@@ -2715,6 +2805,59 @@ class PassTypeCheck {
 
 	func buildAccessPath(node Node?) String { return narrowAccessPath(node) }
 	func lookupNarrowedType(path String) Type? { return narrowLookup(narrowStack, path) }
+	func lookupNarrowedFact(path String) NarrowFact? {
+		var i = narrowStack.count - 1
+		while i >= 0 {
+			if narrowStack[i].path == path {
+				return narrowStack[i]
+			}
+			i -= 1
+		}
+		return null
+	}
+	func nextWeakLockVar() String {
+		weakLockCounter += 1
+		return "__wk_\{weakLockCounter}"
+	}
+	func prepareWeakFacts(facts [NarrowFact]) {
+		for f in facts {
+			if f.isWeakRef {
+				if f.sourceBinOp != null && f.sourceBinOp.weakLockVar.count > 0 {
+					f.lockVar = f.sourceBinOp.weakLockVar
+				} else {
+					var vName = nextWeakLockVar()
+					f.lockVar = vName
+					if f.sourceBinOp != null {
+						f.sourceBinOp.weakLockVar = vName
+						f.sourceBinOp.weakLockType = f.type
+					}
+					var r = if f.sourceBinOp != null: f.sourceBinOp.range else: Range()
+					var optT = OptionalType(f.type)
+					var decl = Decl(r, vName, TypeLiteral(r, optT), NullLiteral(r))
+					decl.type = optT
+					decl.isGenerated = true
+					pendingWeakDecls.append(decl)
+				}
+			}
+		}
+	}
+	func wrapWeakRefValue(targetType Type?, valNode Node) Node {
+		if targetType == null { return valNode }
+		if !ctx.isWeakRefType(targetType) { return valNode }
+		if valNode.type != null && ctx.isWeakRefType(valNode.type) { return valNode }
+		var innerT = ctx.unwrapWeakRef(targetType)
+		if innerT == null { return valNode }
+		var ga = GenericArgs(valNode.range, ID(valNode.range, "WeakRef"), [TypeLiteral(valNode.range, innerT)])
+		ga.type = targetType
+		if valNode is NullLiteral {
+			var c = Call(valNode.range, ga, [])
+			c.type = targetType
+			return c
+		}
+		var c = Call(valNode.range, ga, [valNode])
+		c.type = targetType
+		return c
+	}
 	func branchAlwaysExits(branch Node?) Bool { return narrowBranchAlwaysExits(branch) }
 	func extractNarrowFacts(cond Node?) (thenFacts [NarrowFact], elseFacts [NarrowFact]) { return narrowExtractFacts(ctx, cond) }
 

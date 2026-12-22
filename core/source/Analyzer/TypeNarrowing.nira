@@ -3,10 +3,16 @@ import Parser
 class NarrowFact {
 	var path String
 	var type Type
+	var isWeakRef Bool
+	var lockVar String
+	var sourceBinOp BinOp?
 
-	create(path String, type Type) {
+	create(path String, type Type, isWeakRef Bool = false, lockVar String = "", sourceBinOp BinOp? = null) {
 		self.path = path
 		self.type = type
+		self.isWeakRef = isWeakRef
+		self.lockVar = lockVar
+		self.sourceBinOp = sourceBinOp
 	}
 }
 
@@ -110,15 +116,17 @@ func narrowExtractFacts(ctx AnalyzerContext, cond Node?) (thenFacts [NarrowFact]
 				exprSide = cond.right
 				isNullCheck = true
 			}
-			if isNullCheck && exprSide != null && ctx.isOptionalType(exprSide.type) {
+			if isNullCheck && exprSide != null && (ctx.isOptionalType(exprSide.type) || ctx.isWeakRefType(exprSide.type)) {
 				var path = narrowAccessPath(exprSide)
 				if path.count > 0 {
-					var unwrapped = ctx.unwrapOptional(exprSide.type)
+					var isWeak = ctx.isWeakRefType(exprSide.type)
+					var unwrapped = if isWeak: ctx.unwrapWeakRef(exprSide.type) else: ctx.unwrapOptional(exprSide.type)
 					if unwrapped != null {
+						var srcBo BinOp? = if isWeak: (cond as BinOp) else: null
 						if cond.op == Op.notEqual {
-							thenFacts.append(NarrowFact(path, unwrapped))
+							thenFacts.append(NarrowFact(path, unwrapped, isWeak, "", srcBo))
 						} else {
-							elseFacts.append(NarrowFact(path, unwrapped))
+							elseFacts.append(NarrowFact(path, unwrapped, isWeak, "", srcBo))
 						}
 					}
 				}

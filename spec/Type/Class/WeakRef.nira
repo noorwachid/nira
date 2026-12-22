@@ -1,17 +1,41 @@
 class A {
-	var b WeakRef<B> # default to null
-	create () {
+	var b WeakRef<B> # defaults to null, no need to initialize in create
+	create() {
 	}
 }
 
 class B {
 	var a A
-	create (a A) {
+	var name String
+	create(a A, name String) {
 		self.a = a
+		self.name = name
+	}
+
+	func greet() {
+		print("hello from \{name}")
 	}
 }
 
 var a = A()
-var b = B(a)
-a.b = WeakRef(b)
+if a.b == null {
+	print("b is null")
+}
 
+if true {
+	var b = B(a, "node")
+	a.b = b # implicit conversion from B to WeakRef<B>
+
+	if a.b != null {
+		# locks strong ref for the guard; fields and methods are accessible
+		print("b name: \{a.b.name}")
+		a.b.greet()
+	}
+}
+
+# b went out of scope, so a.b is now dead (== null)
+if a.b == null {
+	print("b was released")
+}
+
+a.b = null # explicit clear

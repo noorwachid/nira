@@ -1,0 +1,10 @@
+class Item {
+	var x Int
+	create(x Int) {
+		self.x = x
+	}
+}
+
+var item = Item(1)
+var w WeakRef<Item> = item
+print(w.x)

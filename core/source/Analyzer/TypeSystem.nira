@@ -498,6 +498,28 @@ class TypeSystem {
 		return c != null && c is OptionalType
 	}
 
+	func isWeakRefType(t Type?) Bool {
+		var c = canonicalizeType(t)
+		if c != null && c is GenericType {
+			var gt = c as GenericType
+			if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "WeakRef" && gt.args.count == 1 {
+				return true
+			}
+		}
+		return false
+	}
+
+	func unwrapWeakRef(t Type?) Type? {
+		var c = canonicalizeType(t)
+		if c != null && c is GenericType {
+			var gt = c as GenericType
+			if gt.baseType is UnitType && (gt.baseType as UnitType).symbol == "WeakRef" && gt.args.count == 1 {
+				return gt.args[0]
+			}
+		}
+		return c
+	}
+
 	func isErrorType(t Type?) Bool {
 		var c = canonicalizeType(t)
 		return c != null && c is ErrorType
@@ -888,6 +910,20 @@ class TypeSystem {
 				}
 			}
 			return isAssignable(ctInner, cv, valueNode)
+		}
+
+		if isWeakRefType(ct) {
+			if typeEquals(cv, ctx.typeNull) { return true }
+			var ctInner = unwrapWeakRef(ct)
+			if ctInner != null {
+				if cv is OptionalType {
+					var cvInner = cv.inner
+					if isReferenceType(ctInner) && isReferenceType(cvInner) && isAssignable(ctInner, cvInner, null) {
+						return true
+					}
+				}
+				return isAssignable(ctInner, cv, valueNode)
+			}
 		}
 
 		if ct is ErrorType {

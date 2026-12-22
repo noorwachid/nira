@@ -279,12 +279,16 @@ class BinOp: Node {
 	var op Op
 	var left Node
 	var right Node
+	var weakLockVar String
+	var weakLockType Type?
 
 	create(range Range, op Op, left Node, right Node) {
 		base(range)
 		self.op = op
 		self.left = left
 		self.right = right
+		self.weakLockVar = ""
+		self.weakLockType = null
 	}
 }
 

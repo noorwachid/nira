@@ -207,8 +207,10 @@ class AnalyzerContext {
 	func isNumericType(t Type?) Bool { return (typeSystem as TypeSystem).isNumericType(t) }
 	func isVoidType(t Type?) Bool { return (typeSystem as TypeSystem).isVoidType(t) }
 	func isOptionalType(t Type?) Bool { return (typeSystem as TypeSystem).isOptionalType(t) }
+	func isWeakRefType(t Type?) Bool { return (typeSystem as TypeSystem).isWeakRefType(t) }
 	func isErrorType(t Type?) Bool { return (typeSystem as TypeSystem).isErrorType(t) }
 	func unwrapOptional(t Type?) Type? { return (typeSystem as TypeSystem).unwrapOptional(t) }
+	func unwrapWeakRef(t Type?) Type? { return (typeSystem as TypeSystem).unwrapWeakRef(t) }
 	func unwrapError(t Type?) Type? { return (typeSystem as TypeSystem).unwrapError(t) }
 	func isReferenceType(t Type?, scope Scope? = null) Bool { return (typeSystem as TypeSystem).isReferenceType(t, scope) }
 	func isStrongRefType(t Type?, scope Scope? = null) Bool { return (typeSystem as TypeSystem).isStrongRefType(t, scope) }

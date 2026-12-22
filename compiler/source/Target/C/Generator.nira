@@ -4295,6 +4295,17 @@ class _CGen {
 				return if expr.op == Op.notEqual: "(!\{eq})" else: eq
 			}
 			if expr.op == Op.equal || expr.op == Op.notEqual {
+				if expr.weakLockVar.count > 0 {
+					var weakSide Node = if expr.right is NullLiteral: expr.left else: expr.right
+					var cT = cType(expr.weakLockType)
+					var cmp = if expr.op == Op.equal: "==" else: "!="
+					return "((Nry\{expr.weakLockVar} = (\{cT})NrxWeakLock(\{emitExpr(weakSide)})) \{cmp} NULL)"
+				}
+				if (expr.right is NullLiteral && isWeakRefType(expr.left.type)) || (expr.left is NullLiteral && isWeakRefType(expr.right.type)) {
+					var weakSide Node = if expr.right is NullLiteral: expr.left else: expr.right
+					var alive = "NrxWeakIsAlive(\{emitExpr(weakSide)})"
+					return if expr.op == Op.equal: "(!\{alive})" else: alive
+				}
 				var lu = unwrapUnionType(expr.left.type)
 				var ru = unwrapUnionType(expr.right.type)
 				if lu != null || ru != null {

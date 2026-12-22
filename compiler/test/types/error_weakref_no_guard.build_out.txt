@@ -1,0 +1,1 @@
+[SemanticError] 10,7-10,9: cannot access member on WeakRef without null check
