@@ -1,0 +1,20 @@
+{
+  "NiraTest": "/home/noor/dev/project/nira/nira/test",
+  "TestSuite": "/home/noor/dev/project/nira/nira/test/common",
+  "Conv": "/home/noor/dev/project/nira/nira/runtime/conv",
+  "Regex": "/home/noor/dev/project/nira/nira/runtime/regex",
+  "Crypto": "/home/noor/dev/project/nira/nira/runtime/crypto",
+  "Disk": "/home/noor/dev/project/nira/nira/runtime/disk",
+  "Marshall.Yaml": "/home/noor/dev/project/nira/nira/runtime/marshall-yaml",
+  "Marshall.Csv": "/home/noor/dev/project/nira/nira/runtime/marshall-csv",
+  "IO": "/home/noor/dev/project/nira/nira/runtime/io",
+  "StringHelper": "/home/noor/dev/project/nira/nira/runtime/string-helper",
+  "Time": "/home/noor/dev/project/nira/nira/runtime/time",
+  "Network": "/home/noor/dev/project/nira/nira/runtime/network",
+  "Uuid": "/home/noor/dev/project/nira/nira/runtime/uuid",
+  "Network.Http": "/home/noor/dev/project/nira/nira/runtime/network-http",
+  "Marshall.Wk": "/home/noor/dev/project/nira/nira/runtime/marshall-wk",
+  "Network.Tls": "/home/noor/dev/project/nira/nira/runtime/network-tls",
+  "Marshall.Json": "/home/noor/dev/project/nira/nira/runtime/marshall-json",
+  "Random": "/home/noor/dev/project/nira/nira/runtime/random"
+}

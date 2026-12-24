@@ -804,8 +804,8 @@ class PassTypeCheck {
 				if m is Decl {
 					var fd = m as Decl
 					var fdType Type? = if fd.type != null: fd.type else: (if fd.typeLiteral != null: fd.typeLiteral.type else: null)
-					var isWeakField = fdType != null && ctx.isWeakRefType(fdType)
-					if !fd.isGenerated && !isWeakField && !st.assignedFields.has(fd.symbol) {
+					var isDefaultNullField = fdType != null && (ctx.isWeakRefType(fdType) || ctx.isAnyType(fdType))
+					if !fd.isGenerated && !isDefaultNullField && !st.assignedFields.has(fd.symbol) {
 						ctx.reportError(cr.range, "field '\{fd.symbol}' must be initialized in 'create'")
 					}
 				}
@@ -1636,7 +1636,15 @@ class PassTypeCheck {
 			}
 			case .equal, .notEqual {
 				if !(lt is UnknownType) && !(rt is UnknownType) {
-					if !ctx.isAssignable(lt, rt, bo.right) && !ctx.isAssignable(rt, lt, bo.left) {
+					var leftIsAny = ctx.isAnyType(lt)
+					var rightIsAny = ctx.isAnyType(rt)
+					if leftIsAny || rightIsAny {
+						var otherIsNull = (leftIsAny && !rightIsAny && ctx.typeEquals(rt, ctx.typeNull)) ||
+							(rightIsAny && !leftIsAny && ctx.typeEquals(lt, ctx.typeNull))
+						if !otherIsNull {
+							ctx.reportError(bo.range, "cannot compare 'Any' directly; narrow it first with 'is'")
+						}
+					} else if !ctx.isAssignable(lt, rt, bo.right) && !ctx.isAssignable(rt, lt, bo.left) {
 						reportTypeMismatch(bo.range, lt, rt)
 					}
 				}
@@ -2766,6 +2774,10 @@ class PassTypeCheck {
 	func checkSwitch(scope Scope, sw Switch, orig Node, expectedType Type?) Node {
 		var targetNode = checkExpr(scope, sw.target, null)
 		sw.target = targetNode
+		var targetIsAny = ctx.isAnyType(targetNode.type)
+		if targetIsAny {
+			ctx.reportError(sw.target.range, "cannot switch on 'Any' directly; narrow it first with 'is'")
+		}
 		var resultType Type? = null
 		var hasExprBodies = false
 
@@ -2774,7 +2786,7 @@ class PassTypeCheck {
 			while j < sc.patterns.count {
 				var pNode = checkExpr(scope, sc.patterns[j], targetNode.type)
 				sc.patterns[j] = pNode
-				if !ctx.isAssignable(targetNode.type, pNode.type, pNode) {
+				if !targetIsAny && !ctx.isAssignable(targetNode.type, pNode.type, pNode) {
 					reportTypeMismatch(pNode.range, targetNode.type, pNode.type)
 				}
 				j += 1

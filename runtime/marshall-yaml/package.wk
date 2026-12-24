@@ -1,0 +1,17 @@
+(
+	id: "Marshall.Yaml",
+	type: "library",
+
+	dependencies: [
+		"Conv",
+		"Disk",
+	],
+
+	sources: [
+		"source/**/*.nira",
+	],
+
+	repositories: [
+		"..",
+	],
+)

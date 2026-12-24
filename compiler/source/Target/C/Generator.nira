@@ -513,6 +513,12 @@ class _CGen {
 		return t is UnitType && t.symbol == "Any"
 	}
 
+	func isNullType(t Type?) Bool {
+		if t == null { return false }
+		if t is ParenType { return isNullType(t.inner) }
+		return t is UnitType && t.symbol == "Null"
+	}
+
 	func unwrapUnionType(t Type?) UnionType? {
 		if t == null { return null }
 		if t is ParenType { return unwrapUnionType(t.inner) }
@@ -2943,7 +2949,7 @@ class _CGen {
 	}
 
 	func tryEmitConstScalarInit(dv Node?, dt Type?) (ok Bool, cExpr String) {
-		if dv == null { return (ok: false, cExpr: "") }
+		if dv == null || isAnyType(dt) { return (ok: false, cExpr: "") }
 		if dv is IntLiteral {
 			return (ok: true, cExpr: "\{dv.value}LL")
 		}
@@ -3774,6 +3780,7 @@ class _CGen {
 	func emitNarrowedValue(declT Type?, exprT Type?, rawExpr String) String {
 		if declT == null || exprT == null { return rawExpr }
 		if isAnyType(declT) && !isAnyType(exprT) {
+			if isNullType(exprT) { return "NULL" }
 			var am = ensureAnyType(exprT)
 			return "NryAnyUnbox_\{am}(\{rawExpr})"
 		}
@@ -3947,6 +3954,9 @@ class _CGen {
 	func wrapAssignValue(targetType Type?, valNode Node?, valExpr String) String {
 		if targetType == null || valNode == null { return valExpr }
 		if isAnyType(targetType) && valNode.type != null && !isAnyType(valNode.type) {
+			if valNode is NullLiteral || isNullType(valNode.type) {
+				return "((Nr_Any){0})"
+			}
 			var am = ensureAnyType(valNode.type)
 			return "NryAnyBox_\{am}(\{valExpr})"
 		}
@@ -4231,6 +4241,9 @@ class _CGen {
 			var targetT = expr.typeLiteral.type
 			var targetM = resolveClassMangledFromType(targetT, curModulePath)
 			if isAnyType(expr.expr.type) && targetT != null {
+				if isNullType(targetT) {
+					return "((\{emitExpr(expr.expr)}).tag == NULL)"
+				}
 				var am = ensureAnyType(targetT)
 				if classTable.has(targetM) || targetM == "Nr_Error" {
 					return "NrxAnyIsClass(\{emitExpr(expr.expr)}, &NryAnyT_\{am}, &Nrti_\{targetM})"
@@ -4264,10 +4277,12 @@ class _CGen {
 			return "(\{objE} != NULL && NrxIsSubclass(((NrxObject*)\{objE})->type_info, &Nrti_\{targetM}))"
 		} else if expr is TypeCast {
 			if isAnyType(expr.expr.type) && expr.type != null && !isAnyType(expr.type) {
+				if isNullType(expr.type) { return "NULL" }
 				var am = ensureAnyType(expr.type)
 				return "NryAnyUnbox_\{am}(\{emitExpr(expr.expr)})"
 			}
 			if isAnyType(expr.type) && expr.expr.type != null && !isAnyType(expr.expr.type) {
+				if expr.expr is NullLiteral || isNullType(expr.expr.type) { return "((Nr_Any){0})" }
 				var am = ensureAnyType(expr.expr.type)
 				return "NryAnyBox_\{am}(\{emitExpr(expr.expr)})"
 			}
@@ -4305,6 +4320,11 @@ class _CGen {
 					var weakSide Node = if expr.right is NullLiteral: expr.left else: expr.right
 					var alive = "NrxWeakIsAlive(\{emitExpr(weakSide)})"
 					return if expr.op == Op.equal: "(!\{alive})" else: alive
+				}
+				if (isNullType(expr.right.type) && isAnyType(expr.left.type)) || (isNullType(expr.left.type) && isAnyType(expr.right.type)) {
+					var anySide Node = if isNullType(expr.right.type): expr.left else: expr.right
+					var cmp = if expr.op == Op.equal: "==" else: "!="
+					return "((\{emitExpr(anySide)}).tag \{cmp} NULL)"
 				}
 				var lu = unwrapUnionType(expr.left.type)
 				var ru = unwrapUnionType(expr.right.type)

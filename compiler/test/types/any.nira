@@ -26,7 +26,30 @@ struct Pair {
 	}
 }
 
+class AnyHolder {
+	var v Any
+	create() {}
+}
+
 func main() {
+	var def Any
+	assertTrue(def == null, "default Any == null")
+	assertTrue(def is Null, "default Any is Null")
+
+	var nulled Any = null
+	assertTrue(nulled == null, "explicit null Any == null")
+	assertTrue(nulled is Null, "explicit null Any is Null")
+
+	var holder = AnyHolder()
+	assertTrue(holder.v == null, "Any field defaults to null")
+	assertTrue(holder.v is Null, "Any field is Null")
+
+	var s Any = "POST"
+	assertTrue(s != null, "non-null Any != null")
+	assertTrue(s is String && s == "POST", "narrowed Any == String")
+	s = null
+	assertTrue(s == null && s is Null, "reassigned Any == null")
+
 	var a Any = 10
 	assertTrue(a is Int, "a is Int")
 	if a is Int {

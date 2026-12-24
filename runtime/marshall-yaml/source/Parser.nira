@@ -1,0 +1,1416 @@
+import Conv
+import Disk
+
+class YamlError: Error {
+	var offset Int
+	var line Int
+	var column Int
+
+	create(message String, offset Int = -1, line Int = 1, column Int = 1) {
+		self.message = message
+		self.offset = offset
+		self.line = line
+		self.column = column
+	}
+}
+
+class _YamlParser {
+	var _input String
+	var _pos Int
+	var _line Int
+	var _col Int
+	var _anchors [String: Any]
+
+	create(input String) {
+		_input = input
+		_pos = 0
+		_line = 1
+		_col = 1
+		_anchors = [:]
+		# Strip UTF-8 BOM if present
+		if _input.count >= 3 {
+			if (_input[0] as Int) == 0xEF && (_input[1] as Int) == 0xBB && (_input[2] as Int) == 0xBF {
+				_pos = 3
+			}
+		}
+	}
+
+	func _isAtEnd() Bool {
+		return _pos >= _input.count
+	}
+
+	func _peek() Byte {
+		if _pos >= _input.count { return 0 }
+		return _input[_pos]
+	}
+
+	func _peekAt(offset Int) Byte {
+		var idx = _pos + offset
+		if idx < 0 || idx >= _input.count { return 0 }
+		return _input[idx]
+	}
+
+	func _advance() Byte {
+		var b = _input[_pos]
+		_pos += 1
+		if b == '\n' {
+			_line += 1
+			_col = 1
+		} else {
+			_col += 1
+		}
+		return b
+	}
+
+	func _advanceN(n Int) {
+		var i = 0
+		while i < n && !_isAtEnd() {
+			_advance()
+			i += 1
+		}
+	}
+
+	func _fail(msg String) YamlError {
+		return YamlError("YAML parse error at line \{_line}, column \{_col}: \{msg}", _pos, _line, _col)
+	}
+
+	func _isSpaceOrTab(b Byte) Bool {
+		return b == ' ' || b == '\t'
+	}
+
+	func _isLineBreak(b Byte) Bool {
+		return b == '\n' || b == '\r'
+	}
+
+	func _isWhitespace(b Byte) Bool {
+		return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+	}
+
+	func _isFlowIndicator(b Byte) Bool {
+		return b == '[' || b == ']' || b == '{' || b == '}' || b == ','
+	}
+
+	func _skipHorizontalSpaces() {
+		while !_isAtEnd() && _peek() == ' ' {
+			_advance()
+		}
+	}
+
+	func _skipHorizontalWhitespace() {
+		while !_isAtEnd() && _isSpaceOrTab(_peek()) {
+			_advance()
+		}
+	}
+
+	func _consumeLineBreak() Bool {
+		if _isAtEnd() { return false }
+		if _peek() == '\r' {
+			_advance()
+			if !_isAtEnd() && _peek() == '\n' {
+				_advance()
+			}
+			return true
+		}
+		if _peek() == '\n' {
+			_advance()
+			return true
+		}
+		return false
+	}
+
+	func _skipToEol() {
+		while !_isAtEnd() && !_isLineBreak(_peek()) {
+			_advance()
+		}
+	}
+
+	func _skipCommentAndEol() {
+		_skipHorizontalWhitespace()
+		if !_isAtEnd() && _peek() == '#' {
+			_skipToEol()
+		}
+	}
+
+	func _skipBlankLinesAndComments() {
+		while !_isAtEnd() {
+			var savedPos = _pos
+			var savedLine = _line
+			var savedCol = _col
+
+			_skipHorizontalWhitespace()
+			if _isAtEnd() {
+				break
+			}
+			if _peek() == '#' {
+				_skipToEol()
+				_consumeLineBreak()
+				continue
+			}
+			if _consumeLineBreak() {
+				continue
+			}
+			# Non-empty content line; restore to start of line if we only skipped spaces
+			_pos = savedPos
+			_line = savedLine
+			_col = savedCol
+			break
+		}
+	}
+
+	func _currentLineIndent() Int {
+		# Assumes _col == 1 or called at start of line; counts leading spaces from current _pos
+		var i = 0
+		while _pos + i < _input.count && _input[_pos + i] == ' ' {
+			i += 1
+		}
+		return i
+	}
+
+	func _isDocMarkerAt(pos Int, marker String) Bool {
+		if pos + marker.count > _input.count { return false }
+		var i = 0
+		while i < marker.count {
+			if _input[pos + i] != marker[i] { return false }
+			i += 1
+		}
+		var nextPos = pos + marker.count
+		if nextPos >= _input.count { return true }
+		var next = _input[nextPos]
+		return _isWhitespace(next)
+	}
+
+	func _isAtDocStart() Bool {
+		return _col == 1 && _isDocMarkerAt(_pos, "---")
+	}
+
+	func _isAtDocEnd() Bool {
+		return _col == 1 && _isDocMarkerAt(_pos, "...")
+	}
+
+	func _skipDirectives() {
+		while !_isAtEnd() {
+			_skipBlankLinesAndComments()
+			if _isAtEnd() { break }
+			if _col == 1 && _peek() == '%' {
+				_skipToEol()
+				_consumeLineBreak()
+				continue
+			}
+			break
+		}
+	}
+
+	func _skipFlowWhitespace() {
+		while !_isAtEnd() {
+			var b = _peek()
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+				_advance()
+			} else if b == '#' {
+				_skipToEol()
+			} else {
+				break
+			}
+		}
+	}
+
+	func parse() Any! {
+		_skipDirectives()
+		if _isAtEnd() {
+			var v Any = null
+			return v
+		}
+		if _isAtDocStart() {
+			_advanceN(3)
+			_skipHorizontalWhitespace()
+			if _peek() == '#' {
+				_skipToEol()
+			}
+			if _isLineBreak(_peek()) {
+				_consumeLineBreak()
+			}
+		}
+		_skipBlankLinesAndComments()
+		if _isAtEnd() || _isAtDocEnd() || _isAtDocStart() {
+			var v Any = null
+			return v
+		}
+		var doc = _parseNode(0, false)!
+		_skipBlankLinesAndComments()
+		if _isAtDocEnd() {
+			_advanceN(3)
+			_skipCommentAndEol()
+		}
+		return doc
+	}
+
+	func parseAll() [Any]! {
+		var docs [Any] = []
+		while !_isAtEnd() {
+			_skipDirectives()
+			if _isAtEnd() { break }
+
+			var hadDocStart = false
+			if _isAtDocStart() {
+				hadDocStart = true
+				_advanceN(3)
+				_skipHorizontalWhitespace()
+				if _peek() == '#' {
+					_skipToEol()
+				}
+				if _isLineBreak(_peek()) {
+					_consumeLineBreak()
+				}
+			}
+
+			_skipBlankLinesAndComments()
+			if _isAtEnd() {
+				if hadDocStart {
+					var emptyDoc Any = null
+					docs.append(emptyDoc)
+				}
+				break
+			}
+			if _isAtDocEnd() {
+				if hadDocStart {
+					var emptyDoc Any = null
+					docs.append(emptyDoc)
+				}
+				_advanceN(3)
+				_skipCommentAndEol()
+				_consumeLineBreak()
+				continue
+			}
+			if _isAtDocStart() {
+				if hadDocStart {
+					var emptyDoc Any = null
+					docs.append(emptyDoc)
+				}
+				continue
+			}
+
+			var doc = _parseNode(0, false)!
+			docs.append(doc)
+			_skipBlankLinesAndComments()
+			if _isAtDocEnd() {
+				_advanceN(3)
+				_skipCommentAndEol()
+				_consumeLineBreak()
+			}
+		}
+		if docs.count == 0 {
+			var emptyDoc Any = null
+			docs.append(emptyDoc)
+		}
+		return docs
+	}
+
+	func _parseWord() String {
+		var start = _pos
+		while !_isAtEnd() {
+			var b = _peek()
+			if _isWhitespace(b) || _isFlowIndicator(b) {
+				break
+			}
+			_advance()
+		}
+		return _input.slice(start, _pos - start)
+	}
+
+	func _parseNode(minIndent Int, inFlow Bool) Any! {
+		if inFlow {
+			_skipFlowWhitespace()
+		} else {
+			_skipBlankLinesAndComments()
+		}
+
+		if _isAtEnd() {
+			var v Any = null
+			return v
+		}
+
+		var anchorName = ""
+		var tagName = ""
+
+		# Parse optional anchor (&name) and/or tag (!tag / !!tag) in any order
+		while !_isAtEnd() {
+			if inFlow {
+				_skipFlowWhitespace()
+			} else {
+				_skipHorizontalWhitespace()
+			}
+			var b = _peek()
+			if b == '&' && anchorName == "" {
+				_advance()
+				anchorName = _parseWord()
+				if anchorName == "" {
+					return _fail("empty anchor name")
+				}
+				continue
+			}
+			if b == '!' && tagName == "" {
+				tagName = _parseWord()
+				continue
+			}
+			break
+		}
+
+		if inFlow {
+			_skipFlowWhitespace()
+		} else {
+			_skipHorizontalWhitespace()
+		}
+
+		var val Any = null
+		if _isAtEnd() {
+			val = null
+		} else if !inFlow && (_isLineBreak(_peek()) || _peek() == '#') {
+			# Check if nested block follows on next line
+			var savedPos = _pos
+			var savedLine = _line
+			var savedCol = _col
+			_skipCommentAndEol()
+			_consumeLineBreak()
+			_skipBlankLinesAndComments()
+
+			if _isAtEnd() || _isAtDocStart() || _isAtDocEnd() {
+				val = null
+			} else {
+				var nextIndent = _currentLineIndent()
+				var nextFirst = _peekAt(nextIndent)
+				if nextIndent > minIndent || (nextIndent == minIndent && nextFirst == '-' && _isSeqIndicatorAt(_pos + nextIndent)) {
+					val = _parseNode(minIndent, false)!
+				} else {
+					_pos = savedPos
+					_line = savedLine
+					_col = savedCol
+					val = null
+				}
+			}
+		} else {
+			var b = _peek()
+			if b == '*' {
+				_advance()
+				var alias = _parseWord()
+				if alias == "" {
+					return _fail("empty alias name")
+				}
+				if !_anchors.has(alias) {
+					return _fail("unknown alias '\{alias}'")
+				}
+				val = _anchors[alias]
+			} else if b == '[' {
+				val = _parseFlowSequence()!
+			} else if b == '{' {
+				val = _parseFlowMapping()!
+			} else if b == '"' {
+				var s = _parseDoubleQuoted(inFlow)!
+				if tagName == "!!int" || tagName == "!!float" || tagName == "!!bool" || tagName == "!!null" {
+					val = _resolvePlainScalar(s, tagName)!
+				} else {
+					var sv Any = s
+					val = sv
+				}
+			} else if b == '\'' {
+				var s = _parseSingleQuoted(inFlow)!
+				if tagName == "!!int" || tagName == "!!float" || tagName == "!!bool" || tagName == "!!null" {
+					val = _resolvePlainScalar(s, tagName)!
+				} else {
+					var sv Any = s
+					val = sv
+				}
+			} else if !inFlow && (b == '|' || b == '>') {
+				var s = _parseBlockScalar(minIndent)!
+				var sv Any = s
+				val = sv
+			} else if !inFlow && _isSeqIndicatorAt(_pos) {
+				val = _parseBlockSequence(_col - 1)!
+			} else if !inFlow && b == '?' && (_pos + 1 >= _input.count || _isWhitespace(_peekAt(1))) {
+				val = _parseBlockMapping(_col - 1)!
+			} else if !inFlow && _looksLikeBlockMappingEntry() {
+				val = _parseBlockMapping(_col - 1)!
+			} else {
+				var raw = _parsePlainScalar(minIndent, inFlow, false)!
+				val = _resolvePlainScalar(raw, tagName)!
+			}
+		}
+
+		if anchorName != "" {
+			_anchors[anchorName] = val
+		}
+		return val
+	}
+
+	func _isSeqIndicatorAt(pos Int) Bool {
+		if pos >= _input.count || _input[pos] != '-' {
+			return false
+		}
+		if pos + 1 >= _input.count { return true }
+		var next = _input[pos + 1]
+		return _isWhitespace(next)
+	}
+
+	func _looksLikeBlockMappingEntry() Bool {
+		# Scan current line from _pos to see if there is a plain key followed by ':' + space/EOL/EOF
+		var i = _pos
+		var inSingle = false
+		var inDouble = false
+		while i < _input.count {
+			var b = _input[i]
+			if _isLineBreak(b) {
+				return false
+			}
+			if inSingle {
+				if b == '\'' {
+					if i + 1 < _input.count && _input[i + 1] == '\'' {
+						i += 2
+						continue
+					}
+					inSingle = false
+				}
+				i += 1
+				continue
+			}
+			if inDouble {
+				if b == '\\' {
+					i += 2
+					continue
+				}
+				if b == '"' {
+					inDouble = false
+				}
+				i += 1
+				continue
+			}
+			if b == '\'' {
+				inSingle = true
+				i += 1
+				continue
+			}
+			if b == '"' {
+				inDouble = true
+				i += 1
+				continue
+			}
+			if b == '#' && i > _pos && _isSpaceOrTab(_input[i - 1]) {
+				return false
+			}
+			if b == ':' {
+				if i + 1 >= _input.count || _isWhitespace(_input[i + 1]) {
+					return true
+				}
+			}
+			if b == '[' || b == '{' {
+				return false
+			}
+			i += 1
+		}
+		return false
+	}
+
+	func _parseBlockSequence(seqIndent Int) Any! {
+		var items [Any] = []
+		while !_isAtEnd() {
+			_skipBlankLinesAndComments()
+			if _isAtEnd() || _isAtDocStart() || _isAtDocEnd() {
+				break
+			}
+			var indent = _currentLineIndent()
+			if indent < seqIndent {
+				break
+			}
+			if indent > seqIndent {
+				return _fail("unexpected indentation in block sequence")
+			}
+			if !_isSeqIndicatorAt(_pos + indent) {
+				break
+			}
+
+			_advanceN(indent + 1) # skip indent + '-'
+			_skipHorizontalWhitespace()
+
+			if _isAtEnd() || _isLineBreak(_peek()) || _peek() == '#' {
+				_skipCommentAndEol()
+				_consumeLineBreak()
+				_skipBlankLinesAndComments()
+				if _isAtEnd() || _isAtDocStart() || _isAtDocEnd() {
+					var emptyItem Any = null
+					items.append(emptyItem)
+					continue
+				}
+				var nextIndent = _currentLineIndent()
+				if nextIndent > seqIndent {
+					var item = _parseNode(seqIndent, false)!
+					items.append(item)
+				} else {
+					var emptyItem Any = null
+					items.append(emptyItem)
+				}
+			} else {
+				# Inline content after '- '
+				var itemIndent = _col - 1
+				var item = _parseNode(itemIndent, false)!
+				items.append(item)
+				_skipCommentAndEol()
+				_consumeLineBreak()
+			}
+		}
+		var v Any = items
+		return v
+	}
+
+	func _mergeInto(target [String: Any], source Any)! {
+		if source is [String: Any] {
+			var keys = source.keys
+			var i = 0
+			while i < keys.count {
+				var k = keys[i]
+				if !target.has(k) {
+					target[k] = source[k]
+				}
+				i += 1
+			}
+			return
+		}
+		if source is [Any] {
+			var i = 0
+			while i < source.count {
+				_mergeInto(target, source[i])!
+				i += 1
+			}
+			return
+		}
+		return _fail("merge key '<<' requires a mapping or sequence of mappings")
+	}
+
+	func _anyToKeyString(v Any) String {
+		if v is String { return v }
+		if v is Int { return "\{v}" }
+		if v is Float { return "\{v}" }
+		if v is Bool { return if v: "true" else: "false" }
+		if v is Null { return "null" }
+		return ""
+	}
+
+	func _parseMappingKey() String! {
+		_skipHorizontalWhitespace()
+		var b = _peek()
+		if b == '"' {
+			return _parseDoubleQuoted(false)!
+		}
+		if b == '\'' {
+			return _parseSingleQuoted(false)!
+		}
+		return _parsePlainScalar(0, false, true)!
+	}
+
+	func _parseBlockMapping(mapIndent Int) Any! {
+		var map [String: Any] = [:]
+		var pendingMerges [Any] = []
+		var first = true
+
+		while !_isAtEnd() {
+			if !first {
+				_skipBlankLinesAndComments()
+				if _isAtEnd() || _isAtDocStart() || _isAtDocEnd() {
+					break
+				}
+				var indent = _currentLineIndent()
+				if indent < mapIndent {
+					break
+				}
+				if indent > mapIndent {
+					return _fail("unexpected indentation in block mapping")
+				}
+				_advanceN(indent)
+			}
+			first = false
+
+			if _isAtEnd() || _isAtDocStart() || _isAtDocEnd() {
+				break
+			}
+
+			var key = ""
+			if _peek() == '?' && (_pos + 1 >= _input.count || _isWhitespace(_peekAt(1))) {
+				# Explicit key '? ...'
+				_advance()
+				_skipHorizontalWhitespace()
+				var keyVal = _parseNode(mapIndent, false)!
+				key = _anyToKeyString(keyVal)
+				_skipBlankLinesAndComments()
+				var colonIndent = _currentLineIndent()
+				if colonIndent != mapIndent || _peekAt(colonIndent) != ':' {
+					return _fail("expected ':' for explicit mapping key")
+				}
+				_advanceN(colonIndent + 1)
+			} else {
+				if _isSeqIndicatorAt(_pos) {
+					break
+				}
+				key = _parseMappingKey()!
+				_skipHorizontalWhitespace()
+				if _isAtEnd() || _peek() != ':' {
+					return _fail("expected ':' after mapping key '\{key}'")
+				}
+				_advance() # consume ':'
+			}
+
+			_skipHorizontalWhitespace()
+			var val Any = null
+			if _isAtEnd() || _isLineBreak(_peek()) || _peek() == '#' {
+				_skipCommentAndEol()
+				_consumeLineBreak()
+				_skipBlankLinesAndComments()
+				if !_isAtEnd() && !_isAtDocStart() && !_isAtDocEnd() {
+					var nextIndent = _currentLineIndent()
+					var nextFirst = _peekAt(nextIndent)
+					if nextIndent > mapIndent || (nextIndent == mapIndent && nextFirst == '-' && _isSeqIndicatorAt(_pos + nextIndent)) {
+						val = _parseNode(mapIndent, false)!
+					}
+				}
+			} else {
+				val = _parseNode(mapIndent, false)!
+				_skipCommentAndEol()
+				_consumeLineBreak()
+			}
+
+			if key == "<<" {
+				pendingMerges.append(val)
+			} else {
+				map[key] = val
+			}
+		}
+
+		var mi = 0
+		while mi < pendingMerges.count {
+			_mergeInto(map, pendingMerges[mi])!
+			mi += 1
+		}
+
+		var v Any = map
+		return v
+	}
+
+	func _parseFlowSequence() Any! {
+		_advance() # consume '['
+		var items [Any] = []
+		_skipFlowWhitespace()
+		if !_isAtEnd() && _peek() == ']' {
+			_advance()
+			var v Any = items
+			return v
+		}
+
+		while !_isAtEnd() {
+			_skipFlowWhitespace()
+			if _peek() == ']' {
+				_advance()
+				var v Any = items
+				return v
+			}
+			var elem = _parseNode(0, true)!
+			items.append(elem)
+			_skipFlowWhitespace()
+			if _isAtEnd() {
+				return _fail("unterminated flow sequence '['")
+			}
+			var b = _peek()
+			if b == ']' {
+				_advance()
+				var v Any = items
+				return v
+			}
+			if b != ',' {
+				return _fail("expected ',' or ']' in flow sequence")
+			}
+			_advance()
+		}
+		return _fail("unterminated flow sequence '['")
+	}
+
+	func _parseFlowMapping() Any! {
+		_advance() # consume '{'
+		var map [String: Any] = [:]
+		_skipFlowWhitespace()
+		if !_isAtEnd() && _peek() == '}' {
+			_advance()
+			var v Any = map
+			return v
+		}
+
+		while !_isAtEnd() {
+			_skipFlowWhitespace()
+			if _peek() == '}' {
+				_advance()
+				var v Any = map
+				return v
+			}
+
+			var key = ""
+			var b = _peek()
+			if b == '"' {
+				key = _parseDoubleQuoted(true)!
+			} else if b == '\'' {
+				key = _parseSingleQuoted(true)!
+			} else {
+				key = _parsePlainScalar(0, true, true)!
+			}
+
+			_skipFlowWhitespace()
+			var val Any = null
+			if !_isAtEnd() && _peek() == ':' {
+				_advance()
+				_skipFlowWhitespace()
+				if !_isAtEnd() && _peek() != ',' && _peek() != '}' {
+					val = _parseNode(0, true)!
+				}
+			}
+			map[key] = val
+
+			_skipFlowWhitespace()
+			if _isAtEnd() {
+				return _fail("unterminated flow mapping '{'")
+			}
+			var next = _peek()
+			if next == '}' {
+				_advance()
+				var v Any = map
+				return v
+			}
+			if next != ',' {
+				return _fail("expected ',' or '}' in flow mapping")
+			}
+			_advance()
+		}
+		return _fail("unterminated flow mapping '{'")
+	}
+
+	func _parseHexDigit(b Byte) Int! {
+		if b >= '0' && b <= '9' { return (b as Int) - ('0' as Int) }
+		if b >= 'a' && b <= 'f' { return 10 + (b as Int) - ('a' as Int) }
+		if b >= 'A' && b <= 'F' { return 10 + (b as Int) - ('A' as Int) }
+		return _fail("invalid hex digit in escape sequence")
+	}
+
+	func _appendUtf8(out [Byte], code Int) {
+		if code <= 127 {
+			out.append(code as Byte)
+		} else if code <= 2047 {
+			out.append((192 | (code >> 6)) as Byte)
+			out.append((128 | (code & 63)) as Byte)
+		} else if code <= 65535 {
+			out.append((224 | (code >> 12)) as Byte)
+			out.append((128 | ((code >> 6) & 63)) as Byte)
+			out.append((128 | (code & 63)) as Byte)
+		} else {
+			out.append((240 | (code >> 18)) as Byte)
+			out.append((128 | ((code >> 12) & 63)) as Byte)
+			out.append((128 | ((code >> 6) & 63)) as Byte)
+			out.append((128 | (code & 63)) as Byte)
+		}
+	}
+
+	func _parseDoubleQuoted(inFlow Bool) String! {
+		_advance() # consume opening '"'
+		var out [Byte] = []
+		while !_isAtEnd() {
+			var b = _advance()
+			if b == '"' {
+				return String.fromBytes(out)!
+			}
+			if b == '\\' {
+				if _isAtEnd() {
+					return _fail("unterminated escape sequence in double-quoted string")
+				}
+				if _isLineBreak(_peek()) {
+					# Line continuation: skip line break and leading spaces/tabs on next line
+					_consumeLineBreak()
+					_skipHorizontalWhitespace()
+					continue
+				}
+				var esc = _advance()
+				if esc == '"' {
+					out.append('"' as Byte)
+				} else if esc == '\\' {
+					out.append('\\' as Byte)
+				} else if esc == '/' {
+					out.append('/' as Byte)
+				} else if esc == '0' {
+					out.append(0 as Byte)
+				} else if esc == 'a' {
+					out.append(7 as Byte)
+				} else if esc == 'b' {
+					out.append(8 as Byte)
+				} else if esc == 't' || esc == '\t' {
+					out.append('\t' as Byte)
+				} else if esc == 'n' {
+					out.append('\n' as Byte)
+				} else if esc == 'v' {
+					out.append(11 as Byte)
+				} else if esc == 'f' {
+					out.append(12 as Byte)
+				} else if esc == 'r' {
+					out.append('\r' as Byte)
+				} else if esc == 'e' {
+					out.append(27 as Byte)
+				} else if esc == ' ' {
+					out.append(' ' as Byte)
+				} else if esc == 'N' {
+					_appendUtf8(out, 0x85)
+				} else if esc == '_' {
+					_appendUtf8(out, 0xA0)
+				} else if esc == 'x' {
+					if _pos + 2 > _input.count {
+						return _fail("incomplete \\x escape")
+					}
+					var d0 = _parseHexDigit(_advance())!
+					var d1 = _parseHexDigit(_advance())!
+					_appendUtf8(out, (d0 << 4) | d1)
+				} else if esc == 'u' {
+					if _pos + 4 > _input.count {
+						return _fail("incomplete \\u escape")
+					}
+					var code = 0
+					var k = 0
+					while k < 4 {
+						code = (code << 4) | _parseHexDigit(_advance())!
+						k += 1
+					}
+					_appendUtf8(out, code)
+				} else if esc == 'U' {
+					if _pos + 8 > _input.count {
+						return _fail("incomplete \\U escape")
+					}
+					var code = 0
+					var k = 0
+					while k < 8 {
+						code = (code << 4) | _parseHexDigit(_advance())!
+						k += 1
+					}
+					_appendUtf8(out, code)
+				} else {
+					return _fail("unknown escape sequence")
+				}
+			} else if b == '\r' || b == '\n' {
+				if b == '\r' && !_isAtEnd() && _peek() == '\n' {
+					_advance()
+				}
+				# Fold multi-line quoted string
+				var blankLines = 0
+				while !_isAtEnd() {
+					_skipHorizontalWhitespace()
+					if _consumeLineBreak() {
+						blankLines += 1
+					} else {
+						break
+					}
+				}
+				if blankLines == 0 {
+					out.append(' ' as Byte)
+				} else {
+					var bi = 0
+					while bi < blankLines {
+						out.append('\n' as Byte)
+						bi += 1
+					}
+				}
+			} else {
+				out.append(b)
+			}
+		}
+		return _fail("unterminated double-quoted string")
+	}
+
+	func _parseSingleQuoted(inFlow Bool) String! {
+		_advance() # consume opening '\''
+		var out [Byte] = []
+		while !_isAtEnd() {
+			var b = _advance()
+			if b == '\'' {
+				if !_isAtEnd() && _peek() == '\'' {
+					_advance()
+					out.append('\'' as Byte)
+					continue
+				}
+				return String.fromBytes(out)!
+			}
+			if b == '\r' || b == '\n' {
+				if b == '\r' && !_isAtEnd() && _peek() == '\n' {
+					_advance()
+				}
+				var blankLines = 0
+				while !_isAtEnd() {
+					_skipHorizontalWhitespace()
+					if _consumeLineBreak() {
+						blankLines += 1
+					} else {
+						break
+					}
+				}
+				if blankLines == 0 {
+					out.append(' ' as Byte)
+				} else {
+					var bi = 0
+					while bi < blankLines {
+						out.append('\n' as Byte)
+						bi += 1
+					}
+				}
+			} else {
+				out.append(b)
+			}
+		}
+		return _fail("unterminated single-quoted string")
+	}
+
+	func _parseBlockScalar(parentIndent Int) String! {
+		var style = _advance() # '|' or '>'
+		var chomp = 0 # 0 = clip, -1 = strip ('-'), 1 = keep ('+')
+		var explicitIndent = 0
+
+		while !_isAtEnd() && !_isLineBreak(_peek()) && _peek() != '#' {
+			var b = _advance()
+			if b == '-' {
+				chomp = -1
+			} else if b == '+' {
+				chomp = 1
+			} else if b >= '1' && b <= '9' {
+				explicitIndent = (b as Int) - ('0' as Int)
+			} else if _isSpaceOrTab(b) {
+				# trailing spaces before comment/EOL
+			} else {
+				return _fail("invalid block scalar header")
+			}
+		}
+		_skipCommentAndEol()
+		_consumeLineBreak()
+
+		var lines [String] = []
+		var contentIndent = -1
+		if explicitIndent > 0 {
+			contentIndent = parentIndent + explicitIndent
+		}
+
+		while !_isAtEnd() {
+			if _isAtDocStart() || _isAtDocEnd() {
+				break
+			}
+			var lineStart = _pos
+			var spaces = _currentLineIndent()
+			var nextChar = _peekAt(spaces)
+
+			if nextChar == 0 || _isLineBreak(nextChar) {
+				# Blank line
+				_advanceN(spaces)
+				_consumeLineBreak()
+				lines.append("")
+				continue
+			}
+
+			if contentIndent < 0 {
+				if spaces <= parentIndent {
+					break
+				}
+				contentIndent = spaces
+			} else if spaces < contentIndent {
+				break
+			}
+
+			_advanceN(contentIndent)
+			var textStart = _pos
+			_skipToEol()
+			var lineText = _input.slice(textStart, _pos - textStart)
+			_consumeLineBreak()
+			lines.append(lineText)
+		}
+
+		# Count trailing empty lines
+		var lastNonEmpty = lines.count - 1
+		while lastNonEmpty >= 0 && lines[lastNonEmpty] == "" {
+			lastNonEmpty -= 1
+		}
+
+		if lastNonEmpty < 0 {
+			# All blank lines
+			if chomp == 1 {
+				var out = ""
+				var i = 0
+				while i < lines.count {
+					out.append("\n")
+					i += 1
+				}
+				return out
+			}
+			return ""
+		}
+
+		var out = ""
+		if style == '|' {
+			var i = 0
+			while i <= lastNonEmpty {
+				if i > 0 { out.append("\n") }
+				out.append(lines[i])
+				i += 1
+			}
+		} else {
+			# Folded '>'
+			var i = 0
+			var prevWasMoreIndented = false
+			while i <= lastNonEmpty {
+				var line = lines[i]
+				var isMoreIndented = line.count > 0 && (line[0] == ' ' || line[0] == '\t')
+				if i == 0 {
+					out.append(line)
+				} else if line == "" {
+					out.append("\n")
+				} else if lines[i - 1] == "" {
+					out.append("\n")
+					out.append(line)
+				} else if isMoreIndented || prevWasMoreIndented {
+					out.append("\n")
+					out.append(line)
+				} else {
+					out.append(" ")
+					out.append(line)
+				}
+				prevWasMoreIndented = isMoreIndented
+				i += 1
+			}
+		}
+
+		if chomp == 0 {
+			out.append("\n")
+		} else if chomp == 1 {
+			var trailingCount = lines.count - 1 - lastNonEmpty
+			var ti = 0
+			while ti <= trailingCount {
+				out.append("\n")
+				ti += 1
+			}
+		}
+		return out
+	}
+
+	func _trimTrailingSpaces(s String) String {
+		var end = s.count
+		while end > 0 && _isSpaceOrTab(s[end - 1]) {
+			end -= 1
+		}
+		return s.slice(0, end)
+	}
+
+	func _parsePlainScalar(minIndent Int, inFlow Bool, isKey Bool) String! {
+		var out = ""
+		var firstLine = true
+
+		while !_isAtEnd() {
+			var lineStart = _pos
+			while !_isAtEnd() {
+				var b = _peek()
+				if _isLineBreak(b) {
+					break
+				}
+				if b == '#' && _pos > lineStart && _isSpaceOrTab(_input[_pos - 1]) {
+					break
+				}
+				if b == ':' {
+					var next = _peekAt(1)
+					if next == 0 || _isWhitespace(next) || (inFlow && _isFlowIndicator(next)) {
+						break
+					}
+				}
+				if inFlow && _isFlowIndicator(b) {
+					break
+				}
+				_advance()
+			}
+
+			var chunk = _trimTrailingSpaces(_input.slice(lineStart, _pos - lineStart))
+			if firstLine {
+				out = chunk
+				firstLine = false
+			} else if chunk != "" {
+				out.append(" ")
+				out.append(chunk)
+			}
+
+			if isKey || inFlow || _isAtEnd() || !_isLineBreak(_peek()) {
+				break
+			}
+
+			# Check for plain scalar multi-line continuation
+			var savedPos = _pos
+			var savedLine = _line
+			var savedCol = _col
+			_consumeLineBreak()
+
+			var blankLines = 0
+			while !_isAtEnd() {
+				var sp = _currentLineIndent()
+				var ch = _peekAt(sp)
+				if ch == 0 || _isLineBreak(ch) {
+					_advanceN(sp)
+					_consumeLineBreak()
+					blankLines += 1
+					continue
+				}
+				break
+			}
+
+			if _isAtEnd() || _isAtDocStart() || _isAtDocEnd() {
+				_pos = savedPos
+				_line = savedLine
+				_col = savedCol
+				break
+			}
+
+			var nextIndent = _currentLineIndent()
+			var nextFirst = _peekAt(nextIndent)
+			if nextIndent <= minIndent || nextFirst == '#' || _isSeqIndicatorAt(_pos + nextIndent) {
+				_pos = savedPos
+				_line = savedLine
+				_col = savedCol
+				break
+			}
+
+			# Check if next line is a mapping key
+			var checkPos = _pos
+			_advanceN(nextIndent)
+			if _looksLikeBlockMappingEntry() {
+				_pos = savedPos
+				_line = savedLine
+				_col = savedCol
+				break
+			}
+			var bi = 0
+			while bi < blankLines {
+				out.append("\n")
+				bi += 1
+			}
+			if blankLines > 0 {
+				# Do not prepend extra space on next iteration if blankLines added \n
+				firstLine = true
+				var nextLineStart = _pos
+				while !_isAtEnd() && !_isLineBreak(_peek()) {
+					if _peek() == '#' && _pos > nextLineStart && _isSpaceOrTab(_input[_pos - 1]) {
+						break
+					}
+					_advance()
+				}
+				out.append(_trimTrailingSpaces(_input.slice(nextLineStart, _pos - nextLineStart)))
+				firstLine = false
+				if _isAtEnd() || !_isLineBreak(_peek()) {
+					break
+				}
+			}
+		}
+
+		return out
+	}
+
+	func _parseRadixInt(digits String, radix Int) Int! {
+		if digits.count == 0 {
+			return _fail("invalid integer literal")
+		}
+		var acc = 0
+		var i = 0
+		while i < digits.count {
+			var b = digits[i]
+			if b == '_' {
+				i += 1
+				continue
+			}
+			var d = -1
+			if b >= '0' && b <= '9' {
+				d = (b as Int) - ('0' as Int)
+			} else if b >= 'a' && b <= 'f' {
+				d = 10 + (b as Int) - ('a' as Int)
+			} else if b >= 'A' && b <= 'F' {
+				d = 10 + (b as Int) - ('A' as Int)
+			}
+			if d < 0 || d >= radix {
+				return _fail("invalid digit in integer literal")
+			}
+			acc = acc * radix + d
+			i += 1
+		}
+		return acc
+	}
+
+	func _isValidDecimalInt(s String) Bool {
+		var i = 0
+		if s.count == 0 { return false }
+		if s[0] == '+' || s[0] == '-' {
+			i = 1
+		}
+		if i >= s.count { return false }
+		var hasDigit = false
+		while i < s.count {
+			var b = s[i]
+			if b >= '0' && b <= '9' {
+				hasDigit = true
+			} else if b != '_' {
+				return false
+			}
+			i += 1
+		}
+		return hasDigit
+	}
+
+	func _stripUnderscores(s String) String {
+		var out [Byte] = []
+		var i = 0
+		while i < s.count {
+			if s[i] != '_' {
+				out.append(s[i])
+			}
+			i += 1
+		}
+		return String.fromBytes(out) or { s }
+	}
+
+	func _isValidFloat(s String) Bool {
+		if s.count == 0 { return false }
+		var i = 0
+		if s[0] == '+' || s[0] == '-' {
+			i = 1
+		}
+		if i >= s.count { return false }
+		var hasDigit = false
+		var hasDot = false
+		var hasExp = false
+		while i < s.count {
+			var b = s[i]
+			if b >= '0' && b <= '9' {
+				hasDigit = true
+			} else if b == '.' && !hasDot && !hasExp {
+				hasDot = true
+			} else if (b == 'e' || b == 'E') && !hasExp && hasDigit {
+				hasExp = true
+				if i + 1 < s.count && (s[i + 1] == '+' || s[i + 1] == '-') {
+					i += 1
+				}
+				if i + 1 >= s.count || s[i + 1] < '0' || s[i + 1] > '9' {
+					return false
+				}
+			} else if b != '_' {
+				return false
+			}
+			i += 1
+		}
+		return hasDigit && (hasDot || hasExp)
+	}
+
+	func _resolvePlainScalar(raw String, tag String) Any! {
+		if tag == "!!str" {
+			var v Any = raw
+			return v
+		}
+		if tag == "!!null" || raw == "" || raw == "~" || raw == "null" || raw == "Null" || raw == "NULL" {
+			var v Any = null
+			return v
+		}
+		if raw == "true" || raw == "True" || raw == "TRUE" {
+			var v Any = true
+			return v
+		}
+		if raw == "false" || raw == "False" || raw == "FALSE" {
+			var v Any = false
+			return v
+		}
+		if tag == "!!bool" {
+			return _fail("invalid !!bool scalar '\{raw}'")
+		}
+
+		# Special floats
+		if raw == ".inf" || raw == ".Inf" || raw == ".INF" || raw == "+.inf" || raw == "+.Inf" || raw == "+.INF" {
+			var v Any = 1.0 / 0.0
+			return v
+		}
+		if raw == "-.inf" || raw == "-.Inf" || raw == "-.INF" {
+			var v Any = -1.0 / 0.0
+			return v
+		}
+		if raw == ".nan" || raw == ".NaN" || raw == ".NAN" {
+			var v Any = 0.0 / 0.0
+			return v
+		}
+
+		# Radix integers: 0x..., 0o..., 0b...
+		var sign = 1
+		var num = raw
+		if num.count > 0 && (num[0] == '-' || num[0] == '+') {
+			if num[0] == '-' { sign = -1 }
+			num = num.slice(1, num.count - 1)
+		}
+		if num.startsWith("0x") || num.startsWith("0X") {
+			var parsed = _parseRadixInt(num.slice(2, num.count - 2), 16)!
+			var v Any = sign * parsed
+			return v
+		}
+		if num.startsWith("0o") || num.startsWith("0O") {
+			var parsed = _parseRadixInt(num.slice(2, num.count - 2), 8)!
+			var v Any = sign * parsed
+			return v
+		}
+		if num.startsWith("0b") || num.startsWith("0B") {
+			var parsed = _parseRadixInt(num.slice(2, num.count - 2), 2)!
+			var v Any = sign * parsed
+			return v
+		}
+
+		if _isValidDecimalInt(raw) {
+			var clean = _stripUnderscores(raw)
+			if tag == "!!float" {
+				var fv Any = Conv.parseFloat(clean)
+				return fv
+			}
+			var iv Any = Conv.parseInt(clean)
+			return iv
+		}
+
+		if _isValidFloat(raw) {
+			var clean = _stripUnderscores(raw)
+			var fv Any = Conv.parseFloat(clean)
+			return fv
+		}
+
+		if tag == "!!int" || tag == "!!float" {
+			return _fail("invalid numeric scalar '\{raw}'")
+		}
+
+		var sv Any = raw
+		return sv
+	}
+}
+
+func parse(input String) Any! {
+	var parser = _YamlParser(input)
+	return parser.parse()!
+}
+
+func parseAll(input String) [Any]! {
+	var parser = _YamlParser(input)
+	return parser.parseAll()!
+}
+
+func parseFile(path String) Any! {
+	if !Disk.existsSync(path) {
+		return YamlError("YAML file not found: \{path}")
+	}
+	var bytes = Disk.readFileSync(path)
+	var content = String.fromBytes(bytes) or {
+		return YamlError("invalid UTF-8 in YAML file: \{path}")
+	}
+	return parse(content)!
+}
+
+func parseFileAll(path String) [Any]! {
+	if !Disk.existsSync(path) {
+		return YamlError("YAML file not found: \{path}")
+	}
+	var bytes = Disk.readFileSync(path)
+	var content = String.fromBytes(bytes) or {
+		return YamlError("invalid UTF-8 in YAML file: \{path}")
+	}
+	return parseAll(content)!
+}

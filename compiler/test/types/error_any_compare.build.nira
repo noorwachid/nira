@@ -1,0 +1,15 @@
+func main() {
+	var x Any = "POST"
+	var y Any = "POST"
+	if x == "POST" {
+		print("bad")
+	}
+	if x != 10 {
+		print("bad")
+	}
+	if x == y {
+		print("bad")
+	}
+}
+
+main()

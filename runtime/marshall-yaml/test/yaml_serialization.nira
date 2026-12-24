@@ -1,0 +1,294 @@
+import Disk
+import Marshall.Yaml
+import TestSuite
+
+func testScalarsAndComments() {
+	var src = "%YAML 1.2\n"
+	src.append("---\n")
+	src.append("# leading comment\n")
+	src.append("nil1: null\n")
+	src.append("nil2: ~\n")
+	src.append("nil3:\n")
+	src.append("b1: true\n")
+	src.append("b2: False\n")
+	src.append("i1: 42\n")
+	src.append("i2: -17\n")
+	src.append("i3: 0x1A\n")
+	src.append("i4: 0o17\n")
+	src.append("i5: 0b1010\n")
+	src.append("i6: 1_000_000\n")
+	src.append("f1: 3.14\n")
+	src.append("f2: -2.5e2\n")
+	src.append("s1: hello world # inline comment\n")
+	src.append("s2: 'single ''quoted'' string'\n")
+	src.append("s3: \"double\\tquoted\\nline\\x25\"\n")
+	src.append("s4: !!str 123\n")
+	src.append("...\n")
+
+	var doc = parse(src) or {
+		fail("scalars parse: \{error.message}")
+		return
+	}
+	assertTrue(doc is [String: Any], "root is map")
+	if doc is [String: Any] {
+		assertTrue(doc["nil1"] is Null, "nil1 is null")
+		assertTrue(doc["nil2"] is Null, "nil2 is null")
+		assertTrue(doc["nil3"] is Null, "nil3 is null")
+
+		var b1 = doc["b1"]
+		assertTrue(b1 is Bool && b1 == true, "b1 == true")
+		var b2 = doc["b2"]
+		assertTrue(b2 is Bool && b2 == false, "b2 == false")
+
+		var i1 = doc["i1"]
+		assertTrue(i1 is Int && i1 == 42, "i1 == 42")
+		var i2 = doc["i2"]
+		assertTrue(i2 is Int && i2 == -17, "i2 == -17")
+		var i3 = doc["i3"]
+		assertTrue(i3 is Int && i3 == 26, "i3 == 26")
+		var i4 = doc["i4"]
+		assertTrue(i4 is Int && i4 == 15, "i4 == 15")
+		var i5 = doc["i5"]
+		assertTrue(i5 is Int && i5 == 10, "i5 == 10")
+		var i6 = doc["i6"]
+		assertTrue(i6 is Int && i6 == 1000000, "i6 == 1000000")
+
+		assertTrue(doc["f1"] is Float, "f1 is Float")
+		assertTrue(doc["f2"] is Float, "f2 is Float")
+
+		var s1 = doc["s1"]
+		assertTrue(s1 is String && s1 == "hello world", "s1 == hello world")
+		var s2 = doc["s2"]
+		assertTrue(s2 is String && s2 == "single 'quoted' string", "s2 single quotes")
+		var s3 = doc["s3"]
+		assertTrue(s3 is String && s3 == "double\tquoted\nline%", "s3 double quotes")
+		var s4 = doc["s4"]
+		assertTrue(s4 is String && s4 == "123", "s4 !!str 123")
+	}
+}
+
+func testNestedCollectionsAndFlow() {
+	var src = "server:\n"
+	src.append("  host: localhost\n")
+	src.append("  port: 8080\n")
+	src.append("  tags: [api, v2, \"prod\"]\n")
+	src.append("  limits: {cpu: 4, mem: 1024,}\n")
+	src.append("users:\n")
+	src.append("  - name: Alice\n")
+	src.append("    roles:\n")
+	src.append("      - admin\n")
+	src.append("      - dev\n")
+	src.append("  - name: Bob\n")
+	src.append("    roles: [viewer]\n")
+
+	var doc = parse(src) or {
+		fail("collections parse: \{error.message}")
+		return
+	}
+	assertTrue(doc is [String: Any], "root map")
+	if doc is [String: Any] {
+		var server = doc["server"]
+		assertTrue(server is [String: Any], "server is map")
+		if server is [String: Any] {
+			var host = server["host"]
+			assertTrue(host is String && host == "localhost", "server.host")
+			var port = server["port"]
+			assertTrue(port is Int && port == 8080, "server.port")
+			var tags = server["tags"]
+			assertTrue(tags is [Any] && tags.count == 3, "server.tags count")
+			var limits = server["limits"]
+			assertTrue(limits is [String: Any] && limits["cpu"] is Int, "server.limits.cpu")
+		}
+		var users = doc["users"]
+		assertTrue(users is [Any] && users.count == 2, "users count == 2")
+		if users is [Any] {
+			var u0 = users[0]
+			assertTrue(u0 is [String: Any], "users[0] is map")
+			if u0 is [String: Any] {
+				var name0 = u0["name"]
+				assertTrue(name0 is String && name0 == "Alice", "users[0].name")
+				var roles0 = u0["roles"]
+				assertTrue(roles0 is [Any] && roles0.count == 2, "users[0].roles count")
+			}
+		}
+	}
+
+	var composed = compose(doc) or {
+		fail("compose: \{error.message}")
+		return
+	}
+	var reparsed = parse(composed) or {
+		fail("reparse: \{error.message}")
+		return
+	}
+	assertTrue(reparsed is [String: Any], "reparsed is map")
+	if reparsed is [String: Any] {
+		var s2 = reparsed["server"]
+		assertTrue(s2 is [String: Any] && s2["port"] is Int, "roundtrip server.port")
+	}
+}
+
+func testBlockScalars() {
+	var src = "lit: |\n"
+	src.append("  line1\n")
+	src.append("  line2\n")
+	src.append("strip: |-\n")
+	src.append("  no newline\n")
+	src.append("fold: >\n")
+	src.append("  hello\n")
+	src.append("  world\n")
+	src.append("\n")
+	src.append("  next\n")
+
+	var doc = parse(src) or {
+		fail("block scalars parse: \{error.message}")
+		return
+	}
+	if doc is [String: Any] {
+		var lit = doc["lit"]
+		assertTrue(lit is String && lit == "line1\nline2\n", "literal clip")
+		var strip = doc["strip"]
+		assertTrue(strip is String && strip == "no newline", "literal strip")
+		var fold = doc["fold"]
+		assertTrue(fold is String && fold == "hello world\nnext\n", "folded clip")
+	}
+}
+
+func testAnchorsAliasesAndMerge() {
+	var src = "defaults: &def\n"
+	src.append("  timeout: 30\n")
+	src.append("  retries: 3\n")
+	src.append("service:\n")
+	src.append("  <<: *def\n")
+	src.append("  retries: 5\n")
+	src.append("  name: auth\n")
+
+	var doc = parse(src) or {
+		fail("anchors/merge parse: \{error.message}")
+		return
+	}
+	if doc is [String: Any] {
+		var svc = doc["service"]
+		assertTrue(svc is [String: Any], "service is map")
+		if svc is [String: Any] {
+			var timeout = svc["timeout"]
+			assertTrue(timeout is Int && timeout == 30, "merged timeout == 30")
+			var retries = svc["retries"]
+			assertTrue(retries is Int && retries == 5, "overridden retries == 5")
+			var name = svc["name"]
+			assertTrue(name is String && name == "auth", "service name")
+		}
+	}
+}
+
+func testMultiDocumentAndFile() {
+	var src = "---\nfirst: 1\n---\nsecond: 2\n...\n"
+	var docs = parseAll(src) or {
+		fail("parseAll: \{error.message}")
+		return
+	}
+	assertEqInt(docs.count, 2, "expected 2 docs")
+	var d0 = docs[0]
+	var d1 = docs[1]
+	assertTrue(d0 is [String: Any] && d0["first"] is Int, "doc 0 first")
+	assertTrue(d1 is [String: Any] && d1["second"] is Int, "doc 1 second")
+
+	var tmpPath = "/tmp/nira_marshall_yaml_test.yaml"
+	var bytes = "app: nira\nversion: 1\n".toBytes()
+	var wrote = Disk.writeFileSync(tmpPath, bytes)
+	assertTrue(wrote, "write temp yaml file")
+
+	var fileDoc = parseFile(tmpPath) or {
+		Disk.removeFileSync(tmpPath)
+		fail("parseFile: \{error.message}")
+		return
+	}
+	Disk.removeFileSync(tmpPath)
+
+	assertTrue(fileDoc is [String: Any], "fileDoc is map")
+	if fileDoc is [String: Any] {
+		var app = fileDoc["app"]
+		assertTrue(app is String && app == "nira", "fileDoc.app == nira")
+	}
+}
+
+func testErrors() {
+	var badAlias = parse("a: *missing\n") or {
+		assertTrue(error is YamlError, "missing alias is YamlError")
+		return
+	}
+	fail("expected error for missing alias")
+}
+
+func testEdgeCases() {
+	# 1. Root-level sequence
+	var rootSeq = parse("- one\n- two\n- name: three\n") or {
+		fail("rootSeq: \{error.message}")
+		return
+	}
+	assertTrue(rootSeq is [Any] && rootSeq.count == 3, "rootSeq count == 3")
+	if rootSeq is [Any] {
+		var third = rootSeq[2]
+		assertTrue(third is [String: Any] && third["name"] is String, "rootSeq[2].name")
+	}
+
+	# 2. Sequence at same indent as parent mapping key
+	var sameIndent = parse("steps:\n- run: echo hi\n- run: echo bye\nnext: ok\n") or {
+		fail("sameIndent: \{error.message}")
+		return
+	}
+	assertTrue(sameIndent is [String: Any], "sameIndent is map")
+	if sameIndent is [String: Any] {
+		var steps = sameIndent["steps"]
+		assertTrue(steps is [Any] && steps.count == 2, "steps count == 2")
+		var next = sameIndent["next"]
+		assertTrue(next is String && next == "ok", "next == ok")
+	}
+
+	# 3. Empty collections and empty/comment-only input
+	var emptyDoc = parse("# just a comment\n\n") or {
+		fail("emptyDoc: \{error.message}")
+		return
+	}
+	assertTrue(emptyDoc is Null, "comment-only doc is null")
+
+	var empties = parse("a: []\nb: {}\n") or {
+		fail("empties: \{error.message}")
+		return
+	}
+	if empties is [String: Any] {
+		var a = empties["a"]
+		var b = empties["b"]
+		assertTrue(a is [Any] && a.count == 0, "empty flow seq")
+		assertTrue(b is [String: Any] && b.keys.count == 0, "empty flow map")
+	}
+
+	# 4. Multi-line plain scalar and keep chomping
+	var multi = parse("desc: hello\n  world\nkeep: |+\n  a\n\n") or {
+		fail("multi: \{error.message}")
+		return
+	}
+	if multi is [String: Any] {
+		var desc = multi["desc"]
+		assertTrue(desc is String && desc == "hello world", "multi-line plain scalar")
+		var keep = multi["keep"]
+		assertTrue(keep is String && keep == "a\n\n", "keep chomping")
+	}
+
+	# 5. Missing file returns YamlError
+	var missing = parseFile("/tmp/definitely_missing_nira_yaml_file_12345.yaml") or {
+		assertTrue(error is YamlError, "missing file is YamlError")
+		return
+	}
+	fail("expected error for missing file")
+}
+
+func main() {
+	testScalarsAndComments()
+	testNestedCollectionsAndFlow()
+	testBlockScalars()
+	testAnchorsAliasesAndMerge()
+	testMultiDocumentAndFile()
+	testErrors()
+	testEdgeCases()
+}
