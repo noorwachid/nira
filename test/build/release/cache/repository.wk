@@ -15,5 +15,6 @@
   "Regex": "../runtime/regex",
   "Crypto": "../runtime/crypto",
   "StringHelper": "../runtime/string-helper",
-  "Random": "../runtime/random"
+  "Random": "../runtime/random",
+  "Marshall.Yaml": "../runtime/marshall-yaml"
 }
