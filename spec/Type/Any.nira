@@ -1,6 +1,9 @@
 # Any is special type it can hold any type
 
-var value Any = 10
+# by default its null you can check with is Null
+var value Any
+
+value = 10
 
 value = "hello world"
 

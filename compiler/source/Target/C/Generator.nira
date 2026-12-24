@@ -2215,8 +2215,8 @@ class _CGen {
 			}
 			typeHelpers.append("    free(h);\n}\n\n")
 
-			typeHelpers.append("static \{m} Nrra\{inner}(\{m} a) {\n    if (a.heap) a.heap->ref_count++;\n    return a;\n}\n\n")
-			typeHelpers.append("static void Nrrr\{inner}(\{m} a) {\n    if (a.heap && --a.heap->ref_count == 0) Nrd\{inner}(a.heap);\n}\n\n")
+			typeHelpers.append("static \{m} Nrra\{inner}(\{m} a) {\n    if (a.heap) NrxAtomicAdd(&a.heap->ref_count, 1);\n    return a;\n}\n\n")
+			typeHelpers.append("static void Nrrr\{inner}(\{m} a) {\n    if (a.heap && NrxAtomicSub(&a.heap->ref_count, 1) == 0) Nrd\{inner}(a.heap);\n}\n\n")
 
 			typeHelpers.append("static void \{m}_grow(\{m}* a, uint64_t min_cap) {\n")
 			typeHelpers.append("    if (!a->heap) {\n        if (min_cap == 0) return;\n        a->heap = \{heapM}_alloc(min_cap);\n        return;\n    }\n")
@@ -2234,9 +2234,9 @@ class _CGen {
 			} else {
 				typeHelpers.append("    if (old->count > 0) memcpy(nh->items, old->items, (size_t)old->count * sizeof(\{elemC}));\n")
 			}
-			typeHelpers.append("    old->ref_count--;\n    a->heap = nh;\n}\n\n")
+			typeHelpers.append("    if (NrxAtomicSub(&old->ref_count, 1) == 0) Nrd\{inner}(old);\n    a->heap = nh;\n}\n\n")
 
-			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* a) {\n    if (a->heap && a->heap->ref_count > 1) \{m}_cow(a);\n    return a;\n}\n\n")
+			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* a) {\n    if (a->heap && NrxAtomicLoad(&a->heap->ref_count) > 1) \{m}_cow(a);\n    return a;\n}\n\n")
 
 			typeHelpers.append("static Nr_Int \{m}_count(\{m} a) { return a.heap ? (Nr_Int)a.heap->count : 0; }\n")
 			if elemStrong {
@@ -2341,8 +2341,8 @@ class _CGen {
 			}
 			typeHelpers.append("    free(h);\n}\n\n")
 
-			typeHelpers.append("static \{m} Nrra\{inner}(\{m} h) {\n    if (h.heap) h.heap->ref_count++;\n    return h;\n}\n\n")
-			typeHelpers.append("static void Nrrr\{inner}(\{m} h) {\n    if (h.heap && --h.heap->ref_count == 0) Nrd\{inner}(h.heap);\n}\n\n")
+			typeHelpers.append("static \{m} Nrra\{inner}(\{m} h) {\n    if (h.heap) NrxAtomicAdd(&h.heap->ref_count, 1);\n    return h;\n}\n\n")
+			typeHelpers.append("static void Nrrr\{inner}(\{m} h) {\n    if (h.heap && NrxAtomicSub(&h.heap->ref_count, 1) == 0) Nrd\{inner}(h.heap);\n}\n\n")
 
 			typeHelpers.append("static uint64_t \{m}_hash(\{keyC} k) {\n    uint64_t _h = 14695981039346656037ULL;\n")
 			emitHashKeyCode(typeHelpers, keyT, "k", 0)
@@ -2358,9 +2358,9 @@ class _CGen {
 
 			typeHelpers.append("static void \{m}_grow(\{m}* h, uint64_t need_entries) {\n    if (!h->heap) { if (need_entries == 0) return; uint64_t cap = 16; while (need_entries * 10 > cap * 7) cap *= 2; h->heap = \{heapM}_alloc(cap); return; }\n    if (need_entries * 10 > h->heap->capacity * 7) { uint64_t cap = h->heap->capacity * 2; while (need_entries * 10 > cap * 7) cap *= 2; \{m}_rehash(h, cap); }\n}\n\n")
 
-			typeHelpers.append("static void \{m}_cow(\{m}* h) {\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = \{emitRetainExpr(keyT, "ob->key")};\n                nb->val = \{emitRetainExpr(valT, "ob->val")};\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    old->ref_count--;\n    h->heap = nh;\n}\n\n")
+			typeHelpers.append("static void \{m}_cow(\{m}* h) {\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = \{emitRetainExpr(keyT, "ob->key")};\n                nb->val = \{emitRetainExpr(valT, "ob->val")};\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    if (NrxAtomicSub(&old->ref_count, 1) == 0) Nrd\{inner}(old);\n    h->heap = nh;\n}\n\n")
 
-			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* h) {\n    if (h->heap && h->heap->ref_count > 1) \{m}_cow(h);\n    return h;\n}\n\n")
+			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* h) {\n    if (h->heap && NrxAtomicLoad(&h->heap->ref_count) > 1) \{m}_cow(h);\n    return h;\n}\n\n")
 
 			typeHelpers.append("static Nr_Int \{m}_count(\{m} h) { return h.heap ? (Nr_Int)h.heap->count : 0; }\n")
 			typeHelpers.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k) { return \{m}_find(h.heap, k) >= 0 ? 1 : 0; }\n")

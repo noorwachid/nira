@@ -318,6 +318,9 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_notifySettled", [ctx.typeAny], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_setWaiter", [ctx.typeAny, ctx.typeAny], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_runBlocking", [ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_lock", [], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_unlock", [], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_isSettled", [ctx.typeAny], ctx.typeBool)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "submitRead", [ctx.typeInt, bbType, ctx.typeInt, ctx.typeAny], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "submitWrite", [ctx.typeInt, bbType, ctx.typeInt, ctx.typeInt, ctx.typeInt, ctx.typeAny], ctx.typeVoid)
 	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "cancel", [ctx.typeAny], ctx.typeVoid)
@@ -392,11 +395,17 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var bbLit = TypeLiteral(br, bbType)
 	var mOnComplete = FuncDecl(br, "onComplete", [], [FuncParam(br, "result", intLit, null)], voidLit, false, true, false, Block(br, []))
 	var mCancel = FuncDecl(br, "cancel", [], [], voidLit, false, true, false, Block(br, [
-		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [Return(br, null)]), null),
+		Decl(br, "_cancelErr", null, Call(br, ID(br, "Error"), [StringLiteral(br, "task canceled")])),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
 		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "canceled")),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
-		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), Call(br, ID(br, "Error"), [StringLiteral(br, "task canceled")])),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "_cancelErr")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
 		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "cancel"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	]))
@@ -432,32 +441,48 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	]))
 
 	var mResolveBody = Block(br, [
-		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [Return(br, null)]), null),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
 		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "completed")),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, false)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "hasValue"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "resultValue"), ID(br, "val")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
 		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	])
 	var mResolve = FuncDecl(br, "resolve", [], [FuncParam(br, "val", tLit, null)], voidLit, false, false, false, mResolveBody)
 
 	var mRejectBody = Block(br, [
-		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [Return(br, null)]), null),
+		Decl(br, "_rejErr", null, Call(br, ID(br, "Error"), [ID(br, "msg")])),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
 		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "failed")),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
-		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), Call(br, ID(br, "Error"), [ID(br, "msg")])),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "_rejErr")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
 		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	])
 	var mReject = FuncDecl(br, "reject", [], [FuncParam(br, "msg", strLit, null)], voidLit, false, false, false, mRejectBody)
 
 	var mRejectErrBody = Block(br, [
-		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [Return(br, null)]), null),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
 		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "failed")),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
 		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "err")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
 		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 	])
 	var mRejectErr = FuncDecl(br, "rejectError", [], [FuncParam(br, "err", errLit, null)], voidLit, false, false, false, mRejectErrBody)
@@ -477,7 +502,7 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var mAwait = FuncDecl(br, "_awaitResult", [], [], tErrLit, true, false, false, mAwaitBody)
 
 	var mRunBlockingBody = Block(br, [
-		If(br, UnOp(br, Op.logicNot, MemberAccess(br, ID(br, "self"), "isSettled")), Block(br, [
+		If(br, UnOp(br, Op.logicNot, Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_isSettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))])), Block(br, [
 			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_runBlocking"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
 		]), null),
 		Return(br, ErrorPropagate(br, Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), []))),
@@ -497,7 +522,7 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var twClos = ClosureLiteral(br, [], null, Block(br, [twCall]))
 	var waiterCtorCall = Call(br, GenericArgs(br, ID(br, "_TaskWaiter"), [tLit]), [twClos])
 	var mThenBody = Block(br, [
-		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+		If(br, Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_isSettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]), Block(br, [
 			Call(br, ID(br, "completeCallback"), [Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), [])]),
 			Return(br, null),
 		]), null),
