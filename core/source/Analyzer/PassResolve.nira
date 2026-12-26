@@ -744,8 +744,7 @@ class PassResolve {
 			validateTypeLiteral(scope, tc.typeLiteral)
 			return expr
 		} else if expr is MemberAccess {
-			expr.target = visitExpr(scope, expr.target)
-			return expr
+			return resolveMemberAccess(scope, expr as MemberAccess)
 		} else if expr is GenericArgs {
 			expr.target = visitExpr(scope, expr.target)
 			for a in expr.args {
@@ -819,6 +818,193 @@ class PassResolve {
 			cur = cur.parent
 		}
 		return null
+	}
+
+	func validateMemberType(scope Scope, mt MemberType, range Range) Type {
+		var chain [MemberType] = []
+		var cur Type? = mt
+		while cur != null && cur is MemberType {
+			var cmt = cur as MemberType
+			chain.append(cmt)
+			cur = cmt.baseType
+		}
+
+		if cur != null && cur is UnitType {
+			var rootType = cur as UnitType
+			if !hasDirectTypeSymbol(scope, rootType.symbol) {
+				var segs [String] = [rootType.symbol]
+				var idx = chain.count - 1
+				while idx >= 0 {
+					segs.append(chain[idx].member)
+					idx -= 1
+				}
+
+				var plen = segs.count - 1
+				while plen >= 1 {
+					var prefix [String] = []
+					var pi = 0
+					while pi < plen {
+						prefix.append(segs[pi])
+						pi += 1
+					}
+					var matches = findMatchingImportedModulePaths(prefix)
+					if matches.count == 1 {
+						var mp = matches[0]
+						var modType Type = UnitType(mp[0])
+						var j = 1
+						while j < mp.count {
+							modType = MemberType(modType, mp[j])
+							j += 1
+						}
+						var remIdx = chain.count - plen
+						while remIdx >= 0 {
+							var memName = chain[remIdx].member
+							var baseSym = ctx.resolveTypeSymbol(modType, scope)
+							var memFound = false
+							if baseSym != null && baseSym.memberScope != null {
+								var ms = baseSym.memberScope.lookupLocal(memName)
+								if ms != null {
+									ctx.checkSymbolVisibility(scope, ms, range)
+									memFound = true
+								}
+							}
+							if !memFound {
+								ctx.reportError(range, "undeclared member type '\{memName}'")
+							}
+							modType = MemberType(modType, memName)
+							remIdx -= 1
+						}
+						return modType
+					}
+					if matches.count > 1 {
+						ctx.reportError(range, "ambiguous module '\{ctx.joinModulePath(prefix)}' matches multiple imported modules")
+						return mt
+					}
+					plen -= 1
+				}
+			}
+		}
+
+		var baseT = validateType(scope, mt.baseType, range)
+		var nb = if baseT != null: baseT else: mt.baseType
+		var updated = MemberType(nb, mt.member)
+		var baseSym = ctx.resolveTypeSymbol(nb, scope)
+		var memFound = false
+		if baseSym != null && baseSym.memberScope != null {
+			var ms = baseSym.memberScope.lookupLocal(mt.member)
+			if ms != null {
+				ctx.checkSymbolVisibility(scope, ms, range)
+				memFound = true
+			}
+		}
+		if !memFound {
+			ctx.reportError(range, "undeclared member type '\{mt.member}'")
+		}
+		return updated
+	}
+
+	func isSuffixOfPath(suffix [String], fullPath [String]) Bool {
+		if suffix.count == 0 || suffix.count > fullPath.count {
+			return false
+		}
+		var offset = fullPath.count - suffix.count
+		var i = 0
+		while i < suffix.count {
+			if fullPath[offset + i] != suffix[i] {
+				return false
+			}
+			i += 1
+		}
+		return true
+	}
+
+	func findMatchingImportedModulePaths(suffix [String]) [[String]] {
+		var matches [[String]] = []
+		var seen [String: Bool] = [:]
+		for impPath in importedPaths {
+			if isSuffixOfPath(suffix, impPath) {
+				var key = ctx.joinModulePath(impPath)
+				if !seen.has(key) {
+					seen[key] = true
+					matches.append(impPath)
+				}
+			}
+		}
+		return matches
+	}
+
+	func hasDirectExprSymbol(scope Scope, name String) Bool {
+		if name == "self" || name == "base" { return true }
+		if ctx.lookupSymbol(scope, name) != null { return true }
+		for impScope in importedScopes {
+			if impScope.lookupLocal(name) != null { return true }
+		}
+		return false
+	}
+
+	func hasDirectTypeSymbol(scope Scope, name String) Bool {
+		if ctx.lookupTypeSymbol(scope, name) != null { return true }
+		for impScope in importedScopes {
+			if impScope.lookupLocal(name) != null { return true }
+		}
+		return false
+	}
+
+	func resolveMemberAccess(scope Scope, ma MemberAccess) Node {
+		var chain [MemberAccess] = []
+		var cur Node = ma
+		while cur is MemberAccess {
+			var cma = cur as MemberAccess
+			chain.append(cma)
+			cur = cma.target
+		}
+
+		if cur is ID {
+			var rootId = cur as ID
+			if !hasDirectExprSymbol(scope, rootId.symbol) {
+				var segs [String] = [rootId.symbol]
+				var idx = chain.count - 1
+				while idx >= 0 {
+					segs.append(chain[idx].member)
+					idx -= 1
+				}
+
+				var plen = segs.count - 1
+				while plen >= 1 {
+					var prefix [String] = []
+					var pi = 0
+					while pi < plen {
+						prefix.append(segs[pi])
+						pi += 1
+					}
+					var matches = findMatchingImportedModulePaths(prefix)
+					if matches.count == 1 {
+						var mp = matches[0]
+						var r = rootId.range
+						var modNode Node = ID(r, mp[0])
+						var j = 1
+						while j < mp.count {
+							modNode = MemberAccess(r, modNode, mp[j])
+							j += 1
+						}
+						var remIdx = chain.count - plen
+						while remIdx >= 0 {
+							modNode = MemberAccess(chain[remIdx].range, modNode, chain[remIdx].member)
+							remIdx -= 1
+						}
+						return modNode
+					}
+					if matches.count > 1 {
+						ctx.reportError(rootId.range, "ambiguous module '\{ctx.joinModulePath(prefix)}' matches multiple imported modules")
+						return ma
+					}
+					plen -= 1
+				}
+			}
+		}
+
+		ma.target = visitExpr(scope, ma.target)
+		return ma
 	}
 
 	func resolveAndDesugarID(scope Scope, idNode ID, origNode Node) Node {
@@ -945,22 +1131,7 @@ class PassResolve {
 			return t
 		}
 		if t is MemberType {
-			var baseT = validateType(scope, t.baseType, range)
-			var nb = if baseT != null: baseT else: t.baseType
-			var updated = MemberType(nb, t.member)
-			var baseSym = ctx.resolveTypeSymbol(nb, scope)
-			var memFound = false
-			if baseSym != null && baseSym.memberScope != null {
-				var ms = baseSym.memberScope.lookupLocal(t.member)
-				if ms != null {
-					ctx.checkSymbolVisibility(scope, ms, range)
-					memFound = true
-				}
-			}
-			if !memFound {
-				ctx.reportError(range, "undeclared member type '\{t.member}'")
-			}
-			return updated
+			return validateMemberType(scope, t as MemberType, range)
 		}
 		if t is GenericType {
 			var baseT = validateType(scope, t.baseType, range)

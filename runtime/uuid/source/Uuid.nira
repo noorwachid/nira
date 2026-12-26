@@ -91,7 +91,7 @@ func _setVersionAndVariant(bytes [Byte], version Int) [Byte] {
 	return out
 }
 
-struct Uuid {
+struct Value {
 	var bytes [Byte]
 
 	create(bytes [Byte] = []) {
@@ -100,48 +100,6 @@ struct Uuid {
 		} else {
 			self.bytes = _zeroBytes16()
 		}
-	}
-
-	create Null() {
-		self.bytes = _zeroBytes16()
-	}
-
-	create Max() {
-		var out [Byte] = []
-		var i = 0
-		while i < 16 {
-			out.append(255 as Byte)
-			i += 1
-		}
-		self.bytes = out
-	}
-
-	create V4() {
-		self.bytes = _setVersionAndVariant(_randomBytes16(), 4)
-	}
-
-	create V7() {
-		var buf = ByteBuffer(16)
-		var rc = nira_uuid_generate_v7(C.byteBufferToPointer(buf))
-		if rc != (0 as Int32) {
-			self.bytes = _setVersionAndVariant(_zeroBytes16(), 7)
-		} else {
-			self.bytes = C.pointerToBytes(C.byteBufferToPointer(buf), 16)
-		}
-	}
-
-	create V7FromTimestampMs(timestampMs Int)! {
-		if timestampMs < 0 || timestampMs > 281474976710655 {
-			return UuidError("timestampMs must be a 48-bit unsigned integer (0..281474976710655)")
-		}
-		var b = _randomBytes16()
-		b[0] = ((timestampMs >> 40) & 255) as Byte
-		b[1] = ((timestampMs >> 32) & 255) as Byte
-		b[2] = ((timestampMs >> 24) & 255) as Byte
-		b[3] = ((timestampMs >> 16) & 255) as Byte
-		b[4] = ((timestampMs >> 8) & 255) as Byte
-		b[5] = (timestampMs & 255) as Byte
-		self.bytes = _setVersionAndVariant(b, 7)
 	}
 
 	func getVersion() Int {
@@ -230,7 +188,7 @@ struct Uuid {
 		return "urn:uuid:\{toString()}"
 	}
 
-	func equals(other Uuid) Bool {
+	func equals(other Value) Bool {
 		var i = 0
 		while i < 16 {
 			if bytes[i] != other.bytes[i] {
@@ -241,7 +199,7 @@ struct Uuid {
 		return true
 	}
 
-	func compare(other Uuid) Int {
+	func compare(other Value) Int {
 		var i = 0
 		while i < 16 {
 			var a = (bytes[i] as Int) & 255
@@ -258,7 +216,7 @@ struct Uuid {
 	}
 }
 
-func parse(s String) Uuid! {
+func parse(s String) Value! {
 	var start = 0
 	var end = s.count
 
@@ -309,5 +267,53 @@ func parse(s String) Uuid! {
 		return UuidError("unexpected trailing characters at offset \{pos}", pos)
 	}
 
-	return Uuid(bytes)
+	return Value(bytes)
+}
+
+func nil() Value {
+	return Value(_zeroBytes16())
+}
+
+func max() Value {
+	var out [Byte] = []
+	var i = 0
+	while i < 16 {
+		out.append(255 as Byte)
+		i += 1
+	}
+	return Value(out)
+}
+
+func fromBytes(bytes [Byte]) Value! {
+	if bytes.count != 16 {
+		return UuidError("uuid bytes must have length 16")
+	}
+	return Value(bytes)
+}
+
+func generateV4() Value {
+	return Value(_setVersionAndVariant(_randomBytes16(), 4))
+}
+
+func generateV7() Value {
+	var buf = ByteBuffer(16)
+	var rc = nira_uuid_generate_v7(C.byteBufferToPointer(buf))
+	if rc != (0 as Int32) {
+		return Value(_setVersionAndVariant(_zeroBytes16(), 7))
+	}
+	return Value(C.pointerToBytes(C.byteBufferToPointer(buf), 16))
+}
+
+func generateV7FromTimestampMs(timestampMs Int) Value! {
+	if timestampMs < 0 || timestampMs > 281474976710655 {
+		return UuidError("timestampMs must be a 48-bit unsigned integer (0..281474976710655)")
+	}
+	var b = _randomBytes16()
+	b[0] = ((timestampMs >> 40) & 255) as Byte
+	b[1] = ((timestampMs >> 32) & 255) as Byte
+	b[2] = ((timestampMs >> 24) & 255) as Byte
+	b[3] = ((timestampMs >> 16) & 255) as Byte
+	b[4] = ((timestampMs >> 8) & 255) as Byte
+	b[5] = (timestampMs & 255) as Byte
+	return Value(_setVersionAndVariant(b, 7))
 }

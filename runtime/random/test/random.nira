@@ -2,8 +2,8 @@ import Random
 import TestSuite
 
 func testDeterministicSeed() {
-	var r1 = Random.Random(12345)
-	var r2 = Random.Random(12345)
+	var r1 = Random.Generator(12345)
+	var r2 = Random.Generator(12345)
 
 	var i = 0
 	while i < 20 {
@@ -34,8 +34,8 @@ func testDeterministicSeed() {
 }
 
 func testEntropySeeding() {
-	var a = Random.Random()
-	var b = Random.Random()
+	var a = Random.Generator()
+	var b = Random.Generator()
 	var same = true
 	var i = 0
 	while i < 4 {
@@ -48,7 +48,7 @@ func testEntropySeeding() {
 }
 
 func testRangesAndHelpers() {
-	var rng = Random.Random(42)
+	var rng = Random.Generator(42)
 
 	var i = 0
 	while i < 200 {

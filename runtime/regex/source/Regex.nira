@@ -27,7 +27,7 @@ struct RegexMatch {
 	}
 }
 
-class Regex {
+class Matcher {
 	var _re C.AnyPointer
 
 	create(pattern String, flags Flags<RegexFlag> = [])! {

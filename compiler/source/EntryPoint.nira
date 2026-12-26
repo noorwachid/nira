@@ -73,6 +73,8 @@ enum _BuildFlag {
 	release,
 	debug,
 	unity,
+	system,
+	thisFlag,
 }
 
 typealias _BuildOptions = (
@@ -926,6 +928,7 @@ func _compileCFileToTarget(
 	}
 	var args [String] = []
 	if compileObjOnly {
+		args.append("-fPIC")
 		args.append("-c")
 	}
 	args.append(cFilePath)
@@ -1482,6 +1485,24 @@ func _getUserBinDir() String {
 	return "/usr/local/bin"
 }
 
+func _getInstallBinDir(isSystem Bool) String {
+	if isSystem {
+		return "/usr/local/bin"
+	}
+	return _getUserBinDir()
+}
+
+func _getInstallLibDir(isSystem Bool) String {
+	if isSystem {
+		return "/usr/local/lib"
+	}
+	var home = IO.getEnv("HOME")
+	if home.count > 0 {
+		return Disk.join(home, ".local/lib")
+	}
+	return "/usr/local/lib"
+}
+
 func _copyDirFiltered(srcDir String, dstDir String) Bool {
 	if !Disk.Sync.createDirectory(dstDir) { return false }
 	var entries = Disk.Sync.listDirectory(srcDir)
@@ -1521,24 +1542,6 @@ func _runInstallCommand(opts _BuildOptions) Int {
 		return 1
 	}
 
-	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
-		var runtimeDir = _getUserRuntimeDir()
-		Disk.Sync.createDirectory(runtimeDir)
-		var dstDir = Disk.join(runtimeDir, manifest.id)
-		if Disk.Sync.isDirectory(dstDir) {
-			Disk.Sync.removeDirectory(dstDir)
-		}
-		if !_copyDirFiltered(".", dstDir) {
-			_writeErr("error: failed to install library '\{manifest.id}' to '\{dstDir}'\n")
-			if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
-			return 1
-		}
-		print("Installed library '\{manifest.id}' -> \{dstDir}")
-		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
-		return 0
-	}
-
-	# Executable package: build release and install binary
 	var buildOpts _BuildOptions = (:)
 	buildOpts.command = "build"
 	buildOpts.flags.add(.release)
@@ -1548,8 +1551,30 @@ func _runInstallCommand(opts _BuildOptions) Int {
 		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return rc
 	}
+
+	var isSystem = opts.flags.contains(.system)
+	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
+		var libFile = if manifest.pkgType == "static": "lib\{manifest.output}.a" else: "lib\{manifest.output}.so"
+		var builtLib = "build/release/lib/\{libFile}"
+		var libDir = _getInstallLibDir(isSystem)
+		Disk.Sync.createDirectory(libDir)
+		var dstLib = Disk.join(libDir, libFile)
+		var bytes = Disk.Sync.readFile(builtLib)
+		if bytes.count == 0 || !Disk.Sync.writeFile(dstLib, bytes) {
+			_writeErr("error: failed to install library to '\{dstLib}'\n")
+			if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+			return 1
+		}
+		if manifest.pkgType != "static" {
+			IO.execute("chmod", ["755", dstLib])
+		}
+		print("Installed library '\{libFile}' -> \{dstLib}")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 0
+	}
+
 	var builtBin = "build/release/bin/\{manifest.output}"
-	var binDir = _getUserBinDir()
+	var binDir = _getInstallBinDir(isSystem)
 	Disk.Sync.createDirectory(binDir)
 	var dstBin = Disk.join(binDir, manifest.output)
 	var bytes = Disk.Sync.readFile(builtBin)
@@ -1566,8 +1591,9 @@ func _runInstallCommand(opts _BuildOptions) Int {
 
 func _runUninstallCommand(opts _BuildOptions) Int {
 	var target = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
-	var runtimeDir = _getUserRuntimeDir()
-	var binDir = _getUserBinDir()
+	var isSystem = opts.flags.contains(.system)
+	var binDir = _getInstallBinDir(isSystem)
+	var libDir = _getInstallLibDir(isSystem)
 
 	var pkgWkPath = if target == ".": "package.wk" else: Disk.join(target, "package.wk")
 	if Disk.Sync.isFile(pkgWkPath) {
@@ -1583,32 +1609,150 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 				print("Uninstalled executable '\{manifest.output}' (\{binPath})")
 				return 0
 			}
-			_writeErr("error: executable '\{manifest.output}' is not installed\n")
+			_writeErr("error: executable '\{manifest.output}' is not installed in '\{binDir}'\n")
 			return 1
 		}
-		var libDir = Disk.join(runtimeDir, manifest.id)
-		if Disk.Sync.isDirectory(libDir) {
-			Disk.Sync.removeDirectory(libDir)
-			print("Uninstalled library '\{manifest.id}' (\{libDir})")
+		var libFile = if manifest.pkgType == "static": "lib\{manifest.output}.a" else: "lib\{manifest.output}.so"
+		var libPath = Disk.join(libDir, libFile)
+		if Disk.Sync.isFile(libPath) {
+			Disk.Sync.removeFile(libPath)
+			print("Uninstalled library '\{libFile}' (\{libPath})")
 			return 0
 		}
-		_writeErr("error: library '\{manifest.id}' is not installed\n")
+		_writeErr("error: library '\{libFile}' is not installed in '\{libDir}'\n")
 		return 1
 	}
 
-	var libTarget = Disk.join(runtimeDir, target)
-	if Disk.Sync.isDirectory(libTarget) {
-		Disk.Sync.removeDirectory(libTarget)
-		print("Uninstalled library '\{target}' (\{libTarget})")
-		return 0
-	}
 	var binTarget = Disk.join(binDir, target)
 	if Disk.Sync.isFile(binTarget) {
 		Disk.Sync.removeFile(binTarget)
 		print("Uninstalled executable '\{target}' (\{binTarget})")
 		return 0
 	}
-	_writeErr("error: package '\{target}' is not installed\n")
+	var libTarget = Disk.join(libDir, target)
+	if Disk.Sync.isFile(libTarget) {
+		Disk.Sync.removeFile(libTarget)
+		print("Uninstalled library '\{target}' (\{libTarget})")
+		return 0
+	}
+	var soTarget = Disk.join(libDir, "lib\{target}.so")
+	if Disk.Sync.isFile(soTarget) {
+		Disk.Sync.removeFile(soTarget)
+		print("Uninstalled library 'lib\{target}.so' (\{soTarget})")
+		return 0
+	}
+	var aTarget = Disk.join(libDir, "lib\{target}.a")
+	if Disk.Sync.isFile(aTarget) {
+		Disk.Sync.removeFile(aTarget)
+		print("Uninstalled library 'lib\{target}.a' (\{aTarget})")
+		return 0
+	}
+	_writeErr("error: '\{target}' is not installed\n")
+	return 1
+}
+
+func _runPackageAddThisCommand(targetPkgDir String) Int {
+	var prevCwd = Disk.Sync.getWorkingDirectory()
+	if targetPkgDir != "." {
+		if !Disk.Sync.setWorkingDirectory(targetPkgDir) {
+			_writeErr("error: cannot open package directory '\{targetPkgDir}'\n")
+			return 1
+		}
+	}
+	if !Disk.Sync.isFile("package.wk") {
+		_writeErr("error: no package.wk found in '\{targetPkgDir}'\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	var manifest = parsePackageWkFile("package.wk", ".") or {
+		_writeErr("error: \{error.message}\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	if manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static" {
+		_writeErr("error: 'nira package add --this' only supports library packages (got '\{manifest.pkgType}')\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	var runtimeDir = _getUserRuntimeDir()
+	Disk.Sync.createDirectory(runtimeDir)
+	var dstDir = Disk.join(runtimeDir, manifest.id)
+	if Disk.Sync.isDirectory(dstDir) {
+		Disk.Sync.removeDirectory(dstDir)
+	}
+	if !_copyDirFiltered(".", dstDir) {
+		_writeErr("error: failed to add library package '\{manifest.id}' to '\{dstDir}'\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	print("Added library package '\{manifest.id}' -> \{dstDir}")
+	if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+	return 0
+}
+
+func _runPackageRemoveThisCommand(target String) Int {
+	var runtimeDir = _getUserRuntimeDir()
+	var pkgWkPath = if target == ".": "package.wk" else: Disk.join(target, "package.wk")
+	if Disk.Sync.isFile(pkgWkPath) {
+		var baseDir = if target == ".": "." else: target
+		var manifest = parsePackageWkFile(pkgWkPath, baseDir) or {
+			_writeErr("error: \{error.message}\n")
+			return 1
+		}
+		if manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static" {
+			_writeErr("error: 'nira package remove --this' only supports library packages (got '\{manifest.pkgType}')\n")
+			return 1
+		}
+		var libDir = Disk.join(runtimeDir, manifest.id)
+		if Disk.Sync.isDirectory(libDir) {
+			Disk.Sync.removeDirectory(libDir)
+			print("Removed library package '\{manifest.id}' (\{libDir})")
+			return 0
+		}
+		_writeErr("error: library package '\{manifest.id}' is not installed\n")
+		return 1
+	}
+	var libTarget = Disk.join(runtimeDir, target)
+	if Disk.Sync.isDirectory(libTarget) {
+		Disk.Sync.removeDirectory(libTarget)
+		print("Removed library package '\{target}' (\{libTarget})")
+		return 0
+	}
+	_writeErr("error: library package '\{target}' is not installed\n")
+	return 1
+}
+
+func _runPackageSubcommand(opts _BuildOptions) Int {
+	if opts.paths.count == 0 {
+		_writeErr("error: expected 'nira package add --this [dir]', 'nira package remove --this [id_or_dir]', or 'nira package <PackageID>'\n")
+		return 1
+	}
+	var sub = opts.paths[0]
+	if sub == "add" {
+		if opts.flags.contains(.thisFlag) {
+			var targetDir = if opts.paths.count > 1: _stripTrailingSlashes(opts.paths[1]) else: "."
+			return _runPackageAddThisCommand(targetDir)
+		}
+		if opts.paths.count > 1 {
+			_writeErr("error: remote package installation ('nira package add \{opts.paths[1]}') is reserved for online repository and not implemented yet\n")
+			return 1
+		}
+		_writeErr("error: expected 'nira package add --this [dir]' or 'nira package add <PackageID>'\n")
+		return 1
+	}
+	if sub == "remove" {
+		if opts.flags.contains(.thisFlag) {
+			var target = if opts.paths.count > 1: _stripTrailingSlashes(opts.paths[1]) else: "."
+			return _runPackageRemoveThisCommand(target)
+		}
+		if opts.paths.count > 1 {
+			_writeErr("error: remote package removal ('nira package remove \{opts.paths[1]}') is reserved for online repository and not implemented yet\n")
+			return 1
+		}
+		_writeErr("error: expected 'nira package remove --this [id_or_dir]' or 'nira package remove <PackageID>'\n")
+		return 1
+	}
+	_writeErr("error: 'nira package \{sub}' is reserved for online repository and not implemented yet\n")
 	return 1
 }
 
@@ -1624,6 +1768,9 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	}
 	if opts.command == "uninstall" {
 		return _runUninstallCommand(opts)
+	}
+	if opts.command == "package" {
+		return _runPackageSubcommand(opts)
 	}
 
 	var manifest = parsePackageWkFile("package.wk", ".") or {
@@ -1933,13 +2080,16 @@ func _runBuild(opts _BuildOptions) Int {
 }
 
 func _printUsage() {
-	print("Usage: nira [build|run|clean|install|uninstall] [options] <file_or_glob>...")
+	print("Usage: nira [build|run|clean|install|uninstall|package] [options] <file_or_glob>...")
 	print("Commands:")
-	print("  build                     Build project from package.wk")
-	print("  run [-- <args...>]        Build and run executable from package.wk")
-	print("  clean                     Remove build directory")
-	print("  install [dir]             Install package to user runtime (~/.local/share/nira/runtime) or bin")
-	print("  uninstall [id_or_dir]     Remove installed package from user runtime or bin")
+	print("  build                          Build project from package.wk")
+	print("  run [-- <args...>]             Build and run executable from package.wk")
+	print("  clean                          Remove build directory")
+	print("  install [--system] [dir]       Install executable to ~/.local/bin (or /usr/local/bin) and library to ~/.local/lib (or /usr/local/lib)")
+	print("  uninstall [--system] [target]  Uninstall executable or library from ~/.local or /usr/local")
+	print("  package add --this [dir]       Add local library package to user runtime (~/.local/share/nira/runtime)")
+	print("  package remove --this [target] Remove library package from user runtime")
+	print("  package <PackageID>            Reserved for online package repository")
 	print("Options:")
 	print("  -o, --output <path>                Output binary (default: a.out) or C file if ending in .c / with -c")
 	print("  -g, --debug                        Include debug symbols (-g)")
@@ -1958,7 +2108,7 @@ func _mainEntry() Int {
 	var opts _BuildOptions = (:)
 	var argv = IO.getArgv()
 	var i = 1
-	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "clean" || argv[i] == "install" || argv[i] == "uninstall") {
+	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "clean" || argv[i] == "install" || argv[i] == "uninstall" || argv[i] == "package") {
 		opts.command = argv[i]
 		i += 1
 	}
@@ -1985,6 +2135,10 @@ func _mainEntry() Int {
 			opts.flags.add(.debug)
 		} else if arg == "-u" || arg == "--unity" {
 			opts.flags.add(.unity)
+		} else if arg == "--system" {
+			opts.flags.add(.system)
+		} else if arg == "--this" {
+			opts.flags.add(.thisFlag)
 		} else if arg == "-a" || arg == "--ast" || arg == "--emit-ast" {
 			opts.flags.add(.emitAst)
 			opts.astStage = AstStage.refCount
@@ -2028,7 +2182,7 @@ func _mainEntry() Int {
 			opts.workingDirectory = argv[i]
 		} else if arg.startsWith("--working-directory=") {
 			opts.workingDirectory = arg.slice(20, arg.count - 20)
-		} else if opts.command.count == 0 && (arg == "build" || arg == "run" || arg == "clean" || arg == "install" || arg == "uninstall") {
+		} else if opts.command.count == 0 && (arg == "build" || arg == "run" || arg == "clean" || arg == "install" || arg == "uninstall" || arg == "package") {
 			opts.command = arg
 		} else if (arg == "-o" || arg == "--output") && i + 1 < argv.count {
 			i += 1
