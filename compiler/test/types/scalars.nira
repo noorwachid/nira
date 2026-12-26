@@ -99,6 +99,72 @@ func main() {
 	assertEqString("hello".replaceAll("xyz", "abc"), "hello", "replaceAll missing")
 	assertEqString("hello".replaceAll("", "x"), "hello", "replaceAll empty target")
 	assertEqString("a-b-c-d".replaceAll("-", "---long---"), "a---long---b---long---c---long---d", "replaceAll heap")
+
+	# String.insert
+	var ins = "hello world"
+	ins.append("!")
+	ins.insert(5, ",")
+	assertEqString(ins, "hello, world!", "insert middle")
+	ins.insert(-10, ">> ")
+	assertEqString(ins, ">> hello, world!", "insert negative index clamps to 0")
+	ins.insert(999, " <<")
+	assertEqString(ins, ">> hello, world! <<", "insert past end clamps to count")
+	ins.insert(3, "")
+	assertEqString(ins, ">> hello, world! <<", "insert empty content")
+
+	var insInline = "abcd"
+	insInline.insert(2, "XY")
+	assertEqString(insInline, "abXYcd", "insert inline")
+	insInline.insert(0, "0123456789ABCDEF")
+	assertEqString(insInline, "0123456789ABCDEFabXYcd", "insert inline to heap")
+
+	var insSelf = "abc"
+	insSelf.insert(1, insSelf)
+	assertEqString(insSelf, "aabcbc", "insert self inline")
+	var insSelfHeap = "0123456789abcdef"
+	insSelfHeap.insert(4, insSelfHeap)
+	assertEqString(insSelfHeap, "01230123456789abcdef456789abcdef", "insert self heap")
+
+	var insShared = "hello world!"
+	var insSharedCopy = insShared
+	insShared.insert(5, ", brave new")
+	assertEqString(insShared, "hello, brave new world!", "insert shared mutated")
+	assertEqString(insSharedCopy, "hello world!", "insert shared copy unchanged")
+
+	var insUtf8 = "aé"
+	insUtf8.insert(2, "X")
+	assertEqString(insUtf8, "aXé", "insert utf8 mid-char rounds down")
+
+	# String.remove
+	var rem = "hello, world!"
+	rem.remove(5, 4)
+	assertEqString(rem, "hellorld!", "remove middle")
+	rem.remove(-5, 2)
+	assertEqString(rem, "llorld!", "remove negative index clamps to 0")
+	rem.remove(99, 5)
+	assertEqString(rem, "llorld!", "remove past end no-op")
+	rem.remove(2, 0)
+	assertEqString(rem, "llorld!", "remove zero length no-op")
+	rem.remove(2, -3)
+	assertEqString(rem, "llorld!", "remove negative length no-op")
+	rem.remove(2, 100)
+	assertEqString(rem, "ll", "remove length past end clamps")
+
+	var remHeap = "0123456789abcdefghijklmnop"
+	remHeap.remove(10, 10)
+	assertEqString(remHeap, "0123456789klmnop", "remove heap middle")
+	remHeap.remove(0, 10)
+	assertEqString(remHeap, "klmnop", "remove heap to short")
+
+	var remShared = "0123456789abcdefghij"
+	var remSharedCopy = remShared
+	remShared.remove(5, 10)
+	assertEqString(remShared, "01234fghij", "remove shared mutated")
+	assertEqString(remSharedCopy, "0123456789abcdefghij", "remove shared copy unchanged")
+
+	var remUtf8 = "aéb"
+	remUtf8.remove(2, 2)
+	assertEqString(remUtf8, "ab", "remove utf8 mid-char rounds down")
 }
 
 main()

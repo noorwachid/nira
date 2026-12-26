@@ -210,7 +210,7 @@ class PassEscape {
 							addMutNode(ma.target.symbol, expr)
 						}
 					} else if isStringType(t) {
-						if ma.member == "append" || ma.member == "clear" {
+						if ma.member == "append" || ma.member == "insert" || ma.member == "remove" || ma.member == "clear" {
 							constStrMutated[ma.target.symbol] = true
 							addMutNode(ma.target.symbol, expr)
 						}
@@ -514,7 +514,7 @@ class PassEscape {
 								addPrivMutNode(fk, expr)
 							}
 						} else if isStringType(t) {
-							if cma.member == "append" || cma.member == "clear" {
+							if cma.member == "append" || cma.member == "insert" || cma.member == "remove" || cma.member == "clear" {
 								addPrivMutNode(fk, expr)
 							}
 						} else {

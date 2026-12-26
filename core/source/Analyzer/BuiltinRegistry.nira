@@ -72,6 +72,8 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	if strSym != null {
 		_addTypeFieldHelper(ctx, strSym, "count", ctx.typeInt, true)
 		_addTypeMethodHelper(ctx, strSym, "append", [ctx.typeString], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "insert", [ctx.typeInt, ctx.typeString], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "remove", [ctx.typeInt, ctx.typeInt], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "clear", [], ctx.typeVoid)
 		_addTypeMethodHelper(ctx, strSym, "slice", [ctx.typeInt, ctx.typeInt], ctx.typeString)
 		_addTypeMethodHelper(ctx, strSym, "startsWith", [ctx.typeString], ctx.typeBool)

@@ -5429,6 +5429,12 @@ class _CGen {
 				if baseCallee.member == "append" && c.args.count == 1 {
 					return emitStringMutHelper("NrxStringAppend", baseCallee.target, ", Nr_String other", "other", emitExpr(c.args[0]), c.isUniqueTarget)
 				}
+				if baseCallee.member == "insert" && c.args.count == 2 {
+					return emitStringMutHelper("NrxStringInsert", baseCallee.target, ", Nr_Int idx, Nr_String other", "idx, other", "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", c.isUniqueTarget)
+				}
+				if baseCallee.member == "remove" && c.args.count == 2 {
+					return emitStringMutHelper("NrxStringRemove", baseCallee.target, ", Nr_Int idx, Nr_Int len", "idx, len", "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", c.isUniqueTarget)
+				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
 					return emitStringMutHelper("NrxStringClear", baseCallee.target, "", "", "", c.isUniqueTarget)
 				}

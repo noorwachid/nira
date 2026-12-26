@@ -10,6 +10,12 @@ x.count
 x.append("!")
 # "hello world!"
 
+x.insert(5, ",")
+# "hello, world!"
+
+x.remove(5, 4)
+# "hellorld!"
+
 x.clear()
 # "" (keeps heap capacity for reuse if unique)
 

@@ -472,6 +472,8 @@ func _addBuiltinItemsForType(typeName String) [Any] {
 		items.append(f)
 		var methods = [
 			"append(s String)",
+			"insert(index Int, content String)",
+			"remove(index Int, length Int)",
 			"toBytes() [Byte]",
 			"slice(start Int, length Int) String",
 			"startsWith(prefix String) Bool",
@@ -483,7 +485,7 @@ func _addBuiltinItemsForType(typeName String) [Any] {
 			"replaceAll(target String, replacement String) String",
 			"compare(other String) Int",
 		]
-		var names = ["append", "toBytes", "slice", "startsWith", "endsWith", "contains", "find", "findAll", "replace", "replaceAll", "compare"]
+		var names = ["append", "insert", "remove", "toBytes", "slice", "startsWith", "endsWith", "contains", "find", "findAll", "replace", "replaceAll", "compare"]
 		var i = 0
 		while i < names.count {
 			var m [String: Any] = ["label": names[i], "kind": 2, "detail": methods[i]]
