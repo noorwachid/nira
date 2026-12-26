@@ -4410,6 +4410,9 @@ class _CGen {
 		} else if expr is MemberAccess {
 			var mc = tryExtractModuleChain(expr.target)
 			if mc.ok {
+				if mc.items.count == 1 && mc.items[0] == "AsyncIO" && expr.member == "maxConcurrency" {
+					return "Nrm_AsyncIO_maxConcurrency()"
+				}
 				return mangleSymbol(mc.items, expr.member)
 			}
 			if expr.target.type != null {
@@ -4423,6 +4426,9 @@ class _CGen {
 				}
 				if expr.target is ID && mtBase is UnitType {
 					var tName = (mtBase as UnitType).symbol
+					if tName == "Thread" {
+						if expr.member == "maxConcurrency" { return "Nrm_Thread_maxConcurrency()" }
+					}
 					if tName == "Int" {
 						if expr.member == "minValue" { return "INT64_MIN" }
 						if expr.member == "maxValue" { return "INT64_MAX" }

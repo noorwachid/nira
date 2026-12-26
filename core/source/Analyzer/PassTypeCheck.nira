@@ -1722,10 +1722,15 @@ class PassTypeCheck {
 			return orig
 		}
 
-		# 2. Type name (Enum / BuiltinType)
+		# 2. Type name (Enum / BuiltinType / Thread static properties)
 		if ma.target is ID {
 			var targetName = ma.target.symbol
 			var typeSym = ctx.lookupTypeSymbol(scope, targetName)
+			if typeSym != null && targetName == "Thread" && ma.member == "maxConcurrency" {
+				ma.target.type = typeSym.type
+				orig.type = ctx.typeInt
+				return orig
+			}
 			if typeSym != null && (typeSym.kind == SymbolKind.enum || typeSym.kind == SymbolKind.builtinType) {
 				ma.target.type = typeSym.type
 				var mem = ctx.lookupMemberInType(typeSym, ma.member)

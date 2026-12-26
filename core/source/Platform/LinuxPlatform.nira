@@ -2,8 +2,17 @@ import Disk
 import Disk.Sync
 import IO
 
+foreign C {
+	func sysconf(name C.Int) C.Long
+}
+
 class LinuxPlatform: Platform {
 	create() {}
+
+	func getMaxConcurrency() Int {
+		var n = sysconf(84 as C.Int) as Int
+		return if n > 0: n else: 1
+	}
 
 	func getDefaultRuntimeRepositories() [String] {
 		var repos [String] = []

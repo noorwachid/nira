@@ -335,6 +335,11 @@ func initBuiltinSymbols(ctx AnalyzerContext) {
 	var taskIntType = GenericType(UnitType("Task"), [ctx.typeInt])
 	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "read", [ctx.typeInt, ctx.typeInt, bbType], taskIntType)
 	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "write", [ctx.typeInt, ctx.typeInt, bbType, ctx.typeInt], taskIntType)
+	var aioMaxConcSym = SymbolInfo("maxConcurrency", SymbolKind.var, br)
+	aioMaxConcSym.type = ctx.typeInt
+	aioMaxConcSym.modulePath = aioPath
+	aioMaxConcSym.setDeclScope(aioScope)
+	aioScope.define(aioMaxConcSym)
 }
 
 func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {

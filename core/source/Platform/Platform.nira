@@ -1,3 +1,4 @@
 interface Platform {
 	func getDefaultRuntimeRepositories() [String]
+	func getMaxConcurrency() Int
 }

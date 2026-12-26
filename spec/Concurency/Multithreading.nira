@@ -1,5 +1,5 @@
 # Multithreading primitives in Nira:
-# - Thread: OS thread with join(), detach(), Thread.sleep(ms), Thread.yield()
+# - Thread: OS thread with join(), detach(), Thread.sleep(ms), Thread.yield(), Thread.maxConcurrency (Int)
 # - Atomic<T>: lock-free atomic operations (value, load, store, add, sub, swap, compareExchange)
 # - Mutex: mutual exclusion lock (lock, tryLock, unlock, withLock)
 # - ConditionVariable: thread signaling (wait, waitTimeout, signal, broadcast)

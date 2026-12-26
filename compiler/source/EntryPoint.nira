@@ -532,18 +532,94 @@ func _updatePackageLatestEntry(cache [String: Int], pkgId String, info _FolderGr
 	return out
 }
 
-func _compileCFileToPicObj(
+class _CCompileJob {
+	var program String
+	var args [String]
+	var preRemovePath String
+	var okMessage String
+
+	create(program String, args [String], preRemovePath String = "", okMessage String = "") {
+		self.program = program
+		self.args = args
+		self.preRemovePath = preRemovePath
+		self.okMessage = okMessage
+	}
+}
+
+func _runCCompileJobsParallel(jobs [_CCompileJob]) Bool {
+	if jobs.count == 0 { return true }
+	if jobs.count == 1 {
+		var job = jobs[0]
+		if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
+			Disk.Sync.removeFile(job.preRemovePath)
+		}
+		if IO.execute(job.program, job.args) != 0 { return false }
+		if job.okMessage.count > 0 { print(job.okMessage) }
+		return true
+	}
+
+	var maxWorkers = createPlatform().getMaxConcurrency()
+	if maxWorkers < 1 { maxWorkers = 1 }
+	if maxWorkers > jobs.count { maxWorkers = jobs.count }
+
+	var mu = Mutex()
+	var nextIdx = 0
+	var failed = false
+	var threads [Thread] = []
+
+	var w = 0
+	while w < maxWorkers {
+		var th = Thread(() -> {
+			while true {
+				var jobIdx = -1
+				mu.lock()
+				if !failed && nextIdx < jobs.count {
+					jobIdx = nextIdx
+					nextIdx += 1
+				}
+				mu.unlock()
+				if jobIdx < 0 { break }
+
+				var job = jobs[jobIdx]
+				if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
+					Disk.Sync.removeFile(job.preRemovePath)
+				}
+				var code = IO.execute(job.program, job.args)
+				if code != 0 {
+					mu.lock()
+					failed = true
+					mu.unlock()
+					break
+				}
+				if job.okMessage.count > 0 {
+					mu.lock()
+					print(job.okMessage)
+					mu.unlock()
+				}
+			}
+		})
+		threads.append(th)
+		w += 1
+	}
+
+	for th in threads {
+		th.join()
+	}
+	return !failed
+}
+
+func _makePicObjCompileJob(
 	cFilePath String,
 	objPath String,
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool
-) Bool {
+) _CCompileJob? {
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
-		return false
+		return null
 	}
 	var args [String] = ["-fPIC", "-c", cFilePath, "-o", objPath]
 	if release { args.append("-O2") } else { args.append("-O0") }
@@ -553,21 +629,34 @@ func _compileCFileToPicObj(
 		args.append(fl)
 	}
 	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
-	return IO.execute(compiler, args) == 0
+	return _CCompileJob(compiler, args)
 }
 
-func _linkSharedLibFromObjs(
-	objPaths [String],
-	outSoPath String,
+func _compileCFileToPicObj(
+	cFilePath String,
+	objPath String,
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool
 ) Bool {
+	var job = _makePicObjCompileJob(cFilePath, objPath, cCfg, release, debug)
+	if job == null { return false }
+	return IO.execute(job.program, job.args) == 0
+}
+
+func _makeSharedLibLinkJob(
+	objPaths [String],
+	outSoPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	okMessage String = ""
+) _CCompileJob? {
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
-		return false
+		return null
 	}
 	var args [String] = ["-fPIC", "-shared"]
 	for obj in objPaths { args.append(obj) }
@@ -580,7 +669,19 @@ func _linkSharedLibFromObjs(
 	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	args.append("-lm")
 	for lib in cCfg.libraries { args.append("-l\{lib}") }
-	return IO.execute(compiler, args) == 0
+	return _CCompileJob(compiler, args, "", okMessage)
+}
+
+func _linkSharedLibFromObjs(
+	objPaths [String],
+	outSoPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var job = _makeSharedLibLinkJob(objPaths, outSoPath, cCfg, release, debug)
+	if job == null { return false }
+	return IO.execute(job.program, job.args) == 0
 }
 
 func _buildSharedLibraryPackageIncremental(
@@ -632,6 +733,7 @@ func _buildSharedLibraryPackageIncremental(
 		}
 		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
 
+		var picJobs [_CCompileJob] = []
 		var fIdx = 0
 		while fIdx < info.folders.count {
 			var folder = info.folders[fIdx]
@@ -652,11 +754,16 @@ func _buildSharedLibraryPackageIncremental(
 				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
 					return (ok: false, rebuilt: false, info: info)
 				}
-				if !_compileCFileToPicObj(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug) {
+				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				if job == null {
 					return (ok: false, rebuilt: false, info: info)
 				}
+				picJobs.append(job)
 			}
 			fIdx += 1
+		}
+		if !_runCCompileJobsParallel(picJobs) {
+			return (ok: false, rebuilt: false, info: info)
 		}
 	}
 
@@ -714,13 +821,114 @@ func _collectLatestCHeaderTimestamp(depDir String, depManifest PackageManifest) 
 	return latest
 }
 
-func _buildCPackageIncremental(
+func _clonePackageCConfig(src PackageCConfig) PackageCConfig {
+	var out = PackageCConfig()
+	for x in src.libraries { out.libraries.append(x) }
+	for x in src.includeDirectories { out.includeDirectories.append(x) }
+	for x in src.sources { out.sources.append(x) }
+	for x in src.flags { out.flags.append(x) }
+	return out
+}
+
+class _DepBuildNode {
+	var depId String
+	var depDir String
+	var depWk String
+	var depManifest PackageManifest
+	var depSpecs [SourceFileSpec]
+	var allSpecsSnapshot [SourceFileSpec]
+	var externalRootsSnapshot [String]
+	var cCfgSnapshot PackageCConfig
+
+	create(
+		depId String,
+		depDir String,
+		depWk String,
+		depManifest PackageManifest,
+		depSpecs [SourceFileSpec],
+		allSpecsSnapshot [SourceFileSpec],
+		externalRootsSnapshot [String],
+		cCfgSnapshot PackageCConfig
+	) {
+		self.depId = depId
+		self.depDir = depDir
+		self.depWk = depWk
+		self.depManifest = depManifest
+		self.depSpecs = depSpecs
+		self.allSpecsSnapshot = allSpecsSnapshot
+		self.externalRootsSnapshot = externalRootsSnapshot
+		self.cCfgSnapshot = cCfgSnapshot
+	}
+}
+
+class _PendingCBuild {
+	var depId String
+	var depManifestId String
+	var cArchiveOut String
+	var cObjs [String]
+	var latestTs Int
+	var nextCache [String: Int]
+	var needArchive Bool
+	var archiveExists Bool
+
+	create(
+		depId String,
+		depManifestId String,
+		cArchiveOut String,
+		cObjs [String],
+		latestTs Int,
+		nextCache [String: Int],
+		needArchive Bool,
+		archiveExists Bool
+	) {
+		self.depId = depId
+		self.depManifestId = depManifestId
+		self.cArchiveOut = cArchiveOut
+		self.cObjs = cObjs
+		self.latestTs = latestTs
+		self.nextCache = nextCache
+		self.needArchive = needArchive
+		self.archiveExists = archiveExists
+	}
+}
+
+class _PendingSharedBuild {
+	var depId String
+	var depManifest PackageManifest
+	var depSoOut String
+	var objPaths [String]
+	var cCfg PackageCConfig
+	var needRelink Bool
+	var info _FolderGroupInfo
+
+	create(
+		depId String,
+		depManifest PackageManifest,
+		depSoOut String,
+		objPaths [String],
+		cCfg PackageCConfig,
+		needRelink Bool,
+		info _FolderGroupInfo
+	) {
+		self.depId = depId
+		self.depManifest = depManifest
+		self.depSoOut = depSoOut
+		self.objPaths = objPaths
+		self.cCfg = cCfg
+		self.needRelink = needRelink
+		self.info = info
+	}
+}
+
+func _prepareCPackageIncremental(
+	depId String,
 	depManifest PackageManifest,
 	depDir String,
 	depWk String,
 	rctx _PkgResolveCtx,
 	anyChildRebuilt Bool
-) (ok Bool, rebuilt Bool, latestTs Int) {
+) (ok Bool, pending _PendingCBuild?, jobs [_CCompileJob]) {
+	var compileJobs [_CCompileJob] = []
 	var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
 	var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
 	var manifestTs = Disk.Sync.getModifiedTime(depWk)
@@ -737,6 +945,7 @@ func _buildCPackageIncremental(
 
 	var cObjs [String] = []
 	var anyObjRebuilt = false
+	var ensuredDir = false
 	var cIdx = 0
 	for csrc in depManifest.c.sources {
 		var fullCSrc = joinPackagePath(depDir, csrc)
@@ -750,14 +959,19 @@ func _buildCPackageIncremental(
 		var objTs = if objExists: Disk.Sync.getModifiedTime(objPath) else: 0
 		var unitDirty = globalDirty || !objExists || srcTs > objTs || manifestTs > objTs || headerTs > objTs || !cachedTs.has(srcKey) || cachedTs[srcKey] != srcTs
 		if unitDirty {
-			_ensureDirRecursive(cObjDir)
+			if !ensuredDir {
+				_ensureDirRecursive(cObjDir)
+				ensuredDir = true
+			}
 			var cUnitCfg = PackageCConfig()
 			for inc in depManifest.c.includeDirectories { cUnitCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
 			for inc in rctx.cCfg.includeDirectories { cUnitCfg.includeDirectories.append(inc) }
 			for fl in depManifest.c.flags { cUnitCfg.flags.append(fl) }
-			if !_compileCFileToTarget(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true) {
-				return (ok: false, rebuilt: false, latestTs: latestTs)
+			var job = _makeTargetCompileJob(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true)
+			if job == null {
+				return (ok: false, pending: null, jobs: compileJobs)
 			}
+			compileJobs.append(job)
 			anyObjRebuilt = true
 		}
 		cObjs.append(objPath)
@@ -767,29 +981,108 @@ func _buildCPackageIncremental(
 	var archiveExists = Disk.Sync.isFile(cArchiveOut)
 	var archiveTs = if archiveExists: Disk.Sync.getModifiedTime(cArchiveOut) else: 0
 	var needArchive = anyObjRebuilt || !archiveExists || latestTs > archiveTs
-	if needArchive {
-		_ensureDirRecursive(rctx.libDir)
-		if archiveExists {
-			Disk.Sync.removeFile(cArchiveOut)
-		}
-		var arArgs [String] = ["rcs", cArchiveOut]
-		for o in cObjs { arArgs.append(o) }
-		if IO.execute("ar", arArgs) != 0 {
-			return (ok: false, rebuilt: false, latestTs: latestTs)
-		}
-		print("Built C library: \{cArchiveOut}")
-	}
-
-	if rctx.cacheDir.count > 0 {
-		_saveModuleCache(rctx.cacheDir, depManifest.id, nextCache)
-	}
-	return (ok: true, rebuilt: needArchive, latestTs: latestTs)
+	return (ok: true, pending: _PendingCBuild(depId, depManifest.id, cArchiveOut, cObjs, latestTs, nextCache, needArchive, archiveExists), jobs: compileJobs)
 }
 
-func _resolvePackageDeps(
+func _prepareSharedLibraryPackageIncremental(
+	depId String,
+	manifest PackageManifest,
+	ownSpecs [SourceFileSpec],
+	allSpecs [SourceFileSpec],
+	cacheDir String,
+	objDir String,
+	soOut String,
+	externalRoots [String],
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	depRebuilt Bool,
+	enableProfile Bool = false
+) (ok Bool, pending _PendingSharedBuild?, jobs [_CCompileJob]) {
+	var compileJobs [_CCompileJob] = []
+	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
+	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
+	var dirtyFolders [String: Bool] = [:]
+	var anyDirty = false
+	var objPaths [String] = []
+	var cPaths [String] = []
+
+	for folder in info.folders {
+		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
+		var objPath = "\{objDir}/\{modName}.o"
+		var cPath = "\{objDir}/\{modName}.c"
+		objPaths.append(objPath)
+		cPaths.append(cPath)
+		var isDirty = depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		dirtyFolders[folder] = isDirty
+		if isDirty { anyDirty = true }
+	}
+
+	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
+	if anyDirty {
+		_ensureDirRecursive(objDir)
+		var parsed = loadAndParseSourcesAsync(allSpecs)
+		if parsed.count == 0 {
+			_writeErr("error: no source files parsed for library\n")
+			return (ok: false, pending: null, jobs: compileJobs)
+		}
+		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
+		for p in parsed { withRoot.append(p) }
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], enableProfile)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return (ok: false, pending: null, jobs: compileJobs)
+		}
+		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+
+		var fIdx = 0
+		while fIdx < info.folders.count {
+			var folder = info.folders[fIdx]
+			if dirtyFolders[folder] {
+				var folderExtRoots [String] = []
+				for er in externalRoots { folderExtRoots.append(er) }
+				for otherFolder in info.folders {
+					if otherFolder == folder { continue }
+					for sp in info.folderSpecs[otherFolder] {
+						folderExtRoots.append(sp.filePath)
+					}
+				}
+				if fIdx > 0 {
+					folderExtRoots.append("__pkg_root__")
+				}
+				var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
+				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
+				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
+					return (ok: false, pending: null, jobs: compileJobs)
+				}
+				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				if job == null {
+					return (ok: false, pending: null, jobs: compileJobs)
+				}
+				compileJobs.append(job)
+			}
+			fIdx += 1
+		}
+	}
+
+	return (ok: true, pending: _PendingSharedBuild(depId, manifest, soOut, objPaths, cCfg, needRelink, info), jobs: compileJobs)
+}
+
+class _DepBuildGraph {
+	var nodes [_DepBuildNode]
+	var nodeById [String: Int]
+
+	create() {
+		self.nodes = []
+		self.nodeById = [:]
+	}
+}
+
+func _collectDepBuildGraph(
 	manifest PackageManifest,
 	searchRepos [String],
-	rctx _PkgResolveCtx
+	rctx _PkgResolveCtx,
+	graph _DepBuildGraph
 ) Bool {
 	for depId in manifest.dependencies {
 		if rctx.visited.has(depId) { continue }
@@ -819,7 +1112,6 @@ func _resolvePackageDeps(
 			return false
 		}
 
-		# Accumulate repositories from parent into child sub-package
 		var childRepos = _mergeUniqueRepos(searchRepos, depDir, depManifest.repositories)
 
 		for lib in depManifest.c.libraries { rctx.cCfg.libraries.append(lib) }
@@ -838,41 +1130,11 @@ func _resolvePackageDeps(
 			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 		}
 
-		if !_resolvePackageDeps(depManifest, childRepos, rctx) {
+		if !_collectDepBuildGraph(depManifest, childRepos, rctx, graph) {
 			return false
 		}
 
 		rctx.nextDepGraph[depId] = depManifest.dependencies
-		var anyChildRebuilt = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies)
-		if !anyChildRebuilt {
-			for childDep in depManifest.dependencies {
-				if rctx.rebuiltPackages.has(childDep) && rctx.rebuiltPackages[childDep] {
-					anyChildRebuilt = true
-					break
-				}
-			}
-		}
-
-		if depManifest.pkgType == "c" {
-			if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
-				var cBuildRes = _buildCPackageIncremental(depManifest, depDir, depWk, rctx, anyChildRebuilt)
-				if !cBuildRes.ok {
-					return false
-				}
-				rctx.pkgLatestCache[depManifest.id] = cBuildRes.latestTs
-				if cBuildRes.rebuilt {
-					rctx.rebuiltPackages[depId] = true
-				}
-			} else {
-				var manifestTs = Disk.Sync.getModifiedTime(depWk)
-				var headerTs = _collectLatestCHeaderTimestamp(depDir, depManifest)
-				var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
-				if anyChildRebuilt || (rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != latestTs) {
-					rctx.rebuiltPackages[depId] = true
-				}
-				rctx.pkgLatestCache[depManifest.id] = latestTs
-			}
-		}
 
 		var depPkgFiles = collectPackageSourceFiles(depManifest)
 		var depSpecs = _toSourceFileSpecs(depPkgFiles)
@@ -880,30 +1142,13 @@ func _resolvePackageDeps(
 			rctx.addSourceSpec(sp)
 		}
 
+		var allSpecsSnap [SourceFileSpec] = []
+		for sp in rctx.depSourceSpecs { allSpecsSnap.append(sp) }
+		var extRootsSnap [String] = []
+		for er in rctx.externalRoots { extRootsSnap.append(er) }
+		var cCfgSnap = _clonePackageCConfig(rctx.cCfg)
+
 		if rctx.allowPrebuilt && depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
-			var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
-			var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}.so"
-			var buildRes = _buildSharedLibraryPackageIncremental(
-				depManifest,
-				depSpecs,
-				rctx.depSourceSpecs,
-				rctx.cacheDir,
-				depObjDir,
-				depSoOut,
-				rctx.externalRoots,
-				rctx.cCfg,
-				rctx.release,
-				rctx.debug,
-				anyChildRebuilt
-			)
-			if !buildRes.ok {
-				return false
-			}
-			rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, depManifest.id, buildRes.info)
-			if buildRes.rebuilt {
-				rctx.rebuiltPackages[depId] = true
-				print("Built dependency library: \{depSoOut}")
-			}
 			var absLibDir = _normalizeAbsPath(rctx.libDir)
 			for sp in depSpecs {
 				rctx.externalRoots.append(sp.filePath)
@@ -912,23 +1157,254 @@ func _resolvePackageDeps(
 			rctx.cCfg.flags.append("-l\{depManifest.output}")
 			rctx.cCfg.flags.append("-Wl,-rpath,\{absLibDir}")
 		}
+
+		graph.nodeById[depId] = graph.nodes.count
+		graph.nodes.append(_DepBuildNode(depId, depDir, depWk, depManifest, depSpecs, allSpecsSnap, extRootsSnap, cCfgSnap))
 	}
 	return true
 }
 
-func _compileCFileToTarget(
+func _collectTransitiveDepIndices(
+	node _DepBuildNode,
+	nodeById [String: Int],
+	nodes [_DepBuildNode],
+	seen [String: Bool],
+	out [Int]
+) {
+	for childId in node.depManifest.dependencies {
+		if seen.has(childId) { continue }
+		seen[childId] = true
+		if !nodeById.has(childId) { continue }
+		var cIdx = nodeById[childId]
+		var child = nodes[cIdx]
+		_collectTransitiveDepIndices(child, nodeById, nodes, seen, out)
+		out.append(cIdx)
+	}
+}
+
+func _buildNodeScopedCCfg(
+	rootCCfg PackageCConfig,
+	node _DepBuildNode,
+	nodeById [String: Int],
+	nodes [_DepBuildNode],
+	rctx _PkgResolveCtx
+) PackageCConfig {
+	var out = _clonePackageCConfig(rootCCfg)
+	var seen [String: Bool] = [:]
+	var depIndices [Int] = []
+	_collectTransitiveDepIndices(node, nodeById, nodes, seen, depIndices)
+	var absLibDir = _normalizeAbsPath(rctx.libDir)
+
+	for idx in depIndices {
+		var d = nodes[idx]
+		var dm = d.depManifest
+		for lib in dm.c.libraries { out.libraries.append(lib) }
+		for inc in dm.c.includeDirectories { out.includeDirectories.append(joinPackagePath(d.depDir, inc)) }
+		for fl in dm.c.flags { out.flags.append(fl) }
+		if dm.pkgType == "c" && dm.c.sources.count > 0 {
+			if rctx.allowPrebuilt {
+				out.flags.append("-L\{absLibDir}")
+				out.flags.append("-l\{dm.output}")
+			} else {
+				for csrc in dm.c.sources { out.sources.append(joinPackagePath(d.depDir, csrc)) }
+			}
+		} else {
+			for csrc in dm.c.sources { out.sources.append(joinPackagePath(d.depDir, csrc)) }
+		}
+		if rctx.allowPrebuilt && d.depSpecs.count > 0 && (dm.pkgType == "library" || dm.pkgType == "shared") {
+			out.flags.append("-L\{absLibDir}")
+			out.flags.append("-l\{dm.output}")
+			out.flags.append("-Wl,-rpath,\{absLibDir}")
+		}
+	}
+
+	var selfM = node.depManifest
+	for lib in selfM.c.libraries { out.libraries.append(lib) }
+	for inc in selfM.c.includeDirectories { out.includeDirectories.append(joinPackagePath(node.depDir, inc)) }
+	for fl in selfM.c.flags { out.flags.append(fl) }
+	if !(selfM.pkgType == "c" && selfM.c.sources.count > 0 && rctx.allowPrebuilt) {
+		for csrc in selfM.c.sources { out.sources.append(joinPackagePath(node.depDir, csrc)) }
+	}
+	return out
+}
+
+func _resolvePackageDeps(
+	manifest PackageManifest,
+	searchRepos [String],
+	rctx _PkgResolveCtx
+) Bool {
+	var rootCCfg = _clonePackageCConfig(rctx.cCfg)
+	var graph = _DepBuildGraph()
+	if !_collectDepBuildGraph(manifest, searchRepos, rctx, graph) {
+		return false
+	}
+	var nodes = graph.nodes
+	var nodeById = graph.nodeById
+	for node in nodes {
+		node.cCfgSnapshot = _buildNodeScopedCCfg(rootCCfg, node, nodeById, nodes, rctx)
+	}
+
+	var built [String: Bool] = [:]
+	var builtCount = 0
+	while builtCount < nodes.count {
+		var wave [_DepBuildNode] = []
+		for node in nodes {
+			if built.has(node.depId) { continue }
+			var ready = true
+			for childDep in node.depManifest.dependencies {
+				if nodeById.has(childDep) && !built.has(childDep) {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				wave.append(node)
+			}
+		}
+		if wave.count == 0 {
+			for node in nodes {
+				if !built.has(node.depId) {
+					wave.append(node)
+					break
+				}
+			}
+		}
+
+		var waveCompileJobs [_CCompileJob] = []
+		var pendingCBuilds [_PendingCBuild] = []
+		var pendingSharedBuilds [_PendingSharedBuild] = []
+
+		for node in wave {
+			var depId = node.depId
+			var depManifest = node.depManifest
+			var anyChildRebuilt = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies)
+			if !anyChildRebuilt {
+				for childDep in depManifest.dependencies {
+					if rctx.rebuiltPackages.has(childDep) && rctx.rebuiltPackages[childDep] {
+						anyChildRebuilt = true
+						break
+					}
+				}
+			}
+
+			if depManifest.pkgType == "c" {
+				if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
+					var prepC = _prepareCPackageIncremental(depId, depManifest, node.depDir, node.depWk, rctx, anyChildRebuilt)
+					if !prepC.ok || prepC.pending == null {
+						return false
+					}
+					for j in prepC.jobs { waveCompileJobs.append(j) }
+					pendingCBuilds.append(prepC.pending)
+				} else {
+					var manifestTs = Disk.Sync.getModifiedTime(node.depWk)
+					var headerTs = _collectLatestCHeaderTimestamp(node.depDir, depManifest)
+					var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
+					if anyChildRebuilt || (rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != latestTs) {
+						rctx.rebuiltPackages[depId] = true
+					}
+					rctx.pkgLatestCache[depManifest.id] = latestTs
+				}
+			}
+
+			if rctx.allowPrebuilt && node.depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
+				var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
+				var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}.so"
+				var prepShared = _prepareSharedLibraryPackageIncremental(
+					depId,
+					depManifest,
+					node.depSpecs,
+					node.allSpecsSnapshot,
+					rctx.cacheDir,
+					depObjDir,
+					depSoOut,
+					node.externalRootsSnapshot,
+					node.cCfgSnapshot,
+					rctx.release,
+					rctx.debug,
+					anyChildRebuilt
+				)
+				if !prepShared.ok || prepShared.pending == null {
+					return false
+				}
+				for j in prepShared.jobs { waveCompileJobs.append(j) }
+				pendingSharedBuilds.append(prepShared.pending)
+			}
+		}
+
+		if !_runCCompileJobsParallel(waveCompileJobs) {
+			return false
+		}
+
+		var waveLinkJobs [_CCompileJob] = []
+		var ensuredLibDir = false
+		for pc in pendingCBuilds {
+			if pc.needArchive {
+				if !ensuredLibDir {
+					_ensureDirRecursive(rctx.libDir)
+					ensuredLibDir = true
+				}
+				var arArgs [String] = ["rcs", pc.cArchiveOut]
+				for o in pc.cObjs { arArgs.append(o) }
+				var preRm = if pc.archiveExists: pc.cArchiveOut else: ""
+				waveLinkJobs.append(_CCompileJob("ar", arArgs, preRm, "Built C library: \{pc.cArchiveOut}"))
+			}
+		}
+		for ps in pendingSharedBuilds {
+			if ps.needRelink {
+				if !ensuredLibDir {
+					_ensureDirRecursive(rctx.libDir)
+					ensuredLibDir = true
+				}
+				var linkJob = _makeSharedLibLinkJob(ps.objPaths, ps.depSoOut, ps.cCfg, rctx.release, rctx.debug, "Built dependency library: \{ps.depSoOut}")
+				if linkJob == null {
+					return false
+				}
+				waveLinkJobs.append(linkJob)
+			}
+		}
+
+		if !_runCCompileJobsParallel(waveLinkJobs) {
+			return false
+		}
+
+		for pc in pendingCBuilds {
+			if rctx.cacheDir.count > 0 {
+				_saveModuleCache(rctx.cacheDir, pc.depManifestId, pc.nextCache)
+			}
+			rctx.pkgLatestCache[pc.depManifestId] = pc.latestTs
+			if pc.needArchive {
+				rctx.rebuiltPackages[pc.depId] = true
+			}
+		}
+		for ps in pendingSharedBuilds {
+			_saveModuleCache(rctx.cacheDir, ps.depManifest.id, ps.info.folderTimestamps)
+			rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, ps.depManifest.id, ps.info)
+			if ps.needRelink {
+				rctx.rebuiltPackages[ps.depId] = true
+			}
+		}
+
+		for node in wave {
+			built[node.depId] = true
+			builtCount += 1
+		}
+	}
+	return true
+}
+
+func _makeTargetCompileJob(
 	cFilePath String,
 	outPath String,
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool,
 	compileObjOnly Bool
-) Bool {
+) _CCompileJob? {
 	var cCompiler = createCompiler()
 	var compiler = cCompiler.findCCompiler(release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
-		return false
+		return null
 	}
 	var args [String] = []
 	if compileObjOnly {
@@ -954,7 +1430,20 @@ func _compileCFileToTarget(
 		args.append("-lm")
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}
-	return IO.execute(compiler, args) == 0
+	return _CCompileJob(compiler, args)
+}
+
+func _compileCFileToTarget(
+	cFilePath String,
+	outPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	compileObjOnly Bool
+) Bool {
+	var job = _makeTargetCompileJob(cFilePath, outPath, cCfg, release, debug, compileObjOnly)
+	if job == null { return false }
+	return IO.execute(job.program, job.args) == 0
 }
 
 func _compileSharedLib(

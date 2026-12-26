@@ -134,6 +134,12 @@ func testAtomicExtended() {
 	Thread.yield()
 }
 
+func testMaxConcurrency() {
+	assertTrue(Thread.maxConcurrency >= 1, "Thread.maxConcurrency >= 1")
+	assertTrue(AsyncIO.maxConcurrency >= 1, "AsyncIO.maxConcurrency >= 1")
+	assertEqInt(AsyncIO.maxConcurrency, 256, "AsyncIO.maxConcurrency == 256")
+}
+
 func main() {
 	testMutexAndWaitGroup()
 	testConditionVariable()
@@ -141,6 +147,7 @@ func main() {
 	testSemaphore()
 	testBarrier()
 	testAtomicExtended()
+	testMaxConcurrency()
 }
 
 main()

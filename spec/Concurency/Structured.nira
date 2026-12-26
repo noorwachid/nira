@@ -13,6 +13,7 @@ func readFile(path String) Task<String> {
 # Low-level AsyncIO operates on an already-opened file descriptor/handle:
 #   await AsyncIO.read(fd, offset, buffer)!
 #   await AsyncIO.write(fd, offset, buffer, count)!
+#   AsyncIO.maxConcurrency (Int: max concurrent in-flight AsyncIO operations)
 
 var readTask = readFile("package.wk")
 
