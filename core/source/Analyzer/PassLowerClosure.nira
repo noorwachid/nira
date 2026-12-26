@@ -929,7 +929,7 @@ class PassLowerClosure {
 					var selfId = ID(r, "self")
 					selfId.type = closureClassType
 					var ma = MemberAccess(r, selfId, captureFieldName(b))
-					ma.type = captureFieldType(b)
+					ma.type = if !b.isValueType && node.type != null: node.type else: captureFieldType(b)
 					ma.isGenerated = b.isSelf || (b.isValueType && b.isParamOrForVar)
 					return ma
 				}

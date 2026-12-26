@@ -1167,10 +1167,11 @@ class _CGen {
 		} else if stmt is ClassDecl {
 			if stmt.typeParams.count > 0 { return }
 			if stmt.name == "Thread" || stmt.name == "Atomic" || stmt.name == "Mutex" || stmt.name == "ConditionVariable" || stmt.name == "RwLock" || stmt.name == "Semaphore" || stmt.name == "WaitGroup" || stmt.name == "Barrier" || stmt.name == "Actor" || stmt.name == "Channel" { return }
-			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: (if stmt.modulePath.count == 0: modPath else: stmt.modulePath)
+			var actualMp [String] = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
+			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: actualMp
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
-				var e = _TypeRegistryEntry(stmt, mp, mName, isExternal)
+				var e = _TypeRegistryEntry(stmt, if stmt.name == "Box": [] else: actualMp, mName, isExternal)
 				for mem in stmt.members {
 					if mem is CreateDecl {
 						var cr = mem as CreateDecl
