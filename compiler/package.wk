@@ -1,6 +1,6 @@
 (
 	id: "NiraCompiler",
-	program: "nira",
+	symbol: "nira",
 	type: "exec",
 
 	dependencies: [

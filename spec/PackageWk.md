@@ -23,7 +23,7 @@ package.wk
 - `id` (`String`, required): Unique package identifier.
   - For `"library"` packages, `id` becomes the root module prefix (e.g. `id: "Json"` exposes `vendor/json/source/*.nira` as `import Json`, and `vendor/json/source/Sub/*.nira` as `import Json.Sub`).
 - `type` (`String`, required): `"exec"` or `"library"`.
-- `output` (`String`, optional): Output binary or library name. Defaults to the kebab-case form of `id` (e.g. `"JsonMinifier"` → `"json-minifier"`).
+- `symbol` (`String`, optional): Overrides the default output binary or library name. Defaults to the kebab-case form of `id` for executables (e.g. `"JsonMinifier"` → `"json-minifier"`), or `nr-` prefixed kebab-case for libraries (e.g. `"Json"` → `"nr-json"`, producing `libnr-json.so` / `libnr-json.a`). Setting `symbol: "abc"` on a library produces `libabc.so` / `libabc.a`.
 - `sources` (`[String]`, optional):
   - For `"exec"`: entry `.nira` file(s). Defaults to `["source/EntryPoint.nira"]`.
   - For `"library"`: source folder(s) containing `.nira` modules. Defaults to `["source"]`.
@@ -67,7 +67,7 @@ build/
 
 ```wk
 (
-	id: "JsonMinifier", # executable will be named `json-minifier`
+	id: "JsonMinifier", # executable will be named `json-minifier` (override with `symbol: "..."`)
 	type: "exec",
 
 	# defaults to ["source/EntryPoint.nira"] for "exec"
@@ -101,7 +101,7 @@ build/
 
 ```wk
 (
-	id: "Json", # exposes modules with `Json` prefix
+	id: "Json", # exposes modules with `Json` prefix; builds `libnr-json.so` (override with `symbol: "..."`)
 	type: "library",
 
 	# defaults to ["source"] for "library"

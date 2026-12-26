@@ -1,6 +1,6 @@
 (
 	id: "NiraLS",
-	program: "nira-ls",
+	symbol: "nira-ls",
 	type: "exec",
 
 	dependencies: [

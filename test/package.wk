@@ -1,6 +1,6 @@
 (
 	id: "NiraTest",
-	program: "nira-test",
+	symbol: "nira-test",
 	type: "exec",
 
 	dependencies: [

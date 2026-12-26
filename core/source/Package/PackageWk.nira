@@ -134,12 +134,13 @@ func parsePackageWkFile(wkPath String, pkgDir String = ".") PackageManifest! {
 	if root.has("type") && root["type"] is String {
 		m.pkgType = root["type"] as String
 	}
-	if root.has("program") && root["program"] is String {
-		m.output = root["program"] as String
+	if root.has("symbol") && root["symbol"] is String {
+		m.output = root["symbol"] as String
 	} else if root.has("output") && root["output"] is String {
 		m.output = root["output"] as String
 	} else {
-		m.output = toKebabCase(m.id)
+		var baseName = toKebabCase(m.id)
+		m.output = if m.pkgType == "exec": baseName else: "nr-\{baseName}"
 	}
 	var hasExplicitSources = root.has("sources")
 	if hasExplicitSources {
