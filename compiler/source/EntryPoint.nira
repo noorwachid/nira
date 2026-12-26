@@ -1164,21 +1164,30 @@ func _collectDepBuildGraph(
 	return true
 }
 
+class _DepIndexCollector {
+	var seen [String: Bool]
+	var out [Int]
+
+	create() {
+		self.seen = [:]
+		self.out = []
+	}
+}
+
 func _collectTransitiveDepIndices(
 	node _DepBuildNode,
 	nodeById [String: Int],
 	nodes [_DepBuildNode],
-	seen [String: Bool],
-	out [Int]
+	col _DepIndexCollector
 ) {
 	for childId in node.depManifest.dependencies {
-		if seen.has(childId) { continue }
-		seen[childId] = true
+		if col.seen.has(childId) { continue }
+		col.seen[childId] = true
 		if !nodeById.has(childId) { continue }
 		var cIdx = nodeById[childId]
 		var child = nodes[cIdx]
-		_collectTransitiveDepIndices(child, nodeById, nodes, seen, out)
-		out.append(cIdx)
+		_collectTransitiveDepIndices(child, nodeById, nodes, col)
+		col.out.append(cIdx)
 	}
 }
 
@@ -1190,13 +1199,14 @@ func _buildNodeScopedCCfg(
 	rctx _PkgResolveCtx
 ) PackageCConfig {
 	var out = _clonePackageCConfig(rootCCfg)
-	var seen [String: Bool] = [:]
-	var depIndices [Int] = []
-	_collectTransitiveDepIndices(node, nodeById, nodes, seen, depIndices)
+	var col = _DepIndexCollector()
+	_collectTransitiveDepIndices(node, nodeById, nodes, col)
+	var depIndices = col.out
 	var absLibDir = _normalizeAbsPath(rctx.libDir)
 
-	for idx in depIndices {
-		var d = nodes[idx]
+	var dIdx = depIndices.count - 1
+	while dIdx >= 0 {
+		var d = nodes[depIndices[dIdx]]
 		var dm = d.depManifest
 		for lib in dm.c.libraries { out.libraries.append(lib) }
 		for inc in dm.c.includeDirectories { out.includeDirectories.append(joinPackagePath(d.depDir, inc)) }
@@ -1216,6 +1226,7 @@ func _buildNodeScopedCCfg(
 			out.flags.append("-l\{dm.output}")
 			out.flags.append("-Wl,-rpath,\{absLibDir}")
 		}
+		dIdx -= 1
 	}
 
 	var selfM = node.depManifest
