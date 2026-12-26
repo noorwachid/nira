@@ -77,6 +77,7 @@ enum _BuildFlag {
 	thisFlag,
 	pkgInstall,
 	pkgUninstall,
+	profile,
 }
 
 typealias _BuildOptions = (
@@ -593,7 +594,8 @@ func _buildSharedLibraryPackageIncremental(
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool,
-	depRebuilt Bool
+	depRebuilt Bool,
+	enableProfile Bool = false
 ) (ok Bool, rebuilt Bool, info _FolderGroupInfo) {
 	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
 	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
@@ -623,7 +625,7 @@ func _buildSharedLibraryPackageIncremental(
 		}
 		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
 		for p in parsed { withRoot.append(p) }
-		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], enableProfile)
 		if res.errors.count > 0 {
 			_printSemanticErrors(res.errors)
 			return (ok: false, rebuilt: false, info: info)
@@ -1408,14 +1410,15 @@ func _compilePackageExecutable(
 	release Bool,
 	debug Bool,
 	externalRoots [String] = [],
-	unity Bool = false
+	unity Bool = false,
+	enableProfile Bool = false
 ) Bool {
 	var parsed = loadAndParseSourcesAsync(allSpecs)
 	if parsed.count == 0 {
 		_writeErr("error: no source files parsed\n")
 		return false
 	}
-	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null)
+	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null, [], enableProfile)
 	if res.errors.count > 0 {
 		_printSemanticErrors(res.errors)
 		return false
@@ -1853,7 +1856,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			var parsed = loadAndParseSourcesAsync(allSpecs)
 			var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
 			for p in parsed { withRoot.append(p) }
-			var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
+			var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], opts.flags.contains(.profile))
 			if res.errors.count > 0 {
 				_printSemanticErrors(res.errors)
 				return 1
@@ -1889,7 +1892,8 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			mergedC,
 			opts.flags.contains(.release),
 			opts.flags.contains(.debug),
-			anyDepRebuilt
+			anyDepRebuilt,
+			opts.flags.contains(.profile)
 		)
 		if !libBuildRes.ok {
 			return 1
@@ -1910,7 +1914,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	if opts.flags.contains(.emitC) {
 		if opts.outPath.count > 0 { cOut = opts.outPath }
 		var parsed = loadAndParseSourcesAsync(allSpecs)
-		var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null)
+		var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null, [], opts.flags.contains(.profile))
 		if res.errors.count > 0 {
 			_printSemanticErrors(res.errors)
 			return 1
@@ -1929,7 +1933,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
 	var ownInfo = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
 	var cachedOwnTs = _loadModuleCache(cacheDir, manifest.id)
-	var ownDirty = anyDepRebuilt || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity)
+	var ownDirty = anyDepRebuilt || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity) || opts.flags.contains(.profile)
 	if !ownDirty {
 		for folder in ownInfo.folders {
 			if !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder] {
@@ -1939,7 +1943,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		}
 	}
 	if ownDirty {
-		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity)) {
+		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), opts.flags.contains(.profile)) {
 			return 1
 		}
 		_saveModuleCache(cacheDir, manifest.id, ownInfo.folderTimestamps)
@@ -2075,7 +2079,7 @@ func _runBuild(opts _BuildOptions) Int {
 		}
 	}
 
-	var res = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, depModules)
+	var res = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, depModules, opts.flags.contains(.profile))
 	if res.errors.count > 0 {
 		var singlePath = if inputs.count == 1: inputs[0].filePath else: ""
 		_printSemanticErrors(res.errors, singlePath)
@@ -2106,6 +2110,7 @@ func _printUsage() {
 	print("  -w, --working-directory <dir>      Change working directory before running")
 	print("  -c, --c, --emit-c                  Emit C source code instead of compiling binary")
 	print("  -a, --ast, --emit-ast[=STAGE]      Dump AST at stage: parse, resolve, typecheck, closure, refcount, all")
+	print("  --profile                          Enable function profiling (generates profile.json)")
 	print("  -h, --help                         Show this help message")
 }
 
@@ -2148,6 +2153,8 @@ func _mainEntry() Int {
 			opts.flags.add(.system)
 		} else if arg == "--this" {
 			opts.flags.add(.thisFlag)
+		} else if arg == "--profile" {
+			opts.flags.add(.profile)
 		} else if arg == "-a" || arg == "--ast" || arg == "--emit-ast" {
 			opts.flags.add(.emitAst)
 			opts.astStage = AstStage.refCount

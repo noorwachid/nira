@@ -1,0 +1,394 @@
+import Parser
+
+class PassProfile {
+	var ctx AnalyzerContext
+	var tempCounter Int
+	var emittedDecl Bool
+
+	create(ctx AnalyzerContext) {
+		self.ctx = ctx
+		self.tempCounter = 0
+		self.emittedDecl = false
+	}
+
+	func makeBeginCall(r Range, label String) Call {
+		var arg = StringLiteral(r, label)
+		return Call(r, ID(r, "NrxProfileBegin"), [arg])
+	}
+
+	func makeEndCall(r Range, label String) Call {
+		var arg = StringLiteral(r, label)
+		return Call(r, ID(r, "NrxProfileEnd"), [arg])
+	}
+
+	func ensureForeignDecl(src Source) {
+		if emittedDecl { return }
+		emittedDecl = true
+		var r = src.range
+		var pName = FuncParam(r, "name", TypeLiteral(r, ctx.typeString), null)
+		var voidLit = TypeLiteral(r, ctx.typeVoid)
+		var fBegin = FuncDecl(r, "NrxProfileBegin", [], [pName], voidLit, false, false, false, Block(r, []))
+		var fEnd = FuncDecl(r, "NrxProfileEnd", [], [pName], voidLit, false, false, false, Block(r, []))
+		var fd = ForeignDecl(r, "C", [fBegin, fEnd])
+		var nextBody [Node] = [fd]
+		for s in src.body {
+			nextBody.append(s)
+		}
+		src.body = nextBody
+	}
+
+	func formatModPrefix(modPath [String]) String {
+		var prefix = ""
+		for seg in modPath {
+			if prefix.count > 0 { prefix.append(".") }
+			prefix.append(seg)
+		}
+		return prefix
+	}
+
+	func formatName(modPath [String], ownerName String, memberName String) String {
+		var prefix = formatModPrefix(modPath)
+		var res = ""
+		if prefix.count > 0 {
+			res.append(prefix)
+			res.append(".")
+		}
+		if ownerName.count > 0 {
+			res.append(ownerName)
+			res.append(".")
+		}
+		res.append(memberName)
+		return res
+	}
+
+	func isTrivialReturnExpr(expr Node?) Bool {
+		if expr == null { return true }
+		return expr is NullLiteral || expr is BoolLiteral ||
+			expr is ByteLiteral || expr is IntLiteral ||
+			expr is FloatLiteral || expr is StringLiteral || expr is ID
+	}
+
+	func rewriteExprHandlers(expr Node?, label String) {
+		if expr == null { return }
+		if expr is ClosureLiteral { return }
+		if expr is ErrorOr {
+			var eo = expr as ErrorOr
+			rewriteExprHandlers(eo.expr, label)
+			eo.handler = rewriteSingleStmt(eo.handler, label)
+		} else if expr is If {
+			var iff = expr as If
+			rewriteExprHandlers(iff.condition, label)
+			iff.thenBranch = rewriteSingleStmt(iff.thenBranch, label)
+			var eb = iff.elseBranch
+			if eb != null {
+				iff.elseBranch = rewriteSingleStmt(eb, label)
+			}
+		} else if expr is Switch {
+			var sw = expr as Switch
+			rewriteExprHandlers(sw.target, label)
+			for c in sw.cases {
+				for pat in c.patterns {
+					rewriteExprHandlers(pat, label)
+				}
+				c.body = rewriteSingleStmt(c.body, label)
+			}
+		} else if expr is BinOp {
+			rewriteExprHandlers(expr.left, label)
+			rewriteExprHandlers(expr.right, label)
+		} else if expr is UnOp {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is ParenExpr {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is TypeCheck {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is TypeCast {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is MemberAccess {
+			rewriteExprHandlers(expr.target, label)
+		} else if expr is GenericArgs {
+			rewriteExprHandlers(expr.target, label)
+		} else if expr is Call {
+			rewriteExprHandlers(expr.callee, label)
+			for a in expr.args {
+				rewriteExprHandlers(a, label)
+			}
+		} else if expr is Subscript {
+			rewriteExprHandlers(expr.target, label)
+			rewriteExprHandlers(expr.index, label)
+		} else if expr is ErrorPropagate {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is AwaitExpr {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is StringInterp {
+			for p in expr.parts {
+				rewriteExprHandlers(p, label)
+			}
+		} else if expr is ListLiteral {
+			for item in expr.items {
+				rewriteExprHandlers(item, label)
+			}
+		} else if expr is HashTableLiteral {
+			for ent in expr.entries {
+				rewriteExprHandlers(ent.key, label)
+				rewriteExprHandlers(ent.value, label)
+			}
+		} else if expr is TupleLiteral {
+			for ent in expr.entries {
+				rewriteExprHandlers(ent.value, label)
+			}
+		} else if expr is RefAdd {
+			rewriteExprHandlers(expr.expr, label)
+		} else if expr is RefRemove {
+			rewriteExprHandlers(expr.expr, label)
+		}
+	}
+
+	func rewriteSingleStmt(stmt Node, label String) Node {
+		var out = rewriteStmt(stmt, label)
+		if out.count == 1 { return out[0] }
+		return Block(stmt.range, out)
+	}
+
+	func rewriteStmtList(stmts [Node], label String) [Node] {
+		var out [Node] = []
+		for s in stmts {
+			var res = rewriteStmt(s, label)
+			for item in res {
+				out.append(item)
+			}
+		}
+		return out
+	}
+
+	func rewriteStmt(stmt Node?, label String) [Node] {
+		if stmt == null { return [] }
+		if stmt is Block {
+			var blk = stmt as Block
+			blk.body = rewriteStmtList(blk.body, label)
+			return [blk]
+		}
+		if stmt is Return {
+			var ret = stmt as Return
+			rewriteExprHandlers(ret.value, label)
+			var rv = ret.value
+			if rv == null || isTrivialReturnExpr(rv) {
+				return [makeEndCall(ret.range, label), ret]
+			}
+			var rt = rv.type
+			if rt != null && ctx.typeEquals(rt, ctx.typeVoid) {
+				return [rv, makeEndCall(ret.range, label), Return(ret.range, null)]
+			}
+			if rt != null {
+				var tmpName = "__prof_ret_\{tempCounter}"
+				tempCounter += 1
+				var d = Decl(ret.range, tmpName, TypeLiteral(ret.range, rt), rv)
+				d.type = rt
+				d.isGenerated = true
+				var id = ID(ret.range, tmpName)
+				id.type = rt
+				id.isGenerated = true
+				ret.value = id
+				return [d, makeEndCall(ret.range, label), ret]
+			}
+			return [makeEndCall(ret.range, label), ret]
+		}
+		if stmt is If {
+			var iff = stmt as If
+			rewriteExprHandlers(iff.condition, label)
+			iff.thenBranch = rewriteSingleStmt(iff.thenBranch, label)
+			var eb = iff.elseBranch
+			if eb != null {
+				iff.elseBranch = rewriteSingleStmt(eb, label)
+			}
+			return [iff]
+		}
+		if stmt is While {
+			var wh = stmt as While
+			rewriteExprHandlers(wh.condition, label)
+			wh.body = rewriteSingleStmt(wh.body, label)
+			return [wh]
+		}
+		if stmt is For {
+			var fr = stmt as For
+			rewriteExprHandlers(fr.iterable, label)
+			fr.body = rewriteSingleStmt(fr.body, label)
+			return [fr]
+		}
+		if stmt is Switch {
+			var sw = stmt as Switch
+			rewriteExprHandlers(sw.target, label)
+			for c in sw.cases {
+				for pat in c.patterns {
+					rewriteExprHandlers(pat, label)
+				}
+				c.body = rewriteSingleStmt(c.body, label)
+			}
+			return [sw]
+		}
+		if stmt is Decl {
+			rewriteExprHandlers(stmt.value, label)
+			return [stmt]
+		}
+		if stmt is TupleUnpackDecl {
+			rewriteExprHandlers(stmt.value, label)
+			return [stmt]
+		}
+		if stmt is Assign {
+			rewriteExprHandlers(stmt.target, label)
+			rewriteExprHandlers(stmt.value, label)
+			return [stmt]
+		}
+		if stmt is TupleUnpackAssign {
+			for t in stmt.targets {
+				rewriteExprHandlers(t, label)
+			}
+			rewriteExprHandlers(stmt.value, label)
+			return [stmt]
+		}
+		if stmt is AssignSelf {
+			rewriteExprHandlers(stmt.target, label)
+			rewriteExprHandlers(stmt.value, label)
+			return [stmt]
+		}
+		if stmt is RefAdd {
+			rewriteExprHandlers(stmt.expr, label)
+			return [stmt]
+		}
+		if stmt is RefRemove {
+			rewriteExprHandlers(stmt.expr, label)
+			return [stmt]
+		}
+		if stmt is FuncDecl || stmt is ClassDecl || stmt is StructDecl ||
+			stmt is InterfaceDecl || stmt is UnionDecl || stmt is EnumDecl ||
+			stmt is TypeAliasDecl || stmt is ForeignDecl || stmt is Import {
+			instrumentDecl(stmt, [])
+			return [stmt]
+		}
+		rewriteExprHandlers(stmt, label)
+		return [stmt]
+	}
+
+	func instrumentBody(body Node, label String) Block {
+		var blk Block = if body is Block: (body as Block) else: Block(body.range, [body])
+		blk.body = rewriteStmtList(blk.body, label)
+		var nextBody [Node] = [makeBeginCall(blk.range, label)]
+		for s in blk.body {
+			nextBody.append(s)
+		}
+		if blk.body.count == 0 || !(blk.body[blk.body.count - 1] is Return) {
+			nextBody.append(makeEndCall(blk.range, label))
+		}
+		blk.body = nextBody
+		return blk
+	}
+
+	func instrumentDecl(stmt Node, modPath [String]) {
+		if stmt is FuncDecl {
+			var fn = stmt as FuncDecl
+			if fn.typeParams.count > 0 && fn.materializedTypeArgs.count == 0 { return }
+			var mp = if fn.modulePath.count > 0: fn.modulePath else: modPath
+			var label = formatName(mp, "", fn.name)
+			fn.body = instrumentBody(fn.body, label)
+		} else if stmt is ClassDecl {
+			var cl = stmt as ClassDecl
+			if cl.typeParams.count > 0 && cl.materializedTypeArgs.count == 0 { return }
+			var mp = if cl.modulePath.count > 0: cl.modulePath else: modPath
+			for mem in cl.members {
+				if mem is FuncDecl {
+					var mfn = mem as FuncDecl
+					if mfn.typeParams.count > 0 && mfn.materializedTypeArgs.count == 0 { continue }
+					mfn.body = instrumentBody(mfn.body, formatName(mp, cl.name, mfn.name))
+				} else if mem is CreateDecl {
+					var cr = mem as CreateDecl
+					var cname = if cr.name.count > 0: "create_\{cr.name}" else: "create"
+					cr.body = instrumentBody(cr.body, formatName(mp, cl.name, cname))
+				} else if mem is DestroyDecl {
+					var dr = mem as DestroyDecl
+					dr.body = instrumentBody(dr.body, formatName(mp, cl.name, "destroy"))
+				} else if mem is PropertyDecl {
+					var pr = mem as PropertyDecl
+					if pr.getterBody != null {
+						pr.getterBody = instrumentBody(pr.getterBody, formatName(mp, cl.name, "\{pr.symbol}.get"))
+					}
+					if pr.setterBody != null {
+						pr.setterBody = instrumentBody(pr.setterBody, formatName(mp, cl.name, "\{pr.symbol}.set"))
+					}
+				}
+			}
+		} else if stmt is StructDecl {
+			var st = stmt as StructDecl
+			if st.typeParams.count > 0 && st.materializedTypeArgs.count == 0 { return }
+			var mp = if st.modulePath.count > 0: st.modulePath else: modPath
+			for mem in st.members {
+				if mem is FuncDecl {
+					var mfn = mem as FuncDecl
+					if mfn.typeParams.count > 0 && mfn.materializedTypeArgs.count == 0 { continue }
+					mfn.body = instrumentBody(mfn.body, formatName(mp, st.name, mfn.name))
+				} else if mem is CreateDecl {
+					var cr = mem as CreateDecl
+					var cname = if cr.name.count > 0: "create_\{cr.name}" else: "create"
+					cr.body = instrumentBody(cr.body, formatName(mp, st.name, cname))
+				} else if mem is PropertyDecl {
+					var pr = mem as PropertyDecl
+					if pr.getterBody != null {
+						pr.getterBody = instrumentBody(pr.getterBody, formatName(mp, st.name, "\{pr.symbol}.get"))
+					}
+					if pr.setterBody != null {
+						pr.setterBody = instrumentBody(pr.setterBody, formatName(mp, st.name, "\{pr.symbol}.set"))
+					}
+				}
+			}
+		}
+	}
+
+	func isTopLevelDeclOnly(stmt Node) Bool {
+		return stmt is Import || stmt is FuncDecl || stmt is ClassDecl ||
+			stmt is InterfaceDecl || stmt is StructDecl || stmt is UnionDecl ||
+			stmt is EnumDecl || stmt is TypeAliasDecl || stmt is ForeignDecl
+	}
+
+	func runFiles(roots [Node], modPath [String] = [], isRoot Bool = false) {
+		for root in roots {
+			if !(root is Source) { continue }
+			var src = root as Source
+			ensureForeignDecl(src)
+
+			var hasTopLevelExec = false
+			if isRoot {
+				for s in src.body {
+					if !isTopLevelDeclOnly(s) {
+						hasTopLevelExec = true
+						break
+					}
+				}
+			}
+
+			for s in src.body {
+				instrumentDecl(s, modPath)
+			}
+
+			if isRoot && hasTopLevelExec {
+				var nextBody [Node] = []
+				var insertedBegin = false
+				for s in src.body {
+					if isTopLevelDeclOnly(s) {
+						nextBody.append(s)
+					} else {
+						if !insertedBegin {
+							insertedBegin = true
+							nextBody.append(makeBeginCall(src.range, "<main>"))
+						}
+						var rewritten = rewriteStmt(s, "<main>")
+						for rs in rewritten {
+							nextBody.append(rs)
+						}
+					}
+				}
+				if insertedBegin && (nextBody.count == 0 || !(nextBody[nextBody.count - 1] is Return)) {
+					nextBody.append(makeEndCall(src.range, "<main>"))
+				}
+				src.body = nextBody
+			}
+		}
+	}
+}
