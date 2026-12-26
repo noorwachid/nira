@@ -11,6 +11,11 @@ func makeTriple() (Int, String, Bool) {
 var gx, gy = (10, "top")
 gx, gy = (20, "updated")
 
+typealias OptTuple = (
+	name String? = null,
+	db String? = null,
+)
+
 func main() {
 	assertEqInt(gx, 20, "top-level unpack int")
 	assertEqString(gy, "updated", "top-level unpack str")
@@ -42,6 +47,13 @@ func main() {
 	var p1, p2 = pt
 	assertEqInt(p1, 3, "named tuple p1")
 	assertEqInt(p2, 4, "named tuple p2")
+
+	var opts OptTuple = (name: null)
+	assertTrue(opts.name == null, "optional tuple field null")
+	assertTrue(opts.db == null, "optional tuple omitted field null")
+	var opts2 OptTuple = (name: "prod", db: null)
+	assertTrue(opts2.name != null, "optional tuple field non-null")
+	assertTrue(opts2.db == null, "optional tuple second field null")
 }
 
 main()

@@ -4201,14 +4201,30 @@ class _CGen {
 			return call
 		} else if expr is TupleLiteral {
 			var tc = cType(expr.type)
+			var tt TupleType? = if expr.type != null && expr.type is TupleType: expr.type as TupleType else: null
 			var res = "(\{tc}){ "
 			var i = 0
 			while i < expr.entries.count {
 				if i > 0 { res.append(", ") }
-				if expr.entries[i].name.count > 0 {
-					res.append(".Nr_\{expr.entries[i].name} = ")
+				var entry = expr.entries[i]
+				if entry.name.count > 0 {
+					res.append(".Nr_\{entry.name} = ")
 				}
-				res.append(emitExpr(expr.entries[i].value))
+				var elType Type? = null
+				if tt != null {
+					if entry.name.count > 0 {
+						for el in tt.elements {
+							if el.name == entry.name {
+								elType = el.elemType
+								break
+							}
+						}
+					} else if i < tt.elements.count {
+						elType = tt.elements[i].elemType
+					}
+				}
+				var valExpr = emitExpr(entry.value)
+				res.append(wrapAssignValue(elType, entry.value, valExpr))
 				i += 1
 			}
 			res.append(" }")
