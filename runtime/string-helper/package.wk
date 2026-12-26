@@ -5,6 +5,8 @@
 	sources: [
 		"source/Binding.nira",
 		"source/StringHelper.nira",
+		"source/Insensitive/Binding.nira",
+		"source/Insensitive/Insensitive.nira",
 	],
 
 	c: (

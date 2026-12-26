@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import Network
 import Network.Tls
 import IO
@@ -87,8 +88,8 @@ func testTlsHandshakeAndEcho() {
 	assertTrue(ok, "TLS serverTask succeeded")
 	listener.close()
 
-	Disk.removeFileSync(certPath)
-	Disk.removeFileSync(keyPath)
+	Disk.Sync.removeFile(certPath)
+	Disk.Sync.removeFile(keyPath)
 }
 
 func main() {

@@ -1,6 +1,4 @@
 foreign C {
-	func nira_time_now_realtime_ns() Int64
-	func nira_time_now_monotonic_ns() Int64
 	func nira_time_sleep_ns(ns Int64)
 	func nira_time_local_offset_seconds(unixSec Int64) Int32
 }

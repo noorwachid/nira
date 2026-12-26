@@ -7,6 +7,10 @@
 		"source/Time.nira",
 		"source/Parse.nira",
 		"source/Format.nira",
+		"source/Monotonic/Binding.nira",
+		"source/Monotonic/Monotonic.nira",
+		"source/Unix/Binding.nira",
+		"source/Unix/Unix.nira",
 	],
 
 	platforms: (

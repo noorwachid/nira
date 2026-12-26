@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import Nira.Platform
 import Nira.Parser
 import Nira.Analyzer
@@ -45,10 +46,10 @@ func _findNearestPackageWk(startDir String) (pkgDir String, wkPath String) {
 	var depth = 0
 	while cur.count > 0 && depth < 16 {
 		var cand = joinPackagePath(cur, "package.wk")
-		if Disk.isFileSync(cand) {
+		if Disk.Sync.isFile(cand) {
 			return (pkgDir: cur, wkPath: cand)
 		}
-		var parent = Disk.getParentDirectoryPath(cur)
+		var parent = Disk.getDirectory(cur)
 		if parent.count == 0 || parent == cur { break }
 		cur = parent
 		depth += 1
@@ -71,7 +72,7 @@ func _resolveDepsRecursive(
 		var depDir = ""
 		if cache.has(depId) {
 			var cachedDir = cache[depId]
-			if Disk.isFileSync(joinPackagePath(cachedDir, "package.wk")) {
+			if Disk.Sync.isFile(joinPackagePath(cachedDir, "package.wk")) {
 				depDir = cachedDir
 			}
 		}
@@ -125,7 +126,7 @@ func _collectAstImportNames(root Node?) [String] {
 
 func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
 	var out = LspPkgContext()
-	var startDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: rootDir
+	var startDir = if filePath.count > 0: Disk.getDirectory(filePath) else: rootDir
 	if startDir.count == 0 { startDir = rootDir }
 
 	var found = if startDir.count > 0: _findNearestPackageWk(startDir) else: (pkgDir: "", wkPath: "")
@@ -158,7 +159,7 @@ func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
 	}
 	if manifest.repositories.count == 0 {
 		var vendorDir = joinPackagePath(found.pkgDir, "vendor")
-		if Disk.isDirectorySync(vendorDir) {
+		if Disk.Sync.isDirectory(vendorDir) {
 			searchRepos.append(vendorDir)
 		}
 	}
@@ -230,7 +231,7 @@ func lspAnalyzeDocument(
 		return LspAnalyzedDoc([], [], [])
 	}
 
-	var baseDir = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: pkgCtx.pkgDir
+	var baseDir = if filePath.count > 0: Disk.getDirectory(filePath) else: pkgCtx.pkgDir
 	var activeModPath [String] = []
 	var otherSpecs [SourceFileSpec] = []
 	var seenSpec [String: Bool] = [:]

@@ -116,7 +116,7 @@ class _LspServer {
 	}
 
 	func _getPkgContext(filePath String) LspPkgContext {
-		var key = if filePath.count > 0: Disk.getParentDirectoryPath(filePath) else: _rootDir
+		var key = if filePath.count > 0: Disk.getDirectory(filePath) else: _rootDir
 		if key.count == 0 { key = _rootDir }
 		if _pkgCache.has(key) {
 			return _pkgCache[key]

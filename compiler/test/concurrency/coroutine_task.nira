@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import TestSuite
 
 func coroutine(label String, log [String]) Task<Void> {
@@ -38,7 +39,7 @@ func main() {
 	assertTrue(coA.status == TaskStatus.completed, "coA status completed")
 
 	var tmpPath = "/tmp/nira_asyncio_unit_test.txt"
-	Disk.writeFileSync(tmpPath, "hello asyncio world!".toBytes())
+	Disk.Sync.writeFile(tmpPath, "hello asyncio world!".toBytes())
 
 	var readTask = readFileTask(tmpPath)
 	var content = await readTask or {
@@ -97,5 +98,5 @@ func main() {
 	}
 	assertEqInt(stepDetachVal, 500500, "stepDetachTask value")
 
-	Disk.removeFileSync(tmpPath)
+	Disk.Sync.removeFile(tmpPath)
 }

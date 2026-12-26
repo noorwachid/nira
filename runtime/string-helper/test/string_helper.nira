@@ -1,78 +1,79 @@
 import StringHelper
+import StringHelper.Insensitive
 import TestSuite
 
 func testInsensitiveChecks() {
-	assertTrue(StringHelper.insensitiveContains("Hello World", "hello"), "contains lower")
-	assertTrue(StringHelper.insensitiveContains("Hello World", "WORLD"), "contains upper")
-	assertTrue(StringHelper.insensitiveContains("Hello World", "o wO"), "contains mixed")
-	assertTrue(StringHelper.insensitiveContains("Hello", ""), "contains empty needle")
-	assertFalse(StringHelper.insensitiveContains("", "a"), "empty contains non-empty")
-	assertFalse(StringHelper.insensitiveContains("Hello", "world"), "contains missing")
+	assertTrue(StringHelper.Insensitive.contains("Hello World", "hello"), "contains lower")
+	assertTrue(StringHelper.Insensitive.contains("Hello World", "WORLD"), "contains upper")
+	assertTrue(StringHelper.Insensitive.contains("Hello World", "o wO"), "contains mixed")
+	assertTrue(StringHelper.Insensitive.contains("Hello", ""), "contains empty needle")
+	assertFalse(StringHelper.Insensitive.contains("", "a"), "empty contains non-empty")
+	assertFalse(StringHelper.Insensitive.contains("Hello", "world"), "contains missing")
 	# Ensure bitmask does not confuse space (0x20) with NUL or '[' (0x5B) with '{' (0x7B)
-	assertFalse(StringHelper.insensitiveContains("a[b", "a{b"), "non-letter [ vs {")
-	assertFalse(StringHelper.insensitiveContains("a b", "a\0b"), "space vs nul")
+	assertFalse(StringHelper.Insensitive.contains("a[b", "a{b"), "non-letter [ vs {")
+	assertFalse(StringHelper.Insensitive.contains("a b", "a\0b"), "space vs nul")
 
-	assertTrue(StringHelper.insensitiveStartsWith("Hello World", "heLLo"), "startsWith match")
-	assertTrue(StringHelper.insensitiveStartsWith("Hello", ""), "startsWith empty")
-	assertFalse(StringHelper.insensitiveStartsWith("Hi", "hello"), "startsWith longer")
-	assertFalse(StringHelper.insensitiveStartsWith("Hello", "world"), "startsWith mismatch")
+	assertTrue(StringHelper.Insensitive.startsWith("Hello World", "heLLo"), "startsWith match")
+	assertTrue(StringHelper.Insensitive.startsWith("Hello", ""), "startsWith empty")
+	assertFalse(StringHelper.Insensitive.startsWith("Hi", "hello"), "startsWith longer")
+	assertFalse(StringHelper.Insensitive.startsWith("Hello", "world"), "startsWith mismatch")
 
-	assertTrue(StringHelper.insensitiveEndsWith("Hello World", "wOrLd"), "endsWith match")
-	assertTrue(StringHelper.insensitiveEndsWith("Hello", ""), "endsWith empty")
-	assertFalse(StringHelper.insensitiveEndsWith("Hi", "hello"), "endsWith longer")
-	assertFalse(StringHelper.insensitiveEndsWith("Hello", "hell"), "endsWith mismatch")
+	assertTrue(StringHelper.Insensitive.endsWith("Hello World", "wOrLd"), "endsWith match")
+	assertTrue(StringHelper.Insensitive.endsWith("Hello", ""), "endsWith empty")
+	assertFalse(StringHelper.Insensitive.endsWith("Hi", "hello"), "endsWith longer")
+	assertFalse(StringHelper.Insensitive.endsWith("Hello", "hell"), "endsWith mismatch")
 }
 
 func testInsensitiveCompare() {
-	assertEqInt(StringHelper.insensitiveCompare("Hello", "hElLo"), 0, "compare equal")
-	assertEqInt(StringHelper.insensitiveCompare("abc", "ABD"), -1, "compare less")
-	assertEqInt(StringHelper.insensitiveCompare("abd", "ABC"), 1, "compare greater")
-	assertEqInt(StringHelper.insensitiveCompare("abc", "ABCD"), -1, "compare shorter")
-	assertEqInt(StringHelper.insensitiveCompare("ABCD", "abc"), 1, "compare longer")
-	assertEqInt(StringHelper.insensitiveCompare("", ""), 0, "compare empty")
+	assertEqInt(StringHelper.Insensitive.compare("Hello", "hElLo"), 0, "compare equal")
+	assertEqInt(StringHelper.Insensitive.compare("abc", "ABD"), -1, "compare less")
+	assertEqInt(StringHelper.Insensitive.compare("abd", "ABC"), 1, "compare greater")
+	assertEqInt(StringHelper.Insensitive.compare("abc", "ABCD"), -1, "compare shorter")
+	assertEqInt(StringHelper.Insensitive.compare("ABCD", "abc"), 1, "compare longer")
+	assertEqInt(StringHelper.Insensitive.compare("", ""), 0, "compare empty")
 }
 
 func testInsensitiveFindAndFindAll() {
-	assertEqInt(StringHelper.insensitiveFind("Hello World", "ELLO"), 1, "find middle")
-	assertEqInt(StringHelper.insensitiveFind("Hello World", "world"), 6, "find suffix")
-	assertEqInt(StringHelper.insensitiveFind("Hello World", "xyz"), -1, "find missing")
-	assertEqInt(StringHelper.insensitiveFind("Hello", ""), 0, "find empty")
-	assertEqInt(StringHelper.insensitiveFind("Hi", "HELLO"), -1, "find longer")
-	assertEqInt(StringHelper.insensitiveFind("abABcababABD", "AbAbD"), 7, "find kmp backtrack")
+	assertEqInt(StringHelper.Insensitive.find("Hello World", "ELLO"), 1, "find middle")
+	assertEqInt(StringHelper.Insensitive.find("Hello World", "world"), 6, "find suffix")
+	assertEqInt(StringHelper.Insensitive.find("Hello World", "xyz"), -1, "find missing")
+	assertEqInt(StringHelper.Insensitive.find("Hello", ""), 0, "find empty")
+	assertEqInt(StringHelper.Insensitive.find("Hi", "HELLO"), -1, "find longer")
+	assertEqInt(StringHelper.Insensitive.find("abABcababABD", "AbAbD"), 7, "find kmp backtrack")
 
-	var fa1 = StringHelper.insensitiveFindAll("HeLLo worLd", "l")
+	var fa1 = StringHelper.Insensitive.findAll("HeLLo worLd", "l")
 	assertEqInt(fa1.count, 3, "findAll count")
 	assertEqInt(fa1[0], 2, "findAll[0]")
 	assertEqInt(fa1[1], 3, "findAll[1]")
 	assertEqInt(fa1[2], 9, "findAll[2]")
 
-	var fa2 = StringHelper.insensitiveFindAll("AaAa", "AA")
+	var fa2 = StringHelper.Insensitive.findAll("AaAa", "AA")
 	assertEqInt(fa2.count, 2, "findAll non-overlapping count")
 	assertEqInt(fa2[0], 0, "findAll non-overlapping[0]")
 	assertEqInt(fa2[1], 2, "findAll non-overlapping[1]")
 
-	assertEqInt(StringHelper.insensitiveFindAll("Hello", "").count, 0, "findAll empty")
-	assertEqInt(StringHelper.insensitiveFindAll("Hello", "z").count, 0, "findAll missing")
+	assertEqInt(StringHelper.Insensitive.findAll("Hello", "").count, 0, "findAll empty")
+	assertEqInt(StringHelper.Insensitive.findAll("Hello", "z").count, 0, "findAll missing")
 
 	# Long pattern (> 256 bytes) to exercise heap LPS path
 	var pat = StringHelper.repeat("aB", 135)
 	var hay = "xx\{StringHelper.repeat("Ab", 140)}yy"
-	assertTrue(StringHelper.insensitiveContains(hay, pat), "long pattern contains")
-	assertEqInt(StringHelper.insensitiveFind(hay, pat), 2, "long pattern find")
-	assertEqInt(StringHelper.insensitiveFindAll(hay, pat).count, 1, "long pattern findAll")
+	assertTrue(StringHelper.Insensitive.contains(hay, pat), "long pattern contains")
+	assertEqInt(StringHelper.Insensitive.find(hay, pat), 2, "long pattern find")
+	assertEqInt(StringHelper.Insensitive.findAll(hay, pat).count, 1, "long pattern findAll")
 }
 
 func testInsensitiveReplace() {
-	assertEqString(StringHelper.insensitiveReplace("Hello World", "LO", "p"), "Help World", "replace first")
-	assertEqString(StringHelper.insensitiveReplace("Hello World", "xyz", "abc"), "Hello World", "replace missing")
-	assertEqString(StringHelper.insensitiveReplace("Hello", "", "x"), "Hello", "replace empty target")
-	assertEqString(StringHelper.insensitiveReplace("Hello World", "WORLD", "Nira Programming"), "Hello Nira Programming", "replace grow")
+	assertEqString(StringHelper.Insensitive.replace("Hello World", "LO", "p"), "Help World", "replace first")
+	assertEqString(StringHelper.Insensitive.replace("Hello World", "xyz", "abc"), "Hello World", "replace missing")
+	assertEqString(StringHelper.Insensitive.replace("Hello", "", "x"), "Hello", "replace empty target")
+	assertEqString(StringHelper.Insensitive.replace("Hello World", "WORLD", "Nira Programming"), "Hello Nira Programming", "replace grow")
 
-	assertEqString(StringHelper.insensitiveReplaceAll("HeLLo worLd", "l", "X"), "HeXXo worXd", "replaceAll chars")
-	assertEqString(StringHelper.insensitiveReplaceAll("AaAa", "aa", "b"), "bb", "replaceAll non-overlapping")
-	assertEqString(StringHelper.insensitiveReplaceAll("aAa", "A", ""), "", "replaceAll to empty")
-	assertEqString(StringHelper.insensitiveReplaceAll("Hello", "xyz", "abc"), "Hello", "replaceAll missing")
-	assertEqString(StringHelper.insensitiveReplaceAll("Hello", "", "x"), "Hello", "replaceAll empty target")
+	assertEqString(StringHelper.Insensitive.replaceAll("HeLLo worLd", "l", "X"), "HeXXo worXd", "replaceAll chars")
+	assertEqString(StringHelper.Insensitive.replaceAll("AaAa", "aa", "b"), "bb", "replaceAll non-overlapping")
+	assertEqString(StringHelper.Insensitive.replaceAll("aAa", "A", ""), "", "replaceAll to empty")
+	assertEqString(StringHelper.Insensitive.replaceAll("Hello", "xyz", "abc"), "Hello", "replaceAll missing")
+	assertEqString(StringHelper.Insensitive.replaceAll("Hello", "", "x"), "Hello", "replaceAll empty target")
 }
 
 func testCaseAndTransform() {

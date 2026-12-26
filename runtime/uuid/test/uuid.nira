@@ -25,7 +25,7 @@ func _isValidUuidFormat(s String) Bool {
 }
 
 func testNilAndMax() {
-	var n = Uuid.nil()
+	var n = Uuid.Null()
 	assertTrue(n.isNil(), "nil UUID should satisfy isNil()")
 	assertFalse(n.isMax(), "nil UUID should not satisfy isMax()")
 	assertEqString(n.toString(), "00000000-0000-0000-0000-000000000000", "nil toString")
@@ -33,7 +33,7 @@ func testNilAndMax() {
 	assertEqString(n.toUrn(), "urn:uuid:00000000-0000-0000-0000-000000000000", "nil toUrn")
 	assertEqInt(n.getVersion(), 0, "nil version")
 
-	var m = Uuid.max()
+	var m = Uuid.Max()
 	assertTrue(m.isMax(), "max UUID should satisfy isMax()")
 	assertFalse(m.isNil(), "max UUID should not satisfy isNil()")
 	assertEqString(m.toString(), "ffffffff-ffff-ffff-ffff-ffffffffffff", "max toString")
@@ -46,10 +46,10 @@ func testNilAndMax() {
 }
 
 func testUuidV4() {
-	var prev = Uuid.v4()
+	var prev = Uuid.V4()
 	var i = 0
 	while i < 100 {
-		var u = Uuid.v4()
+		var u = Uuid.V4()
 		assertEqInt(u.getVersion(), 4, "v4 version must be 4")
 		assertEqInt(u.getVariant(), 2, "v4 variant must be RFC 9562 (2)")
 		assertFalse(u.isNil(), "v4 must not be nil")
@@ -76,7 +76,7 @@ func testUuidV4() {
 }
 
 func testUuidV7() {
-	var prev = Uuid.v7()
+	var prev = Uuid.V7()
 	assertEqInt(prev.getVersion(), 7, "v7 version must be 7")
 	assertEqInt(prev.getVariant(), 2, "v7 variant must be RFC 9562 (2)")
 
@@ -88,7 +88,7 @@ func testUuidV7() {
 
 	var i = 0
 	while i < 5000 {
-		var cur = Uuid.v7()
+		var cur = Uuid.V7()
 		assertEqInt(cur.getVersion(), 7, "v7 version must be 7")
 		assertEqInt(cur.getVariant(), 2, "v7 variant must be 2")
 		assertTrue(_isValidUuidFormat(cur.toString()), "v7 string format invalid")
@@ -98,7 +98,7 @@ func testUuidV7() {
 	}
 
 	var customMs = 1700000000123
-	var custom = Uuid.v7FromTimestampMs(customMs) or {
+	var custom = Uuid.V7FromTimestampMs(customMs) or {
 		fail("v7FromTimestampMs failed: \{error.message}")
 		return
 	}
@@ -111,16 +111,16 @@ func testUuidV7() {
 	assertEqInt(gotMs, customMs, "custom v7 timestampMs roundtrip")
 
 	var negErr = false
-	var _neg = Uuid.v7FromTimestampMs(-1) or {
+	var _neg = Uuid.V7FromTimestampMs(-1) or {
 		negErr = true
-		Uuid.nil()
+		Uuid.Null()
 	}
 	assertTrue(negErr, "negative timestampMs should fail")
 
 	var overflowErr = false
-	var _over = Uuid.v7FromTimestampMs(281474976710656) or {
+	var _over = Uuid.V7FromTimestampMs(281474976710656) or {
 		overflowErr = true
-		Uuid.nil()
+		Uuid.Null()
 	}
 	assertTrue(overflowErr, "49-bit timestampMs should fail")
 }
@@ -161,7 +161,7 @@ func testParseAndBytes() {
 
 	var bytes = u1.toBytes()
 	assertEqInt(bytes.count, 16, "toBytes length")
-	var uFromBytes = Uuid.fromBytes(bytes) or {
+	var uFromBytes = Uuid.FromBytes(bytes) or {
 		fail("fromBytes failed: \{error.message}")
 		return
 	}
@@ -185,7 +185,7 @@ func testParseAndBytes() {
 		var failed = false
 		var _ = Uuid.parse(bad) or {
 			failed = true
-			Uuid.nil()
+			Uuid.Null()
 		}
 		assertTrue(failed, "expected parse failure for: \{bad}")
 		idx += 1
@@ -193,9 +193,9 @@ func testParseAndBytes() {
 
 	var shortBytes [Byte] = [1 as Byte, 2 as Byte, 3 as Byte]
 	var shortFailed = false
-	var _ = Uuid.fromBytes(shortBytes) or {
+	var _ = Uuid.FromBytes(shortBytes) or {
 		shortFailed = true
-		Uuid.nil()
+		Uuid.Null()
 	}
 	assertTrue(shortFailed, "fromBytes with 3 bytes should fail")
 }

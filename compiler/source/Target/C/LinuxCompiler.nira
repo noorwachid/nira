@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import IO
 
 class LinuxCompiler: Compiler {
@@ -17,8 +18,8 @@ class LinuxCompiler: Compiler {
 				if dir.count == 0 {
 					dir = "."
 				}
-				var full = Disk.joinPath(dir, name)
-				if Disk.isExecutableSync(full) {
+				var full = Disk.join(dir, name)
+				if Disk.Sync.isExecutable(full) {
 					return full
 				}
 				start = colon + 1
@@ -26,8 +27,8 @@ class LinuxCompiler: Compiler {
 		}
 		var fallbacks = ["/usr/local/bin", "/usr/bin", "/bin"]
 		for fb in fallbacks {
-			var full = Disk.joinPath(fb, name)
-			if Disk.isExecutableSync(full) {
+			var full = Disk.join(fb, name)
+			if Disk.Sync.isExecutable(full) {
 				return full
 			}
 		}

@@ -1,23 +1,25 @@
+import Disk.Sync
+
 func exists(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.existsSync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.exists(path))!
 }
 
 func isFile(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.isFileSync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.isFile(path))!
 }
 
 func isDirectory(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.isDirectorySync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.isDirectory(path))!
 }
 
 func isExecutable(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.isExecutableSync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.isExecutable(path))!
 }
 
-func getFileSize(path String) Task<Int> {
-	return await Task<Int>.detach(() -> Disk.getFileSizeSync(path))!
+func getSize(path String) Task<Int> {
+	return await Task<Int>.detach(() -> Disk.Sync.getSize(path))!
 }
 
 func getModifiedTime(path String) Task<Int> {
-	return await Task<Int>.detach(() -> Disk.getModifiedTimeSync(path))!
+	return await Task<Int>.detach(() -> Disk.Sync.getModifiedTime(path))!
 }

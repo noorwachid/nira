@@ -1,3 +1,6 @@
+import Time.Monotonic
+import Time.Unix
+
 class TimeError: Error {
 	var offset Int
 
@@ -7,7 +10,7 @@ class TimeError: Error {
 	}
 }
 
-func floorDiv(a Int, b Int) Int {
+func _floorDiv(a Int, b Int) Int {
 	var q = a / b
 	var r = a % b
 	if r < 0 {
@@ -16,7 +19,7 @@ func floorDiv(a Int, b Int) Int {
 	return q
 }
 
-func floorMod(a Int, b Int) Int {
+func _floorMod(a Int, b Int) Int {
 	var r = a % b
 	if r < 0 {
 		r += b
@@ -28,7 +31,7 @@ func isLeapYear(year Int) Bool {
 	return (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0))
 }
 
-func daysInMonth(year Int, month Int) Int {
+func getDaysInMonth(year Int, month Int) Int {
 	if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
 		return 31
 	}
@@ -144,10 +147,6 @@ struct Duration {
 
 # --- Performance / Monotonic Clock (guaranteed never to go backwards) ---
 
-func monotonic() Duration {
-	return Duration(nira_time_now_monotonic_ns() as Int)
-}
-
 struct Instant {
 	var nanoseconds Int
 
@@ -156,17 +155,17 @@ struct Instant {
 	}
 
 	create Now() {
-		self.nanoseconds = monotonic().nanoseconds
+		self.nanoseconds = Time.Monotonic.now().nanoseconds
 	}
 
 	var elapsed Duration {
 		get {
-			var diff = monotonic().nanoseconds - nanoseconds
+			var diff = Time.Monotonic.now().nanoseconds - nanoseconds
 			return Duration(if diff < 0: 0 else: diff)
 		}
 	}
 
-	func durationSince(earlier Instant) Duration {
+	func getDurationSince(earlier Instant) Duration {
 		var diff = nanoseconds - earlier.nanoseconds
 		return Duration(if diff < 0: 0 else: diff)
 	}
@@ -188,14 +187,14 @@ class Stopwatch {
 
 	func start() {
 		if !_running {
-			_startNs = monotonic().nanoseconds
+			_startNs = Time.Monotonic.now().nanoseconds
 			_running = true
 		}
 	}
 
 	func stop() {
 		if _running {
-			var diff = monotonic().nanoseconds - _startNs
+			var diff = Time.Monotonic.now().nanoseconds - _startNs
 			if diff > 0 {
 				_accumulatedNs += diff
 			}
@@ -211,7 +210,7 @@ class Stopwatch {
 
 	func restart() {
 		_accumulatedNs = 0
-		_startNs = monotonic().nanoseconds
+		_startNs = Time.Monotonic.now().nanoseconds
 		_running = true
 	}
 
@@ -224,7 +223,7 @@ class Stopwatch {
 			if !_running {
 				return Duration(_accumulatedNs)
 			}
-			var diff = monotonic().nanoseconds - _startNs
+			var diff = Time.Monotonic.now().nanoseconds - _startNs
 			return Duration(_accumulatedNs + (if diff > 0: diff else: 0))
 		}
 	}
@@ -238,31 +237,15 @@ func sleep(d Duration) {
 
 # --- Wall Clock & Timestamp Conversion ---
 
-func nowUnixNs() Int {
-	return nira_time_now_realtime_ns() as Int
-}
-
-func nowUnixUs() Int {
-	return floorDiv(nowUnixNs(), 1000)
-}
-
-func nowUnixMs() Int {
-	return floorDiv(nowUnixNs(), 1000000)
-}
-
-func nowUnixSeconds() Int {
-	return floorDiv(nowUnixNs(), 1000000000)
-}
-
-func localUtcOffsetSeconds(unixSeconds Int = -1) Int {
-	var sec = if unixSeconds < 0: nowUnixSeconds() else: unixSeconds
+func getLocalUtcOffsetSeconds(unixSeconds Int = -1) Int {
+	var sec = if unixSeconds < 0: Time.Unix.nowSeconds() else: unixSeconds
 	return nira_time_local_offset_seconds(sec as Int64) as Int
 }
 
 func _civilFromUnixSec(unixSec Int, offsetSeconds Int) (year Int, month Int, day Int, hour Int, minute Int, second Int) {
 	var localSec = unixSec + offsetSeconds
-	var days = floorDiv(localSec, 86400)
-	var secOfDay = floorMod(localSec, 86400)
+	var days = _floorDiv(localSec, 86400)
+	var secOfDay = _floorMod(localSec, 86400)
 
 	var hour = secOfDay / 3600
 	var rem = secOfDay % 3600
@@ -285,7 +268,7 @@ func _civilFromUnixSec(unixSec Int, offsetSeconds Int) (year Int, month Int, day
 	return (year: y, month: m, day: d, hour: hour, minute: minute, second: second)
 }
 
-struct DateTime {
+struct Date {
 	var year Int
 	var month Int
 	var day Int
@@ -325,7 +308,7 @@ struct DateTime {
 		nanosecond Int = 0,
 		offsetSeconds Int = 0
 	)! {
-		validateDateTime(year, month, day, hour, minute, second, nanosecond, offsetSeconds)!
+		validateDate(year, month, day, hour, minute, second, nanosecond, offsetSeconds)!
 		self.year = year
 		self.month = month
 		self.day = day
@@ -337,8 +320,8 @@ struct DateTime {
 	}
 
 	create FromUnixNs(ns Int, offsetSeconds Int = 0) {
-		var sec = floorDiv(ns, 1000000000)
-		var remNs = floorMod(ns, 1000000000)
+		var sec = _floorDiv(ns, 1000000000)
+		var remNs = _floorMod(ns, 1000000000)
 		var civ = _civilFromUnixSec(sec, offsetSeconds)
 		self.year = civ.year
 		self.month = civ.month
@@ -351,8 +334,8 @@ struct DateTime {
 	}
 
 	create FromUnixUs(us Int, offsetSeconds Int = 0) {
-		var sec = floorDiv(us, 1000000)
-		var remUs = floorMod(us, 1000000)
+		var sec = _floorDiv(us, 1000000)
+		var remUs = _floorMod(us, 1000000)
 		var civ = _civilFromUnixSec(sec, offsetSeconds)
 		self.year = civ.year
 		self.month = civ.month
@@ -365,8 +348,8 @@ struct DateTime {
 	}
 
 	create FromUnixMs(ms Int, offsetSeconds Int = 0) {
-		var sec = floorDiv(ms, 1000)
-		var remMs = floorMod(ms, 1000)
+		var sec = _floorDiv(ms, 1000)
+		var remMs = _floorMod(ms, 1000)
 		var civ = _civilFromUnixSec(sec, offsetSeconds)
 		self.year = civ.year
 		self.month = civ.month
@@ -391,9 +374,9 @@ struct DateTime {
 	}
 
 	create NowUtc() {
-		var ns = nowUnixNs()
-		var sec = floorDiv(ns, 1000000000)
-		var remNs = floorMod(ns, 1000000000)
+		var ns = Time.Unix.nowNs()
+		var sec = _floorDiv(ns, 1000000000)
+		var remNs = _floorMod(ns, 1000000000)
 		var civ = _civilFromUnixSec(sec, 0)
 		self.year = civ.year
 		self.month = civ.month
@@ -406,9 +389,9 @@ struct DateTime {
 	}
 
 	create NowLocal() {
-		var ns = nowUnixNs()
-		var sec = floorDiv(ns, 1000000000)
-		var remNs = floorMod(ns, 1000000000)
+		var ns = Time.Unix.nowNs()
+		var sec = _floorDiv(ns, 1000000000)
+		var remNs = _floorMod(ns, 1000000000)
 		var off = nira_time_local_offset_seconds(sec as Int64) as Int
 		var civ = _civilFromUnixSec(sec, off)
 		self.year = civ.year
@@ -441,34 +424,34 @@ struct DateTime {
 		get { return unixSeconds * 1000000000 + nanosecond }
 	}
 
-	var utc DateTime {
+	var utc Date {
 		get {
 			if offsetSeconds == 0 {
-				return DateTime(year, month, day, hour, minute, second, nanosecond, 0)
+				return Date(year, month, day, hour, minute, second, nanosecond, 0)
 			}
-			return DateTime.FromUnixNs(unixNs, 0)
+			return Date.FromUnixNs(unixNs, 0)
 		}
 	}
 
-	var local DateTime {
+	var local Date {
 		get {
 			var off = nira_time_local_offset_seconds(unixSeconds as Int64) as Int
-			return DateTime.FromUnixNs(unixNs, off)
+			return Date.FromUnixNs(unixNs, off)
 		}
 	}
 
-	func withOffset(newOffsetSeconds Int) DateTime {
+	func withOffset(newOffsetSeconds Int) Date {
 		if offsetSeconds == newOffsetSeconds {
-			return DateTime(year, month, day, hour, minute, second, nanosecond, newOffsetSeconds)
+			return Date(year, month, day, hour, minute, second, nanosecond, newOffsetSeconds)
 		}
-		return DateTime.FromUnixNs(unixNs, newOffsetSeconds)
+		return Date.FromUnixNs(unixNs, newOffsetSeconds)
 	}
 
 	# 0 = Sunday, 1 = Monday, ..., 6 = Saturday
 	var weekday Int {
 		get {
 			var days = _daysFromCivil(year, month, day)
-			return floorMod(days + 4, 7)
+			return _floorMod(days + 4, 7)
 		}
 	}
 
@@ -483,20 +466,20 @@ struct DateTime {
 		get { return Time.isLeapYear(year) }
 	}
 
-	func addDuration(d Duration) DateTime {
-		return DateTime.FromUnixNs(unixNs + d.nanoseconds, offsetSeconds)
+	func addDuration(d Duration) Date {
+		return Date.FromUnixNs(unixNs + d.nanoseconds, offsetSeconds)
 	}
 
-	func diff(other DateTime) Duration {
+	func diff(other Date) Duration {
 		return Duration(unixNs - other.unixNs)
 	}
 
-	func equals(other DateTime) Bool {
+	func equals(other Date) Bool {
 		return unixNs == other.unixNs
 	}
 
-	func _val() DateTime {
-		return DateTime(year, month, day, hour, minute, second, nanosecond, offsetSeconds)
+	func _val() Date {
+		return Date(year, month, day, hour, minute, second, nanosecond, offsetSeconds)
 	}
 
 	func formatDate() String {
@@ -520,7 +503,7 @@ struct DateTime {
 	}
 }
 
-func validateDateTime(
+func validateDate(
 	year Int,
 	month Int,
 	day Int,
@@ -533,7 +516,7 @@ func validateDateTime(
 	if month < 1 || month > 12 {
 		return TimeError("invalid month \{month}, expected 1..12")
 	}
-	var maxDay = daysInMonth(year, month)
+	var maxDay = getDaysInMonth(year, month)
 	if day < 1 || day > maxDay {
 		return TimeError("invalid day \{day} for \{year}-\{month}, expected 1..\{maxDay}")
 	}

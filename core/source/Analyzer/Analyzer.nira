@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import Parser
 
 func analyzeModuleWithDiagnostics(
@@ -198,14 +199,14 @@ func analyzeWithDiagnostics(
 
 	var baseDir = ""
 	if sourcePath.count > 0 {
-		if Disk.isDirectorySync(sourcePath) {
+		if Disk.Sync.isDirectory(sourcePath) {
 			var end = sourcePath.count
 			while end > 1 && (sourcePath[end - 1] == '/' || sourcePath[end - 1] == '\\') {
 				end -= 1
 			}
 			baseDir = sourcePath.slice(0, end)
 		} else {
-			baseDir = Disk.getParentDirectoryPath(sourcePath)
+			baseDir = Disk.getDirectory(sourcePath)
 		}
 	}
 

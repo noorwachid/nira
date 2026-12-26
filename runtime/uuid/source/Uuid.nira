@@ -102,6 +102,48 @@ struct Uuid {
 		}
 	}
 
+	create Null() {
+		self.bytes = _zeroBytes16()
+	}
+
+	create Max() {
+		var out [Byte] = []
+		var i = 0
+		while i < 16 {
+			out.append(255 as Byte)
+			i += 1
+		}
+		self.bytes = out
+	}
+
+	create V4() {
+		self.bytes = _setVersionAndVariant(_randomBytes16(), 4)
+	}
+
+	create V7() {
+		var buf = ByteBuffer(16)
+		var rc = nira_uuid_generate_v7(C.byteBufferToPointer(buf))
+		if rc != (0 as Int32) {
+			self.bytes = _setVersionAndVariant(_zeroBytes16(), 7)
+		} else {
+			self.bytes = C.pointerToBytes(C.byteBufferToPointer(buf), 16)
+		}
+	}
+
+	create V7FromTimestampMs(timestampMs Int)! {
+		if timestampMs < 0 || timestampMs > 281474976710655 {
+			return UuidError("timestampMs must be a 48-bit unsigned integer (0..281474976710655)")
+		}
+		var b = _randomBytes16()
+		b[0] = ((timestampMs >> 40) & 255) as Byte
+		b[1] = ((timestampMs >> 32) & 255) as Byte
+		b[2] = ((timestampMs >> 24) & 255) as Byte
+		b[3] = ((timestampMs >> 16) & 255) as Byte
+		b[4] = ((timestampMs >> 8) & 255) as Byte
+		b[5] = (timestampMs & 255) as Byte
+		self.bytes = _setVersionAndVariant(b, 7)
+	}
+
 	func getVersion() Int {
 		return (((bytes[6] as Int) & 255) >> 4) & 15
 	}
@@ -214,56 +256,6 @@ struct Uuid {
 		}
 		return 0
 	}
-}
-
-func nil() Uuid {
-	return Uuid(_zeroBytes16())
-}
-
-func max() Uuid {
-	var out [Byte] = []
-	var i = 0
-	while i < 16 {
-		out.append(255 as Byte)
-		i += 1
-	}
-	return Uuid(out)
-}
-
-func v4() Uuid {
-	var bytes = _setVersionAndVariant(_randomBytes16(), 4)
-	return Uuid(bytes)
-}
-
-func v7() Uuid {
-	var buf = ByteBuffer(16)
-	var rc = nira_uuid_generate_v7(C.byteBufferToPointer(buf))
-	if rc != (0 as Int32) {
-		var fallback = _setVersionAndVariant(_zeroBytes16(), 7)
-		return Uuid(fallback)
-	}
-	return Uuid(C.pointerToBytes(C.byteBufferToPointer(buf), 16))
-}
-
-func v7FromTimestampMs(timestampMs Int) Uuid! {
-	if timestampMs < 0 || timestampMs > 281474976710655 {
-		return UuidError("timestampMs must be a 48-bit unsigned integer (0..281474976710655)")
-	}
-	var bytes = _randomBytes16()
-	bytes[0] = ((timestampMs >> 40) & 255) as Byte
-	bytes[1] = ((timestampMs >> 32) & 255) as Byte
-	bytes[2] = ((timestampMs >> 24) & 255) as Byte
-	bytes[3] = ((timestampMs >> 16) & 255) as Byte
-	bytes[4] = ((timestampMs >> 8) & 255) as Byte
-	bytes[5] = (timestampMs & 255) as Byte
-	return Uuid(_setVersionAndVariant(bytes, 7))
-}
-
-func fromBytes(bytes [Byte]) Uuid! {
-	if bytes.count != 16 {
-		return UuidError("UUID requires exactly 16 bytes, got \{bytes.count}")
-	}
-	return Uuid(bytes)
 }
 
 func parse(s String) Uuid! {

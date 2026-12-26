@@ -1,5 +1,6 @@
 import Conv
 import Disk
+import Disk.Sync
 
 class YamlError: Error {
 	var offset Int
@@ -1394,10 +1395,10 @@ func parseAll(input String) [Any]! {
 }
 
 func parseFile(path String) Any! {
-	if !Disk.existsSync(path) {
+	if !Disk.Sync.exists(path) {
 		return YamlError("YAML file not found: \{path}")
 	}
-	var bytes = Disk.readFileSync(path)
+	var bytes = Disk.Sync.readFile(path)
 	var content = String.fromBytes(bytes) or {
 		return YamlError("invalid UTF-8 in YAML file: \{path}")
 	}
@@ -1405,10 +1406,10 @@ func parseFile(path String) Any! {
 }
 
 func parseFileAll(path String) [Any]! {
-	if !Disk.existsSync(path) {
+	if !Disk.Sync.exists(path) {
 		return YamlError("YAML file not found: \{path}")
 	}
-	var bytes = Disk.readFileSync(path)
+	var bytes = Disk.Sync.readFile(path)
 	var content = String.fromBytes(bytes) or {
 		return YamlError("invalid UTF-8 in YAML file: \{path}")
 	}

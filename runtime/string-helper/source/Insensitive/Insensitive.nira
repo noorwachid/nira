@@ -1,0 +1,141 @@
+func contains(a String, b String) Bool {
+	if b.count == 0 {
+		return true
+	}
+	return find(a, b) >= 0
+}
+
+func startsWith(a String, b String) Bool {
+	if b.count == 0 {
+		return true
+	}
+	if b.count > a.count {
+		return false
+	}
+	return nira_sh_starts_with_ci(
+		C.stringToPointer(a),
+		a.count as Int64,
+		C.stringToPointer(b),
+		b.count as Int64
+	) != (0 as Int32)
+}
+
+func endsWith(a String, b String) Bool {
+	if b.count == 0 {
+		return true
+	}
+	if b.count > a.count {
+		return false
+	}
+	return nira_sh_ends_with_ci(
+		C.stringToPointer(a),
+		a.count as Int64,
+		C.stringToPointer(b),
+		b.count as Int64
+	) != (0 as Int32)
+}
+
+func compare(a String, b String) Int {
+	return nira_sh_compare_ci(
+		C.stringToPointer(a),
+		a.count as Int64,
+		C.stringToPointer(b),
+		b.count as Int64
+	) as Int
+}
+
+func find(a String, b String) Int {
+	if b.count == 0 {
+		return 0
+	}
+	if b.count > a.count {
+		return -1
+	}
+	return nira_sh_kmp_find_ci(
+		C.stringToPointer(a),
+		a.count as Int64,
+		C.stringToPointer(b),
+		b.count as Int64,
+		0 as Int64
+	) as Int
+}
+
+func findAll(a String, b String) [Int] {
+	var results [Int] = []
+	if b.count == 0 || b.count > a.count {
+		return results
+	}
+
+	var hayPtr = C.stringToPointer(a)
+	var patPtr = C.stringToPointer(b)
+	var hayLen = a.count as Int64
+	var patLen = b.count as Int64
+
+	var lps = nira_sh_kmp_lps_new_ci(patPtr, patLen)
+	if lps == null {
+		return results
+	}
+
+	var pos = 0 as Int64
+	while pos <= hayLen - patLen {
+		var found = nira_sh_kmp_find_ci_with_lps(hayPtr, hayLen, patPtr, patLen, lps, pos)
+		if found < (0 as Int64) {
+			break
+		}
+		results.append(found as Int)
+		pos = found + patLen
+	}
+
+	nira_sh_kmp_lps_free(lps)
+	return results
+}
+
+func replace(input String, target String, replacement String) String {
+	if target.count == 0 || target.count > input.count {
+		return input
+	}
+	var outLen = 0 as Int64
+	var outPtr = nira_sh_replace_ci(
+		C.stringToPointer(input),
+		input.count as Int64,
+		C.stringToPointer(target),
+		target.count as Int64,
+		C.stringToPointer(replacement),
+		replacement.count as Int64,
+		C.addressOf(outLen)
+	)
+	if outLen <= (0 as Int64) || outPtr == null {
+		if outPtr != null {
+			nira_sh_free(outPtr as C.AnyPointer)
+		}
+		return ""
+	}
+	var res = C.pointerToString(outPtr, outLen as Int)
+	nira_sh_free(outPtr as C.AnyPointer)
+	return res
+}
+
+func replaceAll(input String, target String, replacement String) String {
+	if target.count == 0 || target.count > input.count {
+		return input
+	}
+	var outLen = 0 as Int64
+	var outPtr = nira_sh_replace_all_ci(
+		C.stringToPointer(input),
+		input.count as Int64,
+		C.stringToPointer(target),
+		target.count as Int64,
+		C.stringToPointer(replacement),
+		replacement.count as Int64,
+		C.addressOf(outLen)
+	)
+	if outLen <= (0 as Int64) || outPtr == null {
+		if outPtr != null {
+			nira_sh_free(outPtr as C.AnyPointer)
+		}
+		return ""
+	}
+	var res = C.pointerToString(outPtr, outLen as Int)
+	nira_sh_free(outPtr as C.AnyPointer)
+	return res
+}

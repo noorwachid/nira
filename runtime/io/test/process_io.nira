@@ -79,8 +79,8 @@ func testProcessOptionsApi() Task<Bool> {
 	var st = _ProcTestState()
 
 	st.proc = Process(["sh", "-c", "echo err-line 1>&2; cat"], (
-		inputStream: String.toBytes("hello world\n"),
-		onOutputStream: chunk -> {
+		stdin: String.toBytes("hello world\n"),
+		onStdout: chunk -> {
 			var content = String.fromBytes(chunk) or {
 				fail("invalid utf-8 in stdout")
 				return
@@ -92,7 +92,7 @@ func testProcessOptionsApi() Task<Bool> {
 				st.proc.closeStdin()
 			}
 		},
-		onErrorStream: chunk -> {
+		onStderr: chunk -> {
 			var content = String.fromBytes(chunk) or {
 				fail("invalid utf-8 in stderr")
 				return
@@ -121,7 +121,7 @@ func testProcessOptionsApi() Task<Bool> {
 
 	assertTrue(st.sawExit, "onExit called")
 	assertEqInt(st.exitVal, 0, "onExit code 0")
-	assertTrue(st.errChunks.count >= 1, "onErrorStream received data")
+	assertTrue(st.errChunks.count >= 1, "onStderr received data")
 
 	var combinedOut = ""
 	var oi = 0
@@ -129,7 +129,7 @@ func testProcessOptionsApi() Task<Bool> {
 		combinedOut.append(st.outChunks[oi])
 		oi += 1
 	}
-	assertTrue(combinedOut.startsWith("hello world"), "received initial inputStream")
+	assertTrue(combinedOut.startsWith("hello world"), "received initial stdin")
 	assertTrue(combinedOut.endsWith("hello again\n"), "received writeStdin follow-up")
 
 	var combinedErr = ""

@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import IO
 import Marshall.Wk
 import Nira.Platform
@@ -12,13 +13,13 @@ func _writeErr(msg String) {
 }
 
 func _readTextFile(path String) String {
-	var bytes = Disk.readFileSync(path)
+	var bytes = Disk.Sync.readFile(path)
 	if bytes.count == 0 { return "" }
 	return C.pointerToString(C.bytesToPointer(bytes), bytes.count)
 }
 
 func _writeTextFile(path String, text String) Bool {
-	return Disk.writeFileSync(path, C.pointerToBytes(C.stringToPointer(text), text.count))
+	return Disk.Sync.writeFile(path, C.pointerToBytes(C.stringToPointer(text), text.count))
 }
 
 func _stripTrailingSlashes(path String) String {
@@ -40,12 +41,12 @@ func _writeOutputTextFile(path String, text String) Bool {
 
 func _listNiraFilesInDir(dirPath String) [String] {
 	var cleanDir = _stripTrailingSlashes(dirPath)
-	var entries = Disk.listDirectorySync(cleanDir)
+	var entries = Disk.Sync.listDirectory(cleanDir)
 	var files [String] = []
 	for name in entries {
 		if !name.endsWith(".nira") { continue }
-		var full = Disk.joinPath(cleanDir, name)
-		if !Disk.isDirectorySync(full) {
+		var full = Disk.join(cleanDir, name)
+		if !Disk.Sync.isDirectory(full) {
 			files.append(full)
 		}
 	}
@@ -265,7 +266,7 @@ class _PkgResolveCtx {
 func _normalizeAbsPath(path String) String {
 	var full = path
 	if !full.startsWith("/") {
-		var pwd = Disk.getWorkingDirectorySync()
+		var pwd = Disk.Sync.getWorkingDirectory()
 		if pwd.count > 0 {
 			full = joinPackagePath(pwd, path)
 		}
@@ -341,16 +342,16 @@ func _sanitizeCacheName(name String) String {
 }
 
 func _ensureDirRecursive(path String) {
-	if path.count == 0 || Disk.isDirectorySync(path) { return }
-	var parent = Disk.getParentDirectoryPath(path)
+	if path.count == 0 || Disk.Sync.isDirectory(path) { return }
+	var parent = Disk.getDirectory(path)
 	if parent.count > 0 && parent != path {
 		_ensureDirRecursive(parent)
 	}
-	Disk.createDirectorySync(path)
+	Disk.Sync.createDirectory(path)
 }
 
 func _relativeModuleFolderKey(pkgDir String, filePath String) String {
-	var absDir = _normalizeAbsPath(Disk.getParentDirectoryPath(filePath))
+	var absDir = _normalizeAbsPath(Disk.getDirectory(filePath))
 	var absPkg = _normalizeAbsPath(pkgDir)
 	if absDir == absPkg { return "." }
 	var prefix = if absPkg == "/": "/" else: "\{absPkg}/"
@@ -389,7 +390,7 @@ func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo
 		list.append(sp)
 		info.folderSpecs[folder] = list
 
-		var mt = Disk.getModifiedTimeSync(sp.filePath)
+		var mt = Disk.Sync.getModifiedTime(sp.filePath)
 		if mt > info.folderTimestamps[folder] {
 			info.folderTimestamps[folder] = mt
 		}
@@ -477,7 +478,7 @@ func _loadDependencyGraph(path String) [String: [String]] {
 }
 
 func _saveDependencyGraph(path String, graph [String: [String]]) {
-	_ensureDirRecursive(Disk.getParentDirectoryPath(path))
+	_ensureDirRecursive(Disk.getDirectory(path))
 	var m [String: Any] = [:]
 	for k in graph.keys {
 		var list [Any] = []
@@ -516,7 +517,7 @@ func _loadPackageLatestCache(path String) [String: Int] {
 }
 
 func _savePackageLatestCache(path String, cache [String: Int]) {
-	_ensureDirRecursive(Disk.getParentDirectoryPath(path))
+	_ensureDirRecursive(Disk.getDirectory(path))
 	_writeTextFile(path, _composeWkIntHashtable(cache))
 }
 
@@ -603,12 +604,12 @@ func _buildSharedLibraryPackageIncremental(
 		var cPath = "\{objDir}/\{modName}.c"
 		objPaths.append(objPath)
 		cPaths.append(cPath)
-		var isDirty = depRebuilt || !Disk.isFileSync(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		var isDirty = depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
 		dirtyFolders[folder] = isDirty
 		if isDirty { anyDirty = true }
 	}
 
-	var needRelink = anyDirty || !Disk.isFileSync(soOut)
+	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
 	if anyDirty {
 		_ensureDirRecursive(objDir)
 		var parsed = loadAndParseSourcesAsync(allSpecs)
@@ -668,22 +669,22 @@ func _isCHeaderFile(name String) Bool {
 }
 
 func _scanCHeaderDir(dir String, recursive Bool, visited [String: Bool]) Int {
-	if dir.count == 0 || !Disk.isDirectorySync(dir) { return 0 }
+	if dir.count == 0 || !Disk.Sync.isDirectory(dir) { return 0 }
 	var norm = _normalizeAbsPath(dir)
 	if visited.has(norm) { return 0 }
 	visited[norm] = true
 	var latest = 0
-	var entries = Disk.listDirectorySync(dir)
+	var entries = Disk.Sync.listDirectory(dir)
 	for entry in entries {
 		if entry == "." || entry == ".." { continue }
 		var full = joinPackagePath(dir, entry)
-		if Disk.isDirectorySync(full) {
+		if Disk.Sync.isDirectory(full) {
 			if recursive && entry != ".git" && entry != "build" {
 				var sub = _scanCHeaderDir(full, true, visited)
 				if sub > latest { latest = sub }
 			}
 		} else if _isCHeaderFile(entry) {
-			var mt = Disk.getModifiedTimeSync(full)
+			var mt = Disk.Sync.getModifiedTime(full)
 			if mt > latest { latest = mt }
 		}
 	}
@@ -700,7 +701,7 @@ func _collectLatestCHeaderTimestamp(depDir String, depManifest PackageManifest) 
 	}
 	for csrc in depManifest.c.sources {
 		var fullCSrc = joinPackagePath(depDir, csrc)
-		var parentDir = Disk.getParentDirectoryPath(fullCSrc)
+		var parentDir = Disk.getDirectory(fullCSrc)
 		var ts = _scanCHeaderDir(parentDir, false, visited)
 		if ts > latest { latest = ts }
 	}
@@ -716,7 +717,7 @@ func _buildCPackageIncremental(
 ) (ok Bool, rebuilt Bool, latestTs Int) {
 	var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
 	var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
-	var manifestTs = Disk.getModifiedTimeSync(depWk)
+	var manifestTs = Disk.Sync.getModifiedTime(depWk)
 	var headerTs = _collectLatestCHeaderTimestamp(depDir, depManifest)
 	var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
 
@@ -734,13 +735,13 @@ func _buildCPackageIncremental(
 	for csrc in depManifest.c.sources {
 		var fullCSrc = joinPackagePath(depDir, csrc)
 		var objPath = "\{cObjDir}/c_\{cIdx}.o"
-		var srcTs = Disk.getModifiedTimeSync(fullCSrc)
+		var srcTs = Disk.Sync.getModifiedTime(fullCSrc)
 		if srcTs > latestTs { latestTs = srcTs }
 		var srcKey = "src:\{cIdx}:\{_sanitizeCacheName(csrc)}"
 		nextCache[srcKey] = srcTs
 
-		var objExists = Disk.isFileSync(objPath)
-		var objTs = if objExists: Disk.getModifiedTimeSync(objPath) else: 0
+		var objExists = Disk.Sync.isFile(objPath)
+		var objTs = if objExists: Disk.Sync.getModifiedTime(objPath) else: 0
 		var unitDirty = globalDirty || !objExists || srcTs > objTs || manifestTs > objTs || headerTs > objTs || !cachedTs.has(srcKey) || cachedTs[srcKey] != srcTs
 		if unitDirty {
 			_ensureDirRecursive(cObjDir)
@@ -757,13 +758,13 @@ func _buildCPackageIncremental(
 		cIdx += 1
 	}
 
-	var archiveExists = Disk.isFileSync(cArchiveOut)
-	var archiveTs = if archiveExists: Disk.getModifiedTimeSync(cArchiveOut) else: 0
+	var archiveExists = Disk.Sync.isFile(cArchiveOut)
+	var archiveTs = if archiveExists: Disk.Sync.getModifiedTime(cArchiveOut) else: 0
 	var needArchive = anyObjRebuilt || !archiveExists || latestTs > archiveTs
 	if needArchive {
 		_ensureDirRecursive(rctx.libDir)
 		if archiveExists {
-			Disk.removeFileSync(cArchiveOut)
+			Disk.Sync.removeFile(cArchiveOut)
 		}
 		var arArgs [String] = ["rcs", cArchiveOut]
 		for o in cObjs { arArgs.append(o) }
@@ -791,7 +792,7 @@ func _resolvePackageDeps(
 		var depDir = ""
 		if rctx.vendorCache.has(depId) {
 			var cachedDir = rctx.vendorCache[depId]
-			if Disk.isFileSync(joinPackagePath(cachedDir, "package.wk")) {
+			if Disk.Sync.isFile(joinPackagePath(cachedDir, "package.wk")) {
 				depDir = cachedDir
 			}
 		}
@@ -857,7 +858,7 @@ func _resolvePackageDeps(
 					rctx.rebuiltPackages[depId] = true
 				}
 			} else {
-				var manifestTs = Disk.getModifiedTimeSync(depWk)
+				var manifestTs = Disk.Sync.getModifiedTime(depWk)
 				var headerTs = _collectLatestCHeaderTimestamp(depDir, depManifest)
 				var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
 				if anyChildRebuilt || (rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != latestTs) {
@@ -1005,11 +1006,11 @@ func _buildSharedLibraryPackage(
 func _resolveLocalIncludePath(incName String, baseDir String, includeDirs [String]) String {
 	if baseDir.count > 0 {
 		var p = joinPackagePath(baseDir, incName)
-		if Disk.isFileSync(p) { return p }
+		if Disk.Sync.isFile(p) { return p }
 	}
 	for dir in includeDirs {
 		var p = joinPackagePath(dir, incName)
-		if Disk.isFileSync(p) { return p }
+		if Disk.Sync.isFile(p) { return p }
 	}
 	return ""
 }
@@ -1020,7 +1021,7 @@ func _resolveAngleIncludePath(incName String, includeDirs [String]) String {
 			continue
 		}
 		var p = joinPackagePath(dir, incName)
-		if Disk.isFileSync(p) { return p }
+		if Disk.Sync.isFile(p) { return p }
 	}
 	return ""
 }
@@ -1072,7 +1073,7 @@ func _inlineLocalCIncludes(
 					seenHeaders[normInc] = true
 					var incText = _readTextFile(incPath)
 					out.append("\n/* === Packed C Header: \{incPath} === */\n")
-					out.append(_inlineLocalCIncludes(incText, Disk.getParentDirectoryPath(incPath), includeDirs, seenHeaders))
+					out.append(_inlineLocalCIncludes(incText, Disk.getDirectory(incPath), includeDirs, seenHeaders))
 					out.append("\n")
 				}
 				inlined = true
@@ -1356,13 +1357,13 @@ func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 		var norm = _normalizeAbsPath(cs)
 		if seenSources.has(norm) { continue }
 		seenSources[norm] = true
-		if !Disk.isFileSync(cs) {
+		if !Disk.Sync.isFile(cs) {
 			_writeErr("warning: C source file not found for unity pack: \{cs}\n")
 			continue
 		}
 		var content = _readTextFile(cs)
 		packedC.append("\n/* === Packed C Source: \{cs} === */\n")
-		packedC.append(_inlineLocalCIncludes(content, Disk.getParentDirectoryPath(cs), cCfg.includeDirectories, seenHeaders))
+		packedC.append(_inlineLocalCIncludes(content, Disk.getDirectory(cs), cCfg.includeDirectories, seenHeaders))
 		if !packedC.endsWith("\n") {
 			packedC.append("\n")
 		}
@@ -1464,11 +1465,11 @@ func _combineSpecs(depSpecs [SourceFileSpec], pkgSpecs [SourceFileSpec]) [Source
 func _getUserRuntimeDir() String {
 	var xdg = IO.getEnv("XDG_DATA_HOME")
 	if xdg.count > 0 {
-		return Disk.joinPath(xdg, "nira/runtime")
+		return Disk.join(xdg, "nira/runtime")
 	}
 	var home = IO.getEnv("HOME")
 	if home.count > 0 {
-		return Disk.joinPath(home, ".local/share/nira/runtime")
+		return Disk.join(home, ".local/share/nira/runtime")
 	}
 	return "/usr/local/share/nira/runtime"
 }
@@ -1476,25 +1477,25 @@ func _getUserRuntimeDir() String {
 func _getUserBinDir() String {
 	var home = IO.getEnv("HOME")
 	if home.count > 0 {
-		return Disk.joinPath(home, ".local/bin")
+		return Disk.join(home, ".local/bin")
 	}
 	return "/usr/local/bin"
 }
 
 func _copyDirFiltered(srcDir String, dstDir String) Bool {
-	if !Disk.createDirectorySync(dstDir) { return false }
-	var entries = Disk.listDirectorySync(srcDir)
+	if !Disk.Sync.createDirectory(dstDir) { return false }
+	var entries = Disk.Sync.listDirectory(srcDir)
 	for name in entries {
 		if name == "." || name == ".." || name == "build" || name == ".git" || name == ".nvim" {
 			continue
 		}
-		var srcPath = Disk.joinPath(srcDir, name)
-		var dstPath = Disk.joinPath(dstDir, name)
-		if Disk.isDirectorySync(srcPath) {
+		var srcPath = Disk.join(srcDir, name)
+		var dstPath = Disk.join(dstDir, name)
+		if Disk.Sync.isDirectory(srcPath) {
 			if !_copyDirFiltered(srcPath, dstPath) { return false }
-		} else if Disk.isFileSync(srcPath) {
-			var data = Disk.readFileSync(srcPath)
-			if !Disk.writeFileSync(dstPath, data) { return false }
+		} else if Disk.Sync.isFile(srcPath) {
+			var data = Disk.Sync.readFile(srcPath)
+			if !Disk.Sync.writeFile(dstPath, data) { return false }
 		}
 	}
 	return true
@@ -1502,38 +1503,38 @@ func _copyDirFiltered(srcDir String, dstDir String) Bool {
 
 func _runInstallCommand(opts _BuildOptions) Int {
 	var targetPkgDir = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
-	var prevCwd = Disk.getWorkingDirectorySync()
+	var prevCwd = Disk.Sync.getWorkingDirectory()
 	if targetPkgDir != "." {
-		if !Disk.setWorkingDirectorySync(targetPkgDir) {
+		if !Disk.Sync.setWorkingDirectory(targetPkgDir) {
 			_writeErr("error: cannot open package directory '\{targetPkgDir}'\n")
 			return 1
 		}
 	}
-	if !Disk.isFileSync("package.wk") {
+	if !Disk.Sync.isFile("package.wk") {
 		_writeErr("error: no package.wk found in '\{targetPkgDir}'\n")
-		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return 1
 	}
 	var manifest = parsePackageWkFile("package.wk", ".") or {
 		_writeErr("error: \{error.message}\n")
-		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return 1
 	}
 
 	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
 		var runtimeDir = _getUserRuntimeDir()
-		Disk.createDirectorySync(runtimeDir)
-		var dstDir = Disk.joinPath(runtimeDir, manifest.id)
-		if Disk.isDirectorySync(dstDir) {
-			Disk.removeDirectorySync(dstDir)
+		Disk.Sync.createDirectory(runtimeDir)
+		var dstDir = Disk.join(runtimeDir, manifest.id)
+		if Disk.Sync.isDirectory(dstDir) {
+			Disk.Sync.removeDirectory(dstDir)
 		}
 		if !_copyDirFiltered(".", dstDir) {
 			_writeErr("error: failed to install library '\{manifest.id}' to '\{dstDir}'\n")
-			if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+			if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 			return 1
 		}
 		print("Installed library '\{manifest.id}' -> \{dstDir}")
-		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return 0
 	}
 
@@ -1544,22 +1545,22 @@ func _runInstallCommand(opts _BuildOptions) Int {
 	for r in opts.repositoryDirs { buildOpts.repositoryDirs.append(r) }
 	var rc = _runPackageCommand(buildOpts)
 	if rc != 0 {
-		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return rc
 	}
 	var builtBin = "build/release/bin/\{manifest.output}"
 	var binDir = _getUserBinDir()
-	Disk.createDirectorySync(binDir)
-	var dstBin = Disk.joinPath(binDir, manifest.output)
-	var bytes = Disk.readFileSync(builtBin)
-	if bytes.count == 0 || !Disk.writeFileSync(dstBin, bytes) {
+	Disk.Sync.createDirectory(binDir)
+	var dstBin = Disk.join(binDir, manifest.output)
+	var bytes = Disk.Sync.readFile(builtBin)
+	if bytes.count == 0 || !Disk.Sync.writeFile(dstBin, bytes) {
 		_writeErr("error: failed to install executable to '\{dstBin}'\n")
-		if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return 1
 	}
 	IO.execute("chmod", ["755", dstBin])
 	print("Installed executable '\{manifest.output}' -> \{dstBin}")
-	if targetPkgDir != "." { Disk.setWorkingDirectorySync(prevCwd) }
+	if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 	return 0
 }
 
@@ -1568,26 +1569,26 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 	var runtimeDir = _getUserRuntimeDir()
 	var binDir = _getUserBinDir()
 
-	var pkgWkPath = if target == ".": "package.wk" else: Disk.joinPath(target, "package.wk")
-	if Disk.isFileSync(pkgWkPath) {
+	var pkgWkPath = if target == ".": "package.wk" else: Disk.join(target, "package.wk")
+	if Disk.Sync.isFile(pkgWkPath) {
 		var baseDir = if target == ".": "." else: target
 		var manifest = parsePackageWkFile(pkgWkPath, baseDir) or {
 			_writeErr("error: \{error.message}\n")
 			return 1
 		}
 		if manifest.pkgType == "exec" {
-			var binPath = Disk.joinPath(binDir, manifest.output)
-			if Disk.isFileSync(binPath) {
-				Disk.removeFileSync(binPath)
+			var binPath = Disk.join(binDir, manifest.output)
+			if Disk.Sync.isFile(binPath) {
+				Disk.Sync.removeFile(binPath)
 				print("Uninstalled executable '\{manifest.output}' (\{binPath})")
 				return 0
 			}
 			_writeErr("error: executable '\{manifest.output}' is not installed\n")
 			return 1
 		}
-		var libDir = Disk.joinPath(runtimeDir, manifest.id)
-		if Disk.isDirectorySync(libDir) {
-			Disk.removeDirectorySync(libDir)
+		var libDir = Disk.join(runtimeDir, manifest.id)
+		if Disk.Sync.isDirectory(libDir) {
+			Disk.Sync.removeDirectory(libDir)
 			print("Uninstalled library '\{manifest.id}' (\{libDir})")
 			return 0
 		}
@@ -1595,15 +1596,15 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 		return 1
 	}
 
-	var libTarget = Disk.joinPath(runtimeDir, target)
-	if Disk.isDirectorySync(libTarget) {
-		Disk.removeDirectorySync(libTarget)
+	var libTarget = Disk.join(runtimeDir, target)
+	if Disk.Sync.isDirectory(libTarget) {
+		Disk.Sync.removeDirectory(libTarget)
 		print("Uninstalled library '\{target}' (\{libTarget})")
 		return 0
 	}
-	var binTarget = Disk.joinPath(binDir, target)
-	if Disk.isFileSync(binTarget) {
-		Disk.removeFileSync(binTarget)
+	var binTarget = Disk.join(binDir, target)
+	if Disk.Sync.isFile(binTarget) {
+		Disk.Sync.removeFile(binTarget)
 		print("Uninstalled executable '\{target}' (\{binTarget})")
 		return 0
 	}
@@ -1613,8 +1614,8 @@ func _runUninstallCommand(opts _BuildOptions) Int {
 
 func _runPackageCommand(opts _BuildOptions) Int {
 	if opts.command == "clean" {
-		if Disk.isDirectorySync("build") {
-			Disk.removeDirectorySync("build")
+		if Disk.Sync.isDirectory("build") {
+			Disk.Sync.removeDirectory("build")
 		}
 		return 0
 	}
@@ -1637,15 +1638,15 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	var binDir = "\{profileDir}/bin"
 	var libDir = "\{profileDir}/lib"
 
-	Disk.createDirectorySync(cacheDir)
-	Disk.createDirectorySync(objDir)
-	Disk.createDirectorySync(binDir)
-	Disk.createDirectorySync(libDir)
+	Disk.Sync.createDirectory(cacheDir)
+	Disk.Sync.createDirectory(objDir)
+	Disk.Sync.createDirectory(binDir)
+	Disk.Sync.createDirectory(libDir)
 
 	var searchRepos [String] = []
 	for r in opts.repositoryDirs { searchRepos.append(r) }
 	for r in manifest.repositories { searchRepos.append(r) }
-	if manifest.repositories.count == 0 && Disk.isDirectorySync("vendor") {
+	if manifest.repositories.count == 0 && Disk.Sync.isDirectory("vendor") {
 		searchRepos.append("vendor")
 	}
 	var platform = createPlatform()
@@ -1776,7 +1777,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	var binOut = if opts.outPath.count > 0: opts.outPath else: "\{binDir}/\{outName}"
 	var ownInfo = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
 	var cachedOwnTs = _loadModuleCache(cacheDir, manifest.id)
-	var ownDirty = anyDepRebuilt || !Disk.isFileSync(binOut) || opts.flags.contains(.unity)
+	var ownDirty = anyDepRebuilt || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity)
 	if !ownDirty {
 		for folder in ownInfo.folders {
 			if !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder] {
@@ -1869,7 +1870,7 @@ func _runBuild(opts _BuildOptions) Int {
 			for f in matched {
 				specs.append(SourceFileSpec(f, []))
 			}
-		} else if Disk.isDirectorySync(p) {
+		} else if Disk.Sync.isDirectory(p) {
 			_writeErr("error: directory input '\{p}' is not supported; pass explicit .nira files or a glob pattern (e.g. '\{_stripTrailingSlashes(p)}/**/*.nira')\n")
 			return 1
 		} else {
@@ -1884,20 +1885,20 @@ func _runBuild(opts _BuildOptions) Int {
 	var inputs = loadAndParseSourcesAsync(specs)
 	if inputs.count == 0 { return 1 }
 
-	var baseDir = Disk.getParentDirectoryPath(specs[0].filePath)
+	var baseDir = Disk.getDirectory(specs[0].filePath)
 	var depModules [ModuleSourceInput] = []
 	var standaloneCCfg = PackageCConfig()
 	var importCands = _collectImportCandidates(inputs)
 	if importCands.count > 0 {
 		var searchRepos [String] = []
 		for r in opts.repositoryDirs { searchRepos.append(r) }
-		if Disk.isFileSync("package.wk") {
+		if Disk.Sync.isFile("package.wk") {
 			var localManifest = parsePackageWkFile("package.wk", ".") or { PackageManifest() }
 			for r in localManifest.repositories { searchRepos.append(r) }
-			if localManifest.repositories.count == 0 && Disk.isDirectorySync("vendor") {
+			if localManifest.repositories.count == 0 && Disk.Sync.isDirectory("vendor") {
 				searchRepos.append("vendor")
 			}
-		} else if Disk.isDirectorySync("vendor") {
+		} else if Disk.Sync.isDirectory("vendor") {
 			searchRepos.append("vendor")
 		}
 		var platform = createPlatform()
@@ -2045,7 +2046,7 @@ func _mainEntry() Int {
 	}
 
 	if opts.workingDirectory.count > 0 {
-		if !Disk.setWorkingDirectorySync(opts.workingDirectory) {
+		if !Disk.Sync.setWorkingDirectory(opts.workingDirectory) {
 			_writeErr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
 			return 1
 		}

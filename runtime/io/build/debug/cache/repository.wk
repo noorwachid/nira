@@ -1,0 +1,18 @@
+{
+  "Conv": "../conv",
+  "Regex": "../regex",
+  "Crypto": "../crypto",
+  "Disk": "../disk",
+  "Marshall.Yaml": "../marshall-yaml",
+  "Marshall.Csv": "../marshall-csv",
+  "IO": "../io",
+  "StringHelper": "../string-helper",
+  "Time": "../time",
+  "Network": "../network",
+  "Uuid": "../uuid",
+  "Network.Http": "../network-http",
+  "Marshall.Wk": "../marshall-wk",
+  "Network.Tls": "../network-tls",
+  "Marshall.Json": "../marshall-json",
+  "Random": "../random"
+}

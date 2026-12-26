@@ -1,35 +1,36 @@
 import Disk
+import Disk.Sync
 import TestSuite
 
 func main() {
 	var root = "/tmp/nira_disk_unit_test_dir"
-	Disk.removeDirectorySync(root)
+	Disk.Sync.removeDirectory(root)
 
-	var nested = Disk.joinPath(root, "a/b")
-	assertTrue(Disk.createDirectorySync(nested) && Disk.isDirectorySync(nested) && Disk.existsSync(nested), "createDirectorySync/isDirectorySync")
+	var nested = Disk.join(root, "a/b")
+	assertTrue(Disk.Sync.createDirectory(nested) && Disk.Sync.isDirectory(nested) && Disk.Sync.exists(nested), "Sync.createDirectory/isDirectory")
 
 	# Sync file read/write with String.toBytes / String.fromBytes
-	var f1 = Disk.joinPath(nested, "hello.txt")
+	var f1 = Disk.join(nested, "hello.txt")
 	var payload = "hello disk runtime!"
-	assertTrue(Disk.writeFileSync(f1, payload.toBytes()) && Disk.isFileSync(f1), "writeFileSync/isFileSync")
-	assertEqInt(Disk.getFileSizeSync(f1), payload.count, "getFileSizeSync")
-	assertTrue(Disk.getModifiedTimeSync(f1) > 0, "getModifiedTimeSync")
-	var readText = String.fromBytes(Disk.readFileSync(f1)) or {
+	assertTrue(Disk.Sync.writeFile(f1, payload.toBytes()) && Disk.Sync.isFile(f1), "Sync.writeFile/isFile")
+	assertEqInt(Disk.Sync.getSize(f1), payload.count, "Sync.getSize")
+	assertTrue(Disk.Sync.getModifiedTime(f1) > 0, "Sync.getModifiedTime")
+	var readText = String.fromBytes(Disk.Sync.readFile(f1)) or {
 		fail("fromBytes: \{error.message}")
 		return
 	}
-	assertEqString(readText, payload, "readFileSync")
+	assertEqString(readText, payload, "Sync.readFile")
 
 	# Sync binary file read/write
-	var fBin = Disk.joinPath(nested, "data.bin")
+	var fBin = Disk.join(nested, "data.bin")
 	var binPayload [Byte] = [0x4E as Byte, 0x00 as Byte, 0x52 as Byte, 0x41 as Byte]
-	assertTrue(Disk.writeFileSync(fBin, binPayload), "writeFileSync")
-	var binRead = Disk.readFileSync(fBin)
-	assertEqInt(binRead.count, 4, "readFileSync count")
-	assertTrue(binRead[0] == (0x4E as Byte) && binRead[1] == (0x00 as Byte) && binRead[3] == (0x41 as Byte), "readFileSync bytes")
+	assertTrue(Disk.Sync.writeFile(fBin, binPayload), "Sync.writeFile")
+	var binRead = Disk.Sync.readFile(fBin)
+	assertEqInt(binRead.count, 4, "Sync.readFile count")
+	assertTrue(binRead[0] == (0x4E as Byte) && binRead[1] == (0x00 as Byte) && binRead[3] == (0x41 as Byte), "Sync.readFile bytes")
 
 	# Async text-via-bytes write/read (AsyncIO)
-	var fAsyncText = Disk.joinPath(nested, "async.txt")
+	var fAsyncText = Disk.join(nested, "async.txt")
 	var asyncPayload = "async disk read/write ok!"
 	var wroteText = await Disk.writeFile(fAsyncText, asyncPayload.toBytes()) or {
 		fail("writeFile: \{error.message}")
@@ -47,7 +48,7 @@ func main() {
 	assertEqString(readBack, asyncPayload, "readFile text")
 
 	# Async binary write/read (AsyncIO)
-	var fAsyncBin = Disk.joinPath(nested, "async.bin")
+	var fAsyncBin = Disk.join(nested, "async.bin")
 	var wroteBin = await Disk.writeFile(fAsyncBin, binPayload) or {
 		fail("writeFile: \{error.message}")
 		return
@@ -63,17 +64,17 @@ func main() {
 	# Async FileInfo & Directory & Path operations (thread pool)
 	var f1IsFile = await Disk.isFile(f1) or { fail("isFile: \{error.message}"); return }
 	assertTrue(f1IsFile, "isFile async")
-	var f1Size = await Disk.getFileSize(f1) or { fail("getFileSize: \{error.message}"); return }
-	assertEqInt(f1Size, payload.count, "getFileSize async")
+	var f1Size = await Disk.getSize(f1) or { fail("getSize: \{error.message}"); return }
+	assertEqInt(f1Size, payload.count, "getSize async")
 	var f1Mtime = await Disk.getModifiedTime(f1) or { fail("getModifiedTime: \{error.message}"); return }
 	assertTrue(f1Mtime > 0, "getModifiedTime async")
 
-	var f2 = Disk.joinPath(nested, "renamed.txt")
-	var renamed = await Disk.renamePath(f1, f2) or { fail("renamePath: \{error.message}"); return }
-	assertTrue(renamed && !Disk.existsSync(f1) && Disk.isFileSync(f2), "renamePath async")
+	var f2 = Disk.join(nested, "renamed.txt")
+	var renamed = await Disk.rename(f1, f2) or { fail("rename: \{error.message}"); return }
+	assertTrue(renamed && !Disk.Sync.exists(f1) && Disk.Sync.isFile(f2), "rename async")
 
-	var entriesSync = Disk.listDirectorySync(nested)
-	assertEqInt(entriesSync.count, 4, "listDirectorySync count")
+	var entriesSync = Disk.Sync.listDirectory(nested)
+	assertEqInt(entriesSync.count, 4, "Sync.listDirectory count")
 
 	var entriesAsync = await Disk.listDirectory(nested) or { fail("listDirectory: \{error.message}"); return }
 	assertEqInt(entriesAsync.count, 4, "listDirectory async count")
@@ -81,14 +82,17 @@ func main() {
 	var cwdAsync = await Disk.getWorkingDirectory() or { fail("getWorkingDirectory: \{error.message}"); return }
 	assertTrue(cwdAsync.count > 0, "getWorkingDirectory async")
 
-	assertEqString(Disk.getPathFileName(f2), "renamed.txt", "getPathFileName")
-	assertEqString(Disk.getParentDirectoryPath(f2), nested, "getParentDirectoryPath")
-	assertTrue(Disk.getWorkingDirectorySync().count > 0, "getWorkingDirectorySync")
+	assertEqString(Disk.getFileName(f2), "renamed.txt", "getFileName")
+	assertEqString(Disk.getDirectory(f2), nested, "getDirectory")
+	assertEqString(Disk.getExtension(f2), ".txt", "getExtension")
+	assertEqString(Disk.getExtension("/tmp/dir.v1/noext"), "", "getExtension noext")
+	assertEqString(Disk.getExtension("/tmp/.gitignore"), "", "getExtension dotfile")
+	assertTrue(Disk.Sync.getWorkingDirectory().count > 0, "Sync.getWorkingDirectory")
 
 	var removedF2 = await Disk.removeFile(f2) or { fail("removeFile: \{error.message}"); return }
-	assertTrue(removedF2 && !Disk.existsSync(f2), "removeFile async")
+	assertTrue(removedF2 && !Disk.Sync.exists(f2), "removeFile async")
 
-	var asyncDir = Disk.joinPath(root, "async_dir")
+	var asyncDir = Disk.join(root, "async_dir")
 	var createdAsync = await Disk.createDirectory(asyncDir) or { fail("createDirectory: \{error.message}"); return }
 	assertTrue(createdAsync, "createDirectory async")
 	var isDirAsync = await Disk.isDirectory(asyncDir) or { fail("isDirectory: \{error.message}"); return }
@@ -97,7 +101,21 @@ func main() {
 	assertTrue(existsAsync, "exists async")
 
 	var removedRoot = await Disk.removeDirectory(root) or { fail("removeDirectory: \{error.message}"); return }
-	assertTrue(removedRoot && !Disk.existsSync(root), "removeDirectory async")
+	assertTrue(removedRoot && !Disk.Sync.exists(root), "removeDirectory async")
+
+	# Recursive create and remove helpers (files and directories)
+	var helperFile = Disk.join(root, "deep/sub/file.txt")
+	assertTrue(Disk.Sync.create(helperFile) && Disk.Sync.isFile(helperFile), "Sync.create file")
+	var helperDir = Disk.join(root, "deep/other_dir")
+	assertTrue(Disk.Sync.create(helperDir) && Disk.Sync.isDirectory(helperDir), "Sync.create dir")
+	assertTrue(Disk.Sync.remove(helperFile) && !Disk.Sync.exists(helperFile), "Sync.remove file")
+	assertTrue(Disk.Sync.remove(root) && !Disk.Sync.exists(root), "Sync.remove dir")
+
+	var asyncHelperFile = Disk.join(root, "async_deep/sub/test.log")
+	var createdHelper = await Disk.create(asyncHelperFile) or { fail("create: \{error.message}"); return }
+	assertTrue(createdHelper && Disk.Sync.isFile(asyncHelperFile), "create file async")
+	var removedHelper = await Disk.remove(root) or { fail("remove: \{error.message}"); return }
+	assertTrue(removedHelper && !Disk.Sync.exists(root), "remove dir async")
 }
 
 main()

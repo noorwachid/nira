@@ -1,11 +1,13 @@
 import Time
+import Time.Monotonic
+import Time.Unix
 import TestSuite
 
 func testMonotonicClock() {
-	var prev = Time.monotonic()
+	var prev = Time.Monotonic.now()
 	var i = 0
 	while i < 1000 {
-		var cur = Time.monotonic()
+		var cur = Time.Monotonic.now()
 		assertTrue(cur.ns >= prev.ns, "monotonic clock must never go backwards")
 		prev = cur
 		i += 1
@@ -19,7 +21,7 @@ func testMonotonicClock() {
 	assertTrue(elapsedNs >= 10000000, "expected >= 10ms in ns, got \{elapsedNs}")
 
 	var t1 = Time.Instant.Now()
-	assertTrue(t1.durationSince(t0).ms >= 10, "durationSince should be >= 10ms")
+	assertTrue(t1.getDurationSince(t0).ms >= 10, "getDurationSince should be >= 10ms")
 
 	var sw = Time.Stopwatch()
 	assertFalse(sw.isRunning, "new stopwatch should not be running")
@@ -47,24 +49,24 @@ func testMonotonicClock() {
 }
 
 func testTimestampConversion() {
-	var epoch = Time.DateTime.FromUnixSeconds(0)
+	var epoch = Time.Date.FromUnixSeconds(0)
 	assertEqString(epoch.formatIso8601(), "1970-01-01T00:00:00Z", "unix epoch 0")
 	assertEqInt(epoch.unixSeconds, 0, "epoch unixSeconds")
 	assertEqInt(epoch.weekday, 4, "1970-01-01 was Thursday (4)")
 	assertEqInt(epoch.dayOfYear, 1, "epoch dayOfYear")
 
 	# Negative timestamp (pre-1970)
-	var pre = Time.DateTime.FromUnixSeconds(-1)
+	var pre = Time.Date.FromUnixSeconds(-1)
 	assertEqString(pre.formatIso8601(), "1969-12-31T23:59:59Z", "unix -1s")
 	assertEqInt(pre.unixSeconds, -1, "pre-1970 unixSeconds")
 
-	var preMs = Time.DateTime.FromUnixMs(-1500)
+	var preMs = Time.Date.FromUnixMs(-1500)
 	assertEqString(preMs.formatIso8601(), "1969-12-31T23:59:58.5Z", "unix -1500ms")
 	assertEqInt(preMs.unixMs, -1500, "pre-1970 unixMs")
 
 	# Leap day 2024-02-29T12:34:56.789Z
-	var leap = Time.DateTime.Validated(2024, 2, 29, 12, 34, 56, 789000000, 0) or {
-		fail("DateTime.Validated leap failed: \{error.message}")
+	var leap = Time.Date.Validated(2024, 2, 29, 12, 34, 56, 789000000, 0) or {
+		fail("Date.Validated leap failed: \{error.message}")
 		return
 	}
 	assertTrue(leap.isLeapYear, "2024 is leap year")
@@ -73,14 +75,14 @@ func testTimestampConversion() {
 	assertEqInt(leap.dayOfYear, 60, "2024-02-29 is day 60")
 
 	var leapSec = leap.unixSeconds
-	var roundTrip = Time.DateTime.FromUnixNs(leap.unixNs)
+	var roundTrip = Time.Date.FromUnixNs(leap.unixNs)
 	assertTrue(roundTrip.equals(leap), "nanosecond roundtrip")
 	assertEqInt(roundTrip.unixSeconds, leapSec, "second roundtrip")
 	assertEqInt(roundTrip.nanosecond, 789000000, "nanosecond preserved")
 
 	# Offset conversion: 2026-12-15T11:32:49+07:00 == 2026-12-15T04:32:49Z
-	var localDt = Time.DateTime.Validated(2026, 12, 15, 11, 32, 49, 0, 7 * 3600) or {
-		fail("DateTime.Validated failed: \{error.message}")
+	var localDt = Time.Date.Validated(2026, 12, 15, 11, 32, 49, 0, 7 * 3600) or {
+		fail("Date.Validated failed: \{error.message}")
 		return
 	}
 	var utcDt = localDt.utc
@@ -162,21 +164,21 @@ func testParseErrorCases() {
 	var okInvalidMonth = false
 	var _2 = Time.parseIso8601("2026-13-01") or {
 		okInvalidMonth = true
-		Time.DateTime.FromUnixSeconds(0)
+		Time.Date.FromUnixSeconds(0)
 	}
 	assertTrue(okInvalidMonth, "month 13 should fail")
 
 	var okTrailing = false
 	var _3 = Time.parseIso8601("2026-12-15T10:00:00Zextra") or {
 		okTrailing = true
-		Time.DateTime.FromUnixSeconds(0)
+		Time.Date.FromUnixSeconds(0)
 	}
 	assertTrue(okTrailing, "trailing chars should fail")
 
 	var okBadHour = false
 	var _4 = Time.parseRfc3339("2026-12-15T25:00:00Z") or {
 		okBadHour = true
-		Time.DateTime.FromUnixSeconds(0)
+		Time.Date.FromUnixSeconds(0)
 	}
 	assertTrue(okBadHour, "hour 25 should fail")
 }
@@ -196,14 +198,22 @@ func testDurationAndArithmetic() {
 }
 
 func testWallClock() {
-	var nowSec = Time.nowUnixSeconds()
-	var nowMs = Time.nowUnixMs()
-	assertTrue(nowSec > 1700000000, "nowUnixSeconds should be > 2023")
-	assertTrue(nowMs >= nowSec * 1000, "nowUnixMs >= nowSec * 1000")
+	var nowSec = Time.Unix.nowSeconds()
+	var nowMs = Time.Unix.nowMs()
+	var nowUs = Time.Unix.nowUs()
+	var nowNs = Time.Unix.nowNs()
+	assertTrue(nowSec > 1700000000, "Unix.nowSeconds should be > 2023")
+	assertTrue(nowMs >= nowSec * 1000, "Unix.nowMs >= nowSec * 1000")
+	assertTrue(nowUs >= nowMs * 1000, "Unix.nowUs >= nowMs * 1000")
+	assertTrue(nowNs >= nowUs * 1000, "Unix.nowNs >= nowUs * 1000")
+	assertEqInt(Time.getDaysInMonth(2024, 2), 29, "leap Feb days")
+	assertEqInt(Time.getDaysInMonth(2025, 2), 28, "non-leap Feb days")
+	var off = Time.getLocalUtcOffsetSeconds()
+	assertTrue(off >= -86400 && off <= 86400, "localUtcOffsetSeconds in range")
 
-	var utc = Time.DateTime.NowUtc()
+	var utc = Time.Date.NowUtc()
 	assertTrue(utc.year >= 2024, "nowUtc year >= 2024")
-	var loc = Time.DateTime.NowLocal()
+	var loc = Time.Date.NowLocal()
 	assertTrue(loc.year >= 2024, "nowLocal year >= 2024")
 }
 

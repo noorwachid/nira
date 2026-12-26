@@ -175,7 +175,21 @@ class _Scanner {
 	}
 }
 
-func _parseDateAndOptionalTime(sc _Scanner, dateSep Byte, defaultOffsetSeconds Int) DateTime! {
+func _parseMatchAt(s String, pos Int, token String) Bool {
+	if pos + token.count > s.count {
+		return false
+	}
+	var i = 0
+	while i < token.count {
+		if s[pos + i] != token[i] {
+			return false
+		}
+		i += 1
+	}
+	return true
+}
+
+func _parseDateAndOptionalTime(sc _Scanner, dateSep Byte, defaultOffsetSeconds Int) Date! {
 	var year = sc.readExactDigits(4)!
 	sc.expect(dateSep)!
 	var month = sc.readExactDigits(2)!
@@ -216,10 +230,10 @@ func _parseDateAndOptionalTime(sc _Scanner, dateSep Byte, defaultOffsetSeconds I
 		return sc.fail("unexpected trailing character")
 	}
 
-	return DateTime.Validated(year, month, day, hour, minute, second, ns, offset)!
+	return Date.Validated(year, month, day, hour, minute, second, ns, offset)!
 }
 
-func parseIso8601(input String, defaultOffsetSeconds Int = 0) DateTime! {
+func parseIso8601(input String, defaultOffsetSeconds Int = 0) Date! {
 	var trimmed = _trimAscii(input)
 	if trimmed.count == 0 {
 		return TimeError("empty date/time string", 0)
@@ -228,7 +242,7 @@ func parseIso8601(input String, defaultOffsetSeconds Int = 0) DateTime! {
 	return _parseDateAndOptionalTime(sc, '-', defaultOffsetSeconds)!
 }
 
-func parseRfc3339(input String) DateTime! {
+func parseRfc3339(input String) Date! {
 	var trimmed = _trimAscii(input)
 	if trimmed.count < 20 {
 		return TimeError("invalid RFC 3339 timestamp", 0)
@@ -254,7 +268,7 @@ func parseRfc3339(input String) DateTime! {
 	if !sc.isAtEnd() {
 		return sc.fail("unexpected trailing character")
 	}
-	return DateTime.Validated(year, month, day, hour, minute, second, ns, offset)!
+	return Date.Validated(year, month, day, hour, minute, second, ns, offset)!
 }
 
 func _matchWordIgnoreCase(s String, pos Int, word String) Bool {
@@ -271,7 +285,7 @@ func _matchWordIgnoreCase(s String, pos Int, word String) Bool {
 	return true
 }
 
-func parseRfc2822(input String) DateTime! {
+func parseRfc2822(input String) Date! {
 	var trimmed = _trimAscii(input)
 	if trimmed.count == 0 {
 		return TimeError("empty RFC 2822 date/time string", 0)
@@ -336,10 +350,10 @@ func parseRfc2822(input String) DateTime! {
 		return sc.fail("unexpected trailing character")
 	}
 
-	return DateTime.Validated(year, month, day, hour, minute, second, 0, offset)!
+	return Date.Validated(year, month, day, hour, minute, second, 0, offset)!
 }
 
-func parseDateTime(input String, defaultOffsetSeconds Int = 0) DateTime! {
+func parseDateTime(input String, defaultOffsetSeconds Int = 0) Date! {
 	var trimmed = _trimAscii(input)
 	if trimmed.count == 0 {
 		return TimeError("empty date/time string", 0)
@@ -358,7 +372,7 @@ func parseDateTime(input String, defaultOffsetSeconds Int = 0) DateTime! {
 	return parseRfc2822(trimmed)!
 }
 
-func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) DateTime! {
+func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Date! {
 	var sc = _Scanner(input)
 	var year = 1970
 	var month = 1
@@ -375,20 +389,20 @@ func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Dat
 
 	var i = 0
 	while i < pattern.count {
-		if matchAt(pattern, i, "nnnnnnnnn") {
+		if _parseMatchAt(pattern, i, "nnnnnnnnn") {
 			ns = sc.readExactDigits(9)!
 			i += 9
-		} else if matchAt(pattern, i, "ffffff") {
+		} else if _parseMatchAt(pattern, i, "ffffff") {
 			ns = sc.readExactDigits(6)! * 1000
 			i += 6
-		} else if matchAt(pattern, i, "YYYY") {
+		} else if _parseMatchAt(pattern, i, "YYYY") {
 			year = sc.readExactDigits(4)!
 			i += 4
-		} else if matchAt(pattern, i, "YY") {
+		} else if _parseMatchAt(pattern, i, "YY") {
 			var yy = sc.readExactDigits(2)!
 			year = if yy >= 70: 1900 + yy else: 2000 + yy
 			i += 2
-		} else if matchAt(pattern, i, "MMM") {
+		} else if _parseMatchAt(pattern, i, "MMM") {
 			var m = _parseMonthShort(sc.input, sc.pos)
 			if m == 0 {
 				return sc.fail("expected 3-letter month name")
@@ -396,25 +410,25 @@ func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Dat
 			month = m
 			sc.pos += 3
 			i += 3
-		} else if matchAt(pattern, i, "MM") {
+		} else if _parseMatchAt(pattern, i, "MM") {
 			month = sc.readExactDigits(2)!
 			i += 2
 		} else if pattern[i] == 'M' {
 			month = sc.readUpToDigits(1, 2)!
 			i += 1
-		} else if matchAt(pattern, i, "DD") {
+		} else if _parseMatchAt(pattern, i, "DD") {
 			day = sc.readExactDigits(2)!
 			i += 2
 		} else if pattern[i] == 'D' {
 			day = sc.readUpToDigits(1, 2)!
 			i += 1
-		} else if matchAt(pattern, i, "HH") {
+		} else if _parseMatchAt(pattern, i, "HH") {
 			hour = sc.readExactDigits(2)!
 			i += 2
 		} else if pattern[i] == 'H' {
 			hour = sc.readUpToDigits(1, 2)!
 			i += 1
-		} else if matchAt(pattern, i, "hh") {
+		} else if _parseMatchAt(pattern, i, "hh") {
 			hour12 = sc.readExactDigits(2)!
 			hasHour12 = true
 			i += 2
@@ -422,19 +436,19 @@ func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Dat
 			hour12 = sc.readUpToDigits(1, 2)!
 			hasHour12 = true
 			i += 1
-		} else if matchAt(pattern, i, "mm") {
+		} else if _parseMatchAt(pattern, i, "mm") {
 			minute = sc.readExactDigits(2)!
 			i += 2
 		} else if pattern[i] == 'm' {
 			minute = sc.readUpToDigits(1, 2)!
 			i += 1
-		} else if matchAt(pattern, i, "ss") {
+		} else if _parseMatchAt(pattern, i, "ss") {
 			second = sc.readExactDigits(2)!
 			i += 2
 		} else if pattern[i] == 's' {
 			second = sc.readUpToDigits(1, 2)!
 			i += 1
-		} else if matchAt(pattern, i, "SSS") {
+		} else if _parseMatchAt(pattern, i, "SSS") {
 			ns = sc.readExactDigits(3)! * 1000000
 			i += 3
 		} else if pattern[i] == 'A' || pattern[i] == 'a' {
@@ -450,7 +464,7 @@ func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Dat
 				return sc.fail("expected AM or PM")
 			}
 			i += 1
-		} else if matchAt(pattern, i, "ZZ") {
+		} else if _parseMatchAt(pattern, i, "ZZ") {
 			offset = sc.readTzOffset()!
 			i += 2
 		} else if pattern[i] == 'Z' {
@@ -481,5 +495,5 @@ func parseFormat(input String, pattern String, defaultOffsetSeconds Int = 0) Dat
 		}
 	}
 
-	return DateTime.Validated(year, month, day, hour, minute, second, ns, offset)!
+	return Date.Validated(year, month, day, hour, minute, second, ns, offset)!
 }

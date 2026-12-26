@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import TestSuite
 
 func immediateVoidTask(log [String]) Task<Void> {
@@ -39,7 +40,7 @@ func main() {
 
 	# 2. AsyncIO Task<String>.then() and Task<Int>.detach().then() driven by TaskScheduler.step()
 	var tmpPath = "/tmp/nira_task_then_test.txt"
-	Disk.writeFileSync(tmpPath, "hello task then!".toBytes())
+	Disk.Sync.writeFile(tmpPath, "hello task then!".toBytes())
 
 	var readTask = readFileTask(tmpPath)
 	var readDone = false
@@ -117,5 +118,5 @@ func main() {
 	assertTrue(!errGotValue, "errTask.then did not succeed")
 	assertTrue(errMsg.count > 0, "errTask.then received error message")
 
-	Disk.removeFileSync(tmpPath)
+	Disk.Sync.removeFile(tmpPath)
 }

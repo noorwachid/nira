@@ -1,4 +1,5 @@
 import Disk
+import Disk.Sync
 import Marshall.Yaml
 import TestSuite
 
@@ -195,15 +196,15 @@ func testMultiDocumentAndFile() {
 
 	var tmpPath = "/tmp/nira_marshall_yaml_test.yaml"
 	var bytes = "app: nira\nversion: 1\n".toBytes()
-	var wrote = Disk.writeFileSync(tmpPath, bytes)
+	var wrote = Disk.Sync.writeFile(tmpPath, bytes)
 	assertTrue(wrote, "write temp yaml file")
 
 	var fileDoc = parseFile(tmpPath) or {
-		Disk.removeFileSync(tmpPath)
+		Disk.Sync.removeFile(tmpPath)
 		fail("parseFile: \{error.message}")
 		return
 	}
-	Disk.removeFileSync(tmpPath)
+	Disk.Sync.removeFile(tmpPath)
 
 	assertTrue(fileDoc is [String: Any], "fileDoc is map")
 	if fileDoc is [String: Any] {

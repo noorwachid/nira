@@ -1,19 +1,21 @@
+import Disk.Sync
+
 func createDirectory(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.createDirectorySync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.createDirectory(path))!
 }
 
 func removeDirectory(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.removeDirectorySync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.removeDirectory(path))!
 }
 
 func listDirectory(path String) Task<[String]> {
-	return await Task<[String]>.detach(() -> Disk.listDirectorySync(path))!
+	return await Task<[String]>.detach(() -> Disk.Sync.listDirectory(path))!
 }
 
 func getWorkingDirectory() Task<String> {
-	return await Task<String>.detach(() -> Disk.getWorkingDirectorySync())!
+	return await Task<String>.detach(() -> Disk.Sync.getWorkingDirectory())!
 }
 
 func setWorkingDirectory(path String) Task<Bool> {
-	return await Task<Bool>.detach(() -> Disk.setWorkingDirectorySync(path))!
+	return await Task<Bool>.detach(() -> Disk.Sync.setWorkingDirectory(path))!
 }

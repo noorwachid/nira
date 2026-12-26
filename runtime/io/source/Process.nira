@@ -1,7 +1,7 @@
 typealias ProcessOptions = (
-	inputStream [Byte] = [],
-	onOutputStream (([Byte]) -> Task<Void>)? = null,
-	onErrorStream (([Byte]) -> Task<Void>)? = null,
+	stdin [Byte] = [],
+	onStdout (([Byte]) -> Task<Void>)? = null,
+	onStderr (([Byte]) -> Task<Void>)? = null,
 	onExit ((Int) -> Task<Void>)? = null,
 )
 
@@ -52,14 +52,14 @@ class Process {
 		self._inputTask = null
 		self._exitTask = null
 		if self._spawn() {
-			if options.inputStream.count > 0 {
-				self._inputTask = self._writeInitialStdin(options.inputStream)
+			if options.stdin.count > 0 {
+				self._inputTask = self._writeInitialStdin(options.stdin)
 			}
-			if options.onOutputStream != null {
-				self._stdout.onRead(options.onOutputStream)
+			if options.onStdout != null {
+				self._stdout.onRead(options.onStdout)
 			}
-			if options.onErrorStream != null {
-				self._stderr.onRead(options.onErrorStream)
+			if options.onStderr != null {
+				self._stderr.onRead(options.onStderr)
 			}
 			if options.onExit != null {
 				self._exitTask = self._watchExit(options.onExit)
