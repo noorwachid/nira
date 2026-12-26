@@ -75,6 +75,8 @@ enum _BuildFlag {
 	unity,
 	system,
 	thisFlag,
+	pkgInstall,
+	pkgUninstall,
 }
 
 typealias _BuildOptions = (
@@ -1670,7 +1672,7 @@ func _runPackageAddThisCommand(targetPkgDir String) Int {
 		return 1
 	}
 	if manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static" {
-		_writeErr("error: 'nira package add --this' only supports library packages (got '\{manifest.pkgType}')\n")
+		_writeErr("error: 'nira pkg --install --this' only supports library packages (got '\{manifest.pkgType}')\n")
 		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
 		return 1
 	}
@@ -1700,7 +1702,7 @@ func _runPackageRemoveThisCommand(target String) Int {
 			return 1
 		}
 		if manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static" {
-			_writeErr("error: 'nira package remove --this' only supports library packages (got '\{manifest.pkgType}')\n")
+			_writeErr("error: 'nira pkg --uninstall --this' only supports library packages (got '\{manifest.pkgType}')\n")
 			return 1
 		}
 		var libDir = Disk.join(runtimeDir, manifest.id)
@@ -1723,36 +1725,39 @@ func _runPackageRemoveThisCommand(target String) Int {
 }
 
 func _runPackageSubcommand(opts _BuildOptions) Int {
-	if opts.paths.count == 0 {
-		_writeErr("error: expected 'nira package add --this [dir]', 'nira package remove --this [id_or_dir]', or 'nira package <PackageID>'\n")
+	if opts.flags.contains(.pkgInstall) && opts.flags.contains(.pkgUninstall) {
+		_writeErr("error: cannot use both '--install' and '--uninstall'\n")
 		return 1
 	}
-	var sub = opts.paths[0]
-	if sub == "add" {
+	if opts.flags.contains(.pkgInstall) {
 		if opts.flags.contains(.thisFlag) {
-			var targetDir = if opts.paths.count > 1: _stripTrailingSlashes(opts.paths[1]) else: "."
+			var targetDir = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
 			return _runPackageAddThisCommand(targetDir)
 		}
-		if opts.paths.count > 1 {
-			_writeErr("error: remote package installation ('nira package add \{opts.paths[1]}') is reserved for online repository and not implemented yet\n")
+		if opts.paths.count > 0 {
+			_writeErr("error: remote package installation ('nira pkg --install \{opts.paths[0]}') is reserved for online repository and not implemented yet\n")
 			return 1
 		}
-		_writeErr("error: expected 'nira package add --this [dir]' or 'nira package add <PackageID>'\n")
+		_writeErr("error: expected 'nira pkg --install --this [dir]' or 'nira pkg --install <PackageID>'\n")
 		return 1
 	}
-	if sub == "remove" {
+	if opts.flags.contains(.pkgUninstall) {
 		if opts.flags.contains(.thisFlag) {
-			var target = if opts.paths.count > 1: _stripTrailingSlashes(opts.paths[1]) else: "."
+			var target = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
 			return _runPackageRemoveThisCommand(target)
 		}
-		if opts.paths.count > 1 {
-			_writeErr("error: remote package removal ('nira package remove \{opts.paths[1]}') is reserved for online repository and not implemented yet\n")
+		if opts.paths.count > 0 {
+			_writeErr("error: remote package removal ('nira pkg --uninstall \{opts.paths[0]}') is reserved for online repository and not implemented yet\n")
 			return 1
 		}
-		_writeErr("error: expected 'nira package remove --this [id_or_dir]' or 'nira package remove <PackageID>'\n")
+		_writeErr("error: expected 'nira pkg --uninstall --this [id_or_dir]' or 'nira pkg --uninstall <PackageID>'\n")
 		return 1
 	}
-	_writeErr("error: 'nira package \{sub}' is reserved for online repository and not implemented yet\n")
+	if opts.paths.count == 0 {
+		_writeErr("error: expected 'nira pkg --install --this [dir]', 'nira pkg --uninstall --this [id_or_dir]', or 'nira pkg <PackageID>'\n")
+		return 1
+	}
+	_writeErr("error: 'nira pkg \{opts.paths[0]}' is reserved for online repository and not implemented yet\n")
 	return 1
 }
 
@@ -1769,7 +1774,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	if opts.command == "uninstall" {
 		return _runUninstallCommand(opts)
 	}
-	if opts.command == "package" {
+	if opts.command == "pkg" {
 		return _runPackageSubcommand(opts)
 	}
 
@@ -2080,16 +2085,16 @@ func _runBuild(opts _BuildOptions) Int {
 }
 
 func _printUsage() {
-	print("Usage: nira [build|run|clean|install|uninstall|package] [options] <file_or_glob>...")
+	print("Usage: nira [build|run|clean|install|uninstall|pkg] [options] <file_or_glob>...")
 	print("Commands:")
-	print("  build                          Build project from package.wk")
-	print("  run [-- <args...>]             Build and run executable from package.wk")
-	print("  clean                          Remove build directory")
-	print("  install [--system] [dir]       Install executable to ~/.local/bin (or /usr/local/bin) and library to ~/.local/lib (or /usr/local/lib)")
-	print("  uninstall [--system] [target]  Uninstall executable or library from ~/.local or /usr/local")
-	print("  package add --this [dir]       Add local library package to user runtime (~/.local/share/nira/runtime)")
-	print("  package remove --this [target] Remove library package from user runtime")
-	print("  package <PackageID>            Reserved for online package repository")
+	print("  build                              Build project from package.wk")
+	print("  run [-- <args...>]                 Build and run executable from package.wk")
+	print("  clean                              Remove build directory")
+	print("  install [--system] [dir]           Install executable to ~/.local/bin (or /usr/local/bin) and library to ~/.local/lib (or /usr/local/lib)")
+	print("  uninstall [--system] [target]      Uninstall executable or library from ~/.local or /usr/local")
+	print("  pkg -i|--install --this [dir]      Add local library package to user runtime (~/.local/share/nira/runtime)")
+	print("  pkg -u|--uninstall --this [target] Remove library package from user runtime")
+	print("  pkg <PackageID>                    Reserved for online package repository")
 	print("Options:")
 	print("  -o, --output <path>                Output binary (default: a.out) or C file if ending in .c / with -c")
 	print("  -g, --debug                        Include debug symbols (-g)")
@@ -2108,7 +2113,7 @@ func _mainEntry() Int {
 	var opts _BuildOptions = (:)
 	var argv = IO.getArgv()
 	var i = 1
-	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "clean" || argv[i] == "install" || argv[i] == "uninstall" || argv[i] == "package") {
+	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "clean" || argv[i] == "install" || argv[i] == "uninstall" || argv[i] == "pkg") {
 		opts.command = argv[i]
 		i += 1
 	}
@@ -2133,6 +2138,10 @@ func _mainEntry() Int {
 		} else if arg == "-D" || arg == "--release-with-debug-symbol" {
 			opts.flags.add(.release)
 			opts.flags.add(.debug)
+		} else if arg == "--install" || (opts.command == "pkg" && arg == "-i") {
+			opts.flags.add(.pkgInstall)
+		} else if arg == "--uninstall" || (opts.command == "pkg" && arg == "-u") {
+			opts.flags.add(.pkgUninstall)
 		} else if arg == "-u" || arg == "--unity" {
 			opts.flags.add(.unity)
 		} else if arg == "--system" {
@@ -2182,7 +2191,7 @@ func _mainEntry() Int {
 			opts.workingDirectory = argv[i]
 		} else if arg.startsWith("--working-directory=") {
 			opts.workingDirectory = arg.slice(20, arg.count - 20)
-		} else if opts.command.count == 0 && (arg == "build" || arg == "run" || arg == "clean" || arg == "install" || arg == "uninstall" || arg == "package") {
+		} else if opts.command.count == 0 && (arg == "build" || arg == "run" || arg == "clean" || arg == "install" || arg == "uninstall" || arg == "pkg") {
 			opts.command = arg
 		} else if (arg == "-o" || arg == "--output") && i + 1 < argv.count {
 			i += 1
