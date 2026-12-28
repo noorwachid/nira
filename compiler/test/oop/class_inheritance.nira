@@ -1,0 +1,55 @@
+import TestSuite
+
+open class A {
+	var a Int
+	create() {
+		self.a = 1
+	}
+	open func label() String {
+		return "A"
+	}
+}
+
+open class B: A {
+	var b Int
+	create() {
+		base()
+		self.b = 2
+	}
+	override open func label() String {
+		return "B"
+	}
+}
+
+class C: B {
+	var c Int
+	create() {
+		base()
+		self.c = 3
+	}
+	override func label() String {
+		return "C"
+	}
+}
+
+class D: A {
+	var d Int
+	create() {
+		base()
+		self.d = 4
+	}
+}
+
+func main() {
+	var x A = C()
+	assertTrue(x is A, "x is A")
+	assertTrue(x is B, "x is B")
+	assertTrue(x is C, "x is C")
+	assertFalse(x is D, "!(x is D)")
+	assertEqString(x.label(), "C", "dynamic dispatch C")
+
+	var y A? = null
+	assertFalse(y is A, "!(y is A)")
+}
+
+main()

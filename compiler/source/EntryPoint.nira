@@ -1,0 +1,2891 @@
+import Disk
+import Disk.Sync
+import IO
+import Marshall.Wk
+import Nira.Platform
+import Nira.Parser
+import Nira.Analyzer
+import Target.C
+import Nira.Package
+
+func _writeErr(msg String) {
+	IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
+}
+
+func _readTextFile(path String) String {
+	var bytes = Disk.Sync.readFile(path)
+	if bytes.count == 0 { return "" }
+	return C.pointerToString(C.bytesToPointer(bytes), bytes.count)
+}
+
+func _writeTextFile(path String, text String) Bool {
+	return Disk.Sync.writeFile(path, C.pointerToBytes(C.stringToPointer(text), text.count))
+}
+
+func _stripTrailingSlashes(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	if end == path.count { return path }
+	return path.slice(0, end)
+}
+
+func _writeOutputTextFile(path String, text String) Bool {
+	var ok = _writeTextFile(path, text)
+	if !ok {
+		_writeErr("cannot open output file \{path}\n")
+	}
+	return ok
+}
+
+func _listNiraFilesInDir(dirPath String) [String] {
+	var cleanDir = _stripTrailingSlashes(dirPath)
+	var entries = Disk.Sync.listDirectory(cleanDir)
+	var files [String] = []
+	for name in entries {
+		if !name.endsWith(".nira") { continue }
+		var full = Disk.join(cleanDir, name)
+		if !Disk.Sync.isDirectory(full) {
+			files.append(full)
+		}
+	}
+	var n = files.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if files[j].compare(files[i]) < 0 {
+				var tmp = files[i]
+				files[i] = files[j]
+				files[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return files
+}
+
+enum _BuildFlag {
+	emitAst,
+	emitC,
+	release,
+	debug,
+	unity,
+	system,
+	thisFlag,
+	pkgInstall,
+	pkgUninstall,
+}
+
+typealias _BuildOptions = (
+	command String = "",
+	paths [String] = [],
+	outPath String = "",
+	target String = "",
+	astStage AstStage = AstStage.refCount,
+	flags Flags<_BuildFlag> = [],
+	linkLibs [String] = [],
+	repositoryDirs [String] = [],
+	workingDirectory String = "",
+	runArgs [String] = [],
+	config [String: BuildConfigValue] = [:],
+)
+
+func _isWindowsHost() Bool {
+	return createPlatform().getOS() == "windows"
+}
+
+func _sharedLibExt() String {
+	return createPlatform().getSharedLibraryExtension()
+}
+
+func _exeExt() String {
+	return createPlatform().getExecutableExtension()
+}
+
+func _withExeExt(path String) String {
+	var ext = _exeExt()
+	if ext.count > 0 && !path.endsWith(ext) {
+		return "\{path}\{ext}"
+	}
+	return path
+}
+
+func _needsLibM() Bool {
+	return !_isWindowsHost()
+}
+
+func _needsPicFlag() Bool {
+	return !_isWindowsHost()
+}
+
+func _chmodExecutable(path String) {
+	if !_isWindowsHost() {
+		IO.execute("chmod", ["755", path])
+	}
+}
+
+func _resolveTargetOS(opts _BuildOptions) String {
+	if opts.target.count > 0 {
+		var parsed = parseTargetSpec(opts.target)
+		if parsed.ok {
+			return parsed.os
+		}
+	}
+	return ""
+}
+
+func _makeBuildEnv(opts _BuildOptions, manifest PackageManifest? = null) BuildEnvironment {
+	var env = BuildEnvironment()
+	if opts.target.count > 0 {
+		var parsed = parseTargetSpec(opts.target)
+		if parsed.ok {
+			env.targetOS = parsed.os
+			env.targetArch = parsed.arch
+		}
+	}
+	env.isDebug = opts.flags.contains(.debug)
+	env.isRelease = opts.flags.contains(.release)
+	env.isUnity = opts.flags.contains(.unity)
+	if manifest != null {
+		for k in manifest.config.keys {
+			env.config[k] = manifest.config[k]
+		}
+	}
+	for k in opts.config.keys {
+		env.config[k] = opts.config[k]
+	}
+	return env
+}
+
+func _parseConfigOption(cfg [String: BuildConfigValue], spec String) [String: BuildConfigValue] {
+	var out = cfg
+	var eqIdx = spec.find("=")
+	if eqIdx < 0 {
+		if spec.count > 0 {
+			out[spec] = makeBuildConfigBool(true)
+		}
+		return out
+	}
+	var key = spec.slice(0, eqIdx)
+	var valStr = spec.slice(eqIdx + 1, spec.count - (eqIdx + 1))
+	if key.count > 0 {
+		out[key] = parseCliBuildConfigValue(valStr)
+	}
+	return out
+}
+
+func _printSemanticErrors(errors [SemanticError], singleFilePath String = "") {
+	for e in errors {
+		var start = e.range.start
+		var end = e.range.end
+		if e.filePath.count > 0 && e.filePath != singleFilePath {
+			print("[SemanticError] \{e.filePath}:\{start.line + 1},\{start.column + 1}-\{end.line + 1},\{end.column + 1}: \{e.message}")
+		} else {
+			print("[SemanticError] \{start.line + 1},\{start.column + 1}-\{end.line + 1},\{end.column + 1}: \{e.message}")
+		}
+	}
+}
+
+func _parseAstStage(name String) (ok Bool, stage AstStage) {
+	if name == "parse" || name == "parser" || name == "parsed" {
+		return (ok: true, stage: AstStage.parse)
+	}
+	if name == "resolve" || name == "resolved" {
+		return (ok: true, stage: AstStage.resolve)
+	}
+	if name == "typecheck" || name == "type" || name == "check" || name == "typed" {
+		return (ok: true, stage: AstStage.typeCheck)
+	}
+	if name == "closure" || name == "lower" || name == "lower-closure" {
+		return (ok: true, stage: AstStage.closure)
+	}
+	if name == "refcount" || name == "rc" || name == "final" {
+		return (ok: true, stage: AstStage.refCount)
+	}
+	if name == "all" {
+		return (ok: true, stage: AstStage.all)
+	}
+	return (ok: false, stage: AstStage.refCount)
+}
+
+func _compileCSourceWithFlags(
+	compiler String,
+	cCode String,
+	outBinPath String,
+	linkLibs [String],
+	cFlags [String]
+) Bool {
+	var args [String] = ["-x", "c", "-", "-o", outBinPath]
+	for fl in cFlags { args.append(fl) }
+	if _needsLibM() { args.append("-lm") }
+	for lib in linkLibs { args.append("-l\{lib}") }
+	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
+}
+
+func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool, cCfg PackageCConfig? = null) Bool {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		if release {
+			_writeErr("error: no optimizing C compiler found (tried gcc, clang)\n")
+		} else {
+			_writeErr("error: no C compiler found (tried tcc, gcc, clang)\n")
+		}
+		return false
+	}
+	var args [String] = ["-x", "c", "-", "-o", outBinPath]
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	if cCfg != null {
+		for fl in cCfg.flags { args.append(fl) }
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+		for cs in cCfg.sources { args.append(cs) }
+	}
+	if _needsLibM() { args.append("-lm") }
+	for lib in linkLibs { args.append("-l\{lib}") }
+	if cCfg != null {
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
+	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
+}
+
+func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
+	if opts.astStage == AstStage.all {
+		print("=== AST Stage: \{stageName} ===")
+	}
+	for f in files {
+		if files.count > 1 {
+			print("=== \{f.filePath} ===")
+		}
+		writeNode(f.root)
+	}
+}
+
+func _emitOutput(
+	opts _BuildOptions,
+	files [ModuleSourceInput],
+	importedFiles [ModuleSourceInput],
+	singleFile Bool,
+	cCfg PackageCConfig? = null
+) Int {
+	if opts.flags.contains(.emitC) {
+		var targetOS = _resolveTargetOS(opts)
+		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles, [], false, targetOS) else: generateCCode(files, importedFiles, [], false, targetOS)
+		if opts.outPath.count > 0 {
+			return if _writeOutputTextFile(opts.outPath, cCode): 0 else: 1
+		}
+		if opts.flags.contains(.emitAst) { print("\n/* === Generated C === */") }
+		IO.writeSync(C.pointerToBytes(C.stringToPointer(cCode), cCode.count))
+		return 0
+	}
+
+	var compileBinary = !opts.flags.contains(.emitAst) || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	if compileBinary {
+		var targetOS = _resolveTargetOS(opts)
+		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles, [], false, targetOS) else: generateCCode(files, importedFiles, [], false, targetOS)
+		var binOut = if opts.outPath.count == 0: _withExeExt("a.out") else: opts.outPath
+		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.flags.contains(.release), opts.flags.contains(.debug), cCfg): 0 else: 1
+	}
+	return 0
+}
+
+func _profileName(opts _BuildOptions) String {
+	if opts.flags.contains(.release) && opts.flags.contains(.debug) { return "release-with-debug-symbol" }
+	if opts.flags.contains(.release) { return "release" }
+	return "debug"
+}
+
+class _PkgResolveCtx {
+	var vendorCache [String: String]
+	var depSourceSpecs [SourceFileSpec]
+	var seenSpecPaths [String: Bool]
+	var cCfg PackageCConfig
+	var visited [String: Bool]
+	var externalRoots [String]
+	var profile String
+	var cacheDir String
+	var objDirBase String
+	var libDir String
+	var release Bool
+	var debug Bool
+	var allowPrebuilt Bool
+	var rebuiltPackages [String: Bool]
+	var prevDepGraph [String: [String]]
+	var nextDepGraph [String: [String]]
+	var pkgLatestCache [String: Int]
+	var targetOS String
+
+	create(
+		vendorCache [String: String],
+		cCfg PackageCConfig,
+		profile String,
+		cacheDir String,
+		objDirBase String,
+		libDir String,
+		release Bool,
+		debug Bool,
+		allowPrebuilt Bool
+	) {
+		self.vendorCache = vendorCache
+		self.depSourceSpecs = []
+		self.seenSpecPaths = [:]
+		self.cCfg = cCfg
+		self.visited = [:]
+		self.externalRoots = []
+		self.profile = profile
+		self.cacheDir = cacheDir
+		self.objDirBase = objDirBase
+		self.libDir = libDir
+		self.release = release
+		self.debug = debug
+		self.allowPrebuilt = allowPrebuilt
+		self.rebuiltPackages = [:]
+		self.prevDepGraph = [:]
+		self.nextDepGraph = [:]
+		self.pkgLatestCache = [:]
+		self.targetOS = ""
+	}
+
+	func addSourceSpec(spec SourceFileSpec) {
+		var norm = _normalizeAbsPath(spec.filePath)
+		if seenSpecPaths.has(norm) { return }
+		seenSpecPaths[norm] = true
+		depSourceSpecs.append(spec)
+	}
+}
+
+func _normalizeAbsPath(path String) String {
+	var full = path
+	if !full.startsWith("/") {
+		var pwd = Disk.Sync.getWorkingDirectory()
+		if pwd.count > 0 {
+			full = joinPackagePath(pwd, path)
+		}
+	}
+	var parts [String] = []
+	var start = 0
+	var i = 0
+	while i <= full.count {
+		if i == full.count || full[i] == '/' {
+			if i > start {
+				var seg = full.slice(start, i - start)
+				if seg == ".." {
+					if parts.count > 0 { parts.remove(parts.count - 1) }
+				} else if seg != "." {
+					parts.append(seg)
+				}
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	var out = ""
+	for p in parts {
+		out.append("/\{p}")
+	}
+	if out.count == 0 { return "/" }
+	return out
+}
+
+func _toSourceFileSpecs(pkgFiles [PackageSourceFile]) [SourceFileSpec] {
+	var out [SourceFileSpec] = []
+	for pf in pkgFiles {
+		out.append(SourceFileSpec(pf.filePath, pf.modulePath))
+	}
+	return out
+}
+
+func _mergeUniqueRepos(parentRepos [String], baseDir String, extraRepos [String]) [String] {
+	var out [String] = []
+	var seen [String: Bool] = [:]
+	for r in parentRepos {
+		var norm = _normalizeAbsPath(r)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(r)
+		}
+	}
+	for er in extraRepos {
+		var resolved = joinPackagePath(baseDir, er)
+		var norm = _normalizeAbsPath(resolved)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(resolved)
+		}
+	}
+	return out
+}
+
+func _sanitizeCacheName(name String) String {
+	var out [Byte] = []
+	var i = 0
+	while i < name.count {
+		var b = name[i]
+		if b == '/' || b == '\\' || b == ' ' || b == ':' {
+			out.append('_' as Byte)
+		} else {
+			out.append(b)
+		}
+		i += 1
+	}
+	if out.count == 0 { return "default" }
+	return C.pointerToString(C.bytesToPointer(out), out.count)
+}
+
+func _ensureDirRecursive(path String) {
+	if path.count == 0 || Disk.Sync.isDirectory(path) { return }
+	var parent = Disk.getDirectory(path)
+	if parent.count > 0 && parent != path {
+		_ensureDirRecursive(parent)
+	}
+	Disk.Sync.createDirectory(path)
+}
+
+func _relativeModuleFolderKey(pkgDir String, filePath String) String {
+	var absDir = _normalizeAbsPath(Disk.getDirectory(filePath))
+	var absPkg = _normalizeAbsPath(pkgDir)
+	if absDir == absPkg { return "." }
+	var prefix = if absPkg == "/": "/" else: "\{absPkg}/"
+	if absDir.startsWith(prefix) {
+		return absDir.slice(prefix.count, absDir.count - prefix.count)
+	}
+	return absDir
+}
+
+class _FolderGroupInfo {
+	var folders [String]
+	var folderSpecs [String: [SourceFileSpec]]
+	var folderTimestamps [String: Int]
+	var latestModule String
+	var latestTimestamp Int
+
+	create() {
+		self.folders = []
+		self.folderSpecs = [:]
+		self.folderTimestamps = [:]
+		self.latestModule = ""
+		self.latestTimestamp = 0
+	}
+}
+
+func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo {
+	var info = _FolderGroupInfo()
+	for sp in specs {
+		var folder = _relativeModuleFolderKey(pkgDir, sp.filePath)
+		if !info.folderSpecs.has(folder) {
+			info.folders.append(folder)
+			info.folderSpecs[folder] = []
+			info.folderTimestamps[folder] = 0
+		}
+		var list = info.folderSpecs[folder]
+		list.append(sp)
+		info.folderSpecs[folder] = list
+
+		var mt = Disk.Sync.getModifiedTime(sp.filePath)
+		if mt > info.folderTimestamps[folder] {
+			info.folderTimestamps[folder] = mt
+		}
+		if mt >= info.latestTimestamp {
+			info.latestTimestamp = mt
+			info.latestModule = folder
+		}
+	}
+	var n = info.folders.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if info.folders[j].compare(info.folders[i]) < 0 {
+				var tmp = info.folders[i]
+				info.folders[i] = info.folders[j]
+				info.folders[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return info
+}
+
+func _loadModuleCache(cacheDir String, pkgId String) [String: Int] {
+	var out [String: Int] = [:]
+	var cachePath = "\{cacheDir}/module/\{_sanitizeCacheName(pkgId)}.wk"
+	var text = _readTextFile(cachePath)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or { return out }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys {
+			var v = m[k]
+			if v is Int {
+				out[k] = v as Int
+			}
+		}
+	}
+	return out
+}
+
+func _composeWkIntHashtable(m [String: Int]) String {
+	var out = "{\n"
+	var keys = m.keys
+	var i = 0
+	while i < keys.count {
+		if i > 0 { out.append(",\n") }
+		var k = keys[i]
+		out.append("  \"\{k}\": \{m[k]}")
+		i += 1
+	}
+	if keys.count > 0 { out.append("\n") }
+	out.append("}\n")
+	return out
+}
+
+func _saveModuleCache(cacheDir String, pkgId String, timestamps [String: Int]) {
+	var modCacheDir = "\{cacheDir}/module"
+	_ensureDirRecursive(modCacheDir)
+	var cachePath = "\{modCacheDir}/\{_sanitizeCacheName(pkgId)}.wk"
+	_writeTextFile(cachePath, _composeWkIntHashtable(timestamps))
+}
+
+func _loadDependencyGraph(path String) [String: [String]] {
+	var out [String: [String]] = [:]
+	var text = _readTextFile(path)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or { return out }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys {
+			var v = m[k]
+			if v is [Any] {
+				var deps [String] = []
+				for item in (v as [Any]) {
+					if item is String { deps.append(item as String) }
+				}
+				out[k] = deps
+			}
+		}
+	}
+	return out
+}
+
+func _saveDependencyGraph(path String, graph [String: [String]]) {
+	_ensureDirRecursive(Disk.getDirectory(path))
+	var m [String: Any] = [:]
+	for k in graph.keys {
+		var list [Any] = []
+		for d in graph[k] { list.append(d) }
+		m[k] = list
+	}
+	var text = Marshall.Wk.compose(m, true) or { return }
+	_writeTextFile(path, text)
+}
+
+func _stringListsEqual(a [String], b [String]) Bool {
+	if a.count != b.count { return false }
+	var i = 0
+	while i < a.count {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	return true
+}
+
+func _loadPackageLatestCache(path String) [String: Int] {
+	var out [String: Int] = [:]
+	var text = _readTextFile(path)
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or { return out }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys {
+			var v = m[k]
+			if v is Int {
+				out[k] = v as Int
+			}
+		}
+	}
+	return out
+}
+
+func _savePackageLatestCache(path String, cache [String: Int]) {
+	_ensureDirRecursive(Disk.getDirectory(path))
+	_writeTextFile(path, _composeWkIntHashtable(cache))
+}
+
+func _updatePackageLatestEntry(cache [String: Int], pkgId String, info _FolderGroupInfo) [String: Int] {
+	var out = cache
+	out[pkgId] = info.latestTimestamp
+	return out
+}
+
+class _CCompileJob {
+	var program String
+	var args [String]
+	var preRemovePath String
+	var okMessage String
+
+	create(program String, args [String], preRemovePath String = "", okMessage String = "") {
+		self.program = program
+		self.args = args
+		self.preRemovePath = preRemovePath
+		self.okMessage = okMessage
+	}
+}
+
+func _runCCompileJobsParallel(jobs [_CCompileJob]) Bool {
+	if jobs.count == 0 { return true }
+	if jobs.count == 1 {
+		var job = jobs[0]
+		if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
+			Disk.Sync.removeFile(job.preRemovePath)
+		}
+		if IO.execute(job.program, job.args) != 0 { return false }
+		if job.okMessage.count > 0 { print(job.okMessage) }
+		return true
+	}
+
+	var maxWorkers = createPlatform().getMaxConcurrency()
+	if maxWorkers < 1 { maxWorkers = 1 }
+	if maxWorkers > jobs.count { maxWorkers = jobs.count }
+
+	var mu = Mutex()
+	var nextIdx = 0
+	var failed = false
+	var threads [Thread] = []
+
+	var w = 0
+	while w < maxWorkers {
+		var th = Thread(() -> {
+			while true {
+				var jobIdx = -1
+				mu.lock()
+				if !failed && nextIdx < jobs.count {
+					jobIdx = nextIdx
+					nextIdx += 1
+				}
+				mu.unlock()
+				if jobIdx < 0 { break }
+
+				var job = jobs[jobIdx]
+				if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
+					Disk.Sync.removeFile(job.preRemovePath)
+				}
+				var code = IO.execute(job.program, job.args)
+				if code != 0 {
+					mu.lock()
+					failed = true
+					mu.unlock()
+					break
+				}
+				if job.okMessage.count > 0 {
+					mu.lock()
+					print(job.okMessage)
+					mu.unlock()
+				}
+			}
+		})
+		threads.append(th)
+		w += 1
+	}
+
+	for th in threads {
+		th.join()
+	}
+	return !failed
+}
+
+func _makePicObjCompileJob(
+	cFilePath String,
+	objPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) _CCompileJob? {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		_writeErr("error: no C compiler found\n")
+		return null
+	}
+	var args [String] = []
+	if _needsPicFlag() { args.append("-fPIC") }
+	args.append("-c")
+	args.append(cFilePath)
+	args.append("-o")
+	args.append(objPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags {
+		if fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,") { continue }
+		args.append(fl)
+	}
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	return _CCompileJob(compiler, args)
+}
+
+func _compileCFileToPicObj(
+	cFilePath String,
+	objPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var job = _makePicObjCompileJob(cFilePath, objPath, cCfg, release, debug)
+	if job == null { return false }
+	return IO.execute(job.program, job.args) == 0
+}
+
+func _makeSharedLibLinkJob(
+	objPaths [String],
+	outSoPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	okMessage String = ""
+) _CCompileJob? {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		_writeErr("error: no C compiler found\n")
+		return null
+	}
+	var args [String] = []
+	if _needsPicFlag() { args.append("-fPIC") }
+	args.append("-shared")
+	for obj in objPaths { args.append(obj) }
+	for cs in cCfg.sources { args.append(cs) }
+	args.append("-o")
+	args.append(outSoPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags { args.append(fl) }
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if _needsLibM() { args.append("-lm") }
+	for lib in cCfg.libraries { args.append("-l\{lib}") }
+	return _CCompileJob(compiler, args, "", okMessage)
+}
+
+func _linkSharedLibFromObjs(
+	objPaths [String],
+	outSoPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var job = _makeSharedLibLinkJob(objPaths, outSoPath, cCfg, release, debug)
+	if job == null { return false }
+	return IO.execute(job.program, job.args) == 0
+}
+
+func _buildSharedLibraryPackageIncremental(
+	manifest PackageManifest,
+	ownSpecs [SourceFileSpec],
+	allSpecs [SourceFileSpec],
+	cacheDir String,
+	objDir String,
+	soOut String,
+	externalRoots [String],
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	depRebuilt Bool
+) (ok Bool, rebuilt Bool, info _FolderGroupInfo) {
+	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
+	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
+	var dirtyFolders [String: Bool] = [:]
+	var anyDirty = false
+	var objPaths [String] = []
+	var cPaths [String] = []
+
+	for folder in info.folders {
+		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
+		var objPath = "\{objDir}/\{modName}.o"
+		var cPath = "\{objDir}/\{modName}.c"
+		objPaths.append(objPath)
+		cPaths.append(cPath)
+		var isDirty = depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		dirtyFolders[folder] = isDirty
+		if isDirty { anyDirty = true }
+	}
+
+	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
+	if needRelink {
+		print("Building dependency library: \{soOut}")
+	}
+	if anyDirty {
+		_ensureDirRecursive(objDir)
+		var parsed = loadAndParseSourcesAsync(allSpecs)
+		if parsed.count == 0 {
+			_writeErr("error: no source files parsed for library\n")
+			return (ok: false, rebuilt: false, info: info)
+		}
+		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
+		for p in parsed { withRoot.append(p) }
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [])
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return (ok: false, rebuilt: false, info: info)
+		}
+		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+
+		var picJobs [_CCompileJob] = []
+		var fIdx = 0
+		while fIdx < info.folders.count {
+			var folder = info.folders[fIdx]
+			if dirtyFolders[folder] {
+				var folderExtRoots [String] = []
+				for er in externalRoots { folderExtRoots.append(er) }
+				for otherFolder in info.folders {
+					if otherFolder == folder { continue }
+					for sp in info.folderSpecs[otherFolder] {
+						folderExtRoots.append(sp.filePath)
+					}
+				}
+				if fIdx > 0 {
+					folderExtRoots.append("__pkg_root__")
+				}
+				var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
+				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
+				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
+					return (ok: false, rebuilt: false, info: info)
+				}
+				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				if job == null {
+					return (ok: false, rebuilt: false, info: info)
+				}
+				picJobs.append(job)
+			}
+			fIdx += 1
+		}
+		if !_runCCompileJobsParallel(picJobs) {
+			return (ok: false, rebuilt: false, info: info)
+		}
+	}
+
+	if needRelink {
+		if !_linkSharedLibFromObjs(objPaths, soOut, cCfg, release, debug) {
+			return (ok: false, rebuilt: false, info: info)
+		}
+	}
+
+	_saveModuleCache(cacheDir, manifest.id, info.folderTimestamps)
+	return (ok: true, rebuilt: needRelink, info: info)
+}
+
+func _isCHeaderFile(name String) Bool {
+	return name.endsWith(".h") || name.endsWith(".hh") || name.endsWith(".hpp") || name.endsWith(".hxx") || name.endsWith(".inc")
+}
+
+func _scanCHeaderDir(dir String, recursive Bool, visited [String: Bool]) Int {
+	if dir.count == 0 || !Disk.Sync.isDirectory(dir) { return 0 }
+	var norm = _normalizeAbsPath(dir)
+	if visited.has(norm) { return 0 }
+	visited[norm] = true
+	var latest = 0
+	var entries = Disk.Sync.listDirectory(dir)
+	for entry in entries {
+		if entry == "." || entry == ".." { continue }
+		var full = joinPackagePath(dir, entry)
+		if Disk.Sync.isDirectory(full) {
+			if recursive && entry != ".git" && entry != "build" {
+				var sub = _scanCHeaderDir(full, true, visited)
+				if sub > latest { latest = sub }
+			}
+		} else if _isCHeaderFile(entry) {
+			var mt = Disk.Sync.getModifiedTime(full)
+			if mt > latest { latest = mt }
+		}
+	}
+	return latest
+}
+
+func _collectLatestCHeaderTimestamp(depDir String, depManifest PackageManifest) Int {
+	var latest = 0
+	var visited [String: Bool] = [:]
+	for inc in depManifest.c.includeDirectories {
+		var incDir = joinPackagePath(depDir, inc)
+		var ts = _scanCHeaderDir(incDir, true, visited)
+		if ts > latest { latest = ts }
+	}
+	for csrc in depManifest.c.sources {
+		var fullCSrc = joinPackagePath(depDir, csrc)
+		var parentDir = Disk.getDirectory(fullCSrc)
+		var ts = _scanCHeaderDir(parentDir, false, visited)
+		if ts > latest { latest = ts }
+	}
+	return latest
+}
+
+func _clonePackageCConfig(src PackageCConfig) PackageCConfig {
+	var out = PackageCConfig()
+	for x in src.libraries { out.libraries.append(x) }
+	for x in src.includeDirectories { out.includeDirectories.append(x) }
+	for x in src.sources { out.sources.append(x) }
+	for x in src.flags { out.flags.append(x) }
+	return out
+}
+
+class _DepBuildNode {
+	var depId String
+	var depDir String
+	var depWk String
+	var depManifest PackageManifest
+	var depSpecs [SourceFileSpec]
+	var allSpecsSnapshot [SourceFileSpec]
+	var externalRootsSnapshot [String]
+	var cCfgSnapshot PackageCConfig
+
+	create(
+		depId String,
+		depDir String,
+		depWk String,
+		depManifest PackageManifest,
+		depSpecs [SourceFileSpec],
+		allSpecsSnapshot [SourceFileSpec],
+		externalRootsSnapshot [String],
+		cCfgSnapshot PackageCConfig
+	) {
+		self.depId = depId
+		self.depDir = depDir
+		self.depWk = depWk
+		self.depManifest = depManifest
+		self.depSpecs = depSpecs
+		self.allSpecsSnapshot = allSpecsSnapshot
+		self.externalRootsSnapshot = externalRootsSnapshot
+		self.cCfgSnapshot = cCfgSnapshot
+	}
+}
+
+class _PendingCBuild {
+	var depId String
+	var depManifestId String
+	var cArchiveOut String
+	var cObjs [String]
+	var latestTs Int
+	var nextCache [String: Int]
+	var needArchive Bool
+	var archiveExists Bool
+
+	create(
+		depId String,
+		depManifestId String,
+		cArchiveOut String,
+		cObjs [String],
+		latestTs Int,
+		nextCache [String: Int],
+		needArchive Bool,
+		archiveExists Bool
+	) {
+		self.depId = depId
+		self.depManifestId = depManifestId
+		self.cArchiveOut = cArchiveOut
+		self.cObjs = cObjs
+		self.latestTs = latestTs
+		self.nextCache = nextCache
+		self.needArchive = needArchive
+		self.archiveExists = archiveExists
+	}
+}
+
+class _PendingSharedBuild {
+	var depId String
+	var depManifest PackageManifest
+	var depSoOut String
+	var objPaths [String]
+	var cCfg PackageCConfig
+	var needRelink Bool
+	var info _FolderGroupInfo
+
+	create(
+		depId String,
+		depManifest PackageManifest,
+		depSoOut String,
+		objPaths [String],
+		cCfg PackageCConfig,
+		needRelink Bool,
+		info _FolderGroupInfo
+	) {
+		self.depId = depId
+		self.depManifest = depManifest
+		self.depSoOut = depSoOut
+		self.objPaths = objPaths
+		self.cCfg = cCfg
+		self.needRelink = needRelink
+		self.info = info
+	}
+}
+
+func _prepareCPackageIncremental(
+	depId String,
+	depManifest PackageManifest,
+	depDir String,
+	depWk String,
+	rctx _PkgResolveCtx,
+	anyChildRebuilt Bool
+) (ok Bool, pending _PendingCBuild?, jobs [_CCompileJob]) {
+	var compileJobs [_CCompileJob] = []
+	var cArchiveOut = "\{rctx.libDir}/lib\{depManifest.output}.a"
+	var cObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
+	var manifestTs = Disk.Sync.getModifiedTime(depWk)
+	var headerTs = _collectLatestCHeaderTimestamp(depDir, depManifest)
+	var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
+
+	var cachedTs [String: Int] = if rctx.cacheDir.count > 0: _loadModuleCache(rctx.cacheDir, depManifest.id) else: [:]
+	var nextCache [String: Int] = [:]
+	nextCache["__manifest__"] = manifestTs
+	nextCache["__headers__"] = headerTs
+	nextCache["__sources_count__"] = depManifest.c.sources.count
+
+	var globalDirty = anyChildRebuilt || !cachedTs.has("__manifest__") || cachedTs["__manifest__"] != manifestTs || !cachedTs.has("__headers__") || cachedTs["__headers__"] != headerTs || !cachedTs.has("__sources_count__") || cachedTs["__sources_count__"] != depManifest.c.sources.count
+
+	var cObjs [String] = []
+	var anyObjRebuilt = false
+	var ensuredDir = false
+	var cIdx = 0
+	for csrc in depManifest.c.sources {
+		var fullCSrc = joinPackagePath(depDir, csrc)
+		var objPath = "\{cObjDir}/c_\{cIdx}.o"
+		var srcTs = Disk.Sync.getModifiedTime(fullCSrc)
+		if srcTs > latestTs { latestTs = srcTs }
+		var srcKey = "src:\{cIdx}:\{_sanitizeCacheName(csrc)}"
+		nextCache[srcKey] = srcTs
+
+		var objExists = Disk.Sync.isFile(objPath)
+		var objTs = if objExists: Disk.Sync.getModifiedTime(objPath) else: 0
+		var unitDirty = globalDirty || !objExists || srcTs > objTs || manifestTs > objTs || headerTs > objTs || !cachedTs.has(srcKey) || cachedTs[srcKey] != srcTs
+		if unitDirty {
+			if !ensuredDir {
+				_ensureDirRecursive(cObjDir)
+				ensuredDir = true
+			}
+			var cUnitCfg = PackageCConfig()
+			for inc in depManifest.c.includeDirectories { cUnitCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
+			for inc in rctx.cCfg.includeDirectories { cUnitCfg.includeDirectories.append(inc) }
+			for fl in depManifest.c.flags { cUnitCfg.flags.append(fl) }
+			var job = _makeTargetCompileJob(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true)
+			if job == null {
+				return (ok: false, pending: null, jobs: compileJobs)
+			}
+			compileJobs.append(job)
+			anyObjRebuilt = true
+		}
+		cObjs.append(objPath)
+		cIdx += 1
+	}
+
+	var archiveExists = Disk.Sync.isFile(cArchiveOut)
+	var archiveTs = if archiveExists: Disk.Sync.getModifiedTime(cArchiveOut) else: 0
+	var needArchive = anyObjRebuilt || !archiveExists || latestTs > archiveTs
+	return (ok: true, pending: _PendingCBuild(depId, depManifest.id, cArchiveOut, cObjs, latestTs, nextCache, needArchive, archiveExists), jobs: compileJobs)
+}
+
+func _prepareSharedLibraryPackageIncremental(
+	depId String,
+	manifest PackageManifest,
+	ownSpecs [SourceFileSpec],
+	allSpecs [SourceFileSpec],
+	cacheDir String,
+	objDir String,
+	soOut String,
+	externalRoots [String],
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	depRebuilt Bool
+) (ok Bool, pending _PendingSharedBuild?, jobs [_CCompileJob]) {
+	var compileJobs [_CCompileJob] = []
+	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
+	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
+	var dirtyFolders [String: Bool] = [:]
+	var anyDirty = false
+	var objPaths [String] = []
+	var cPaths [String] = []
+
+	for folder in info.folders {
+		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
+		var objPath = "\{objDir}/\{modName}.o"
+		var cPath = "\{objDir}/\{modName}.c"
+		objPaths.append(objPath)
+		cPaths.append(cPath)
+		var isDirty = depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		dirtyFolders[folder] = isDirty
+		if isDirty { anyDirty = true }
+	}
+
+	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
+	if needRelink {
+		print("Building dependency library: \{soOut}")
+	}
+	if anyDirty {
+		_ensureDirRecursive(objDir)
+		var parsed = loadAndParseSourcesAsync(allSpecs)
+		if parsed.count == 0 {
+			_writeErr("error: no source files parsed for library\n")
+			return (ok: false, pending: null, jobs: compileJobs)
+		}
+		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
+		for p in parsed { withRoot.append(p) }
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [])
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return (ok: false, pending: null, jobs: compileJobs)
+		}
+		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+
+		var fIdx = 0
+		while fIdx < info.folders.count {
+			var folder = info.folders[fIdx]
+			if dirtyFolders[folder] {
+				var folderExtRoots [String] = []
+				for er in externalRoots { folderExtRoots.append(er) }
+				for otherFolder in info.folders {
+					if otherFolder == folder { continue }
+					for sp in info.folderSpecs[otherFolder] {
+						folderExtRoots.append(sp.filePath)
+					}
+				}
+				if fIdx > 0 {
+					folderExtRoots.append("__pkg_root__")
+				}
+				var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
+				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
+				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
+					return (ok: false, pending: null, jobs: compileJobs)
+				}
+				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				if job == null {
+					return (ok: false, pending: null, jobs: compileJobs)
+				}
+				compileJobs.append(job)
+			}
+			fIdx += 1
+		}
+	}
+
+	return (ok: true, pending: _PendingSharedBuild(depId, manifest, soOut, objPaths, cCfg, needRelink, info), jobs: compileJobs)
+}
+
+class _DepBuildGraph {
+	var nodes [_DepBuildNode]
+	var nodeById [String: Int]
+
+	create() {
+		self.nodes = []
+		self.nodeById = [:]
+	}
+}
+
+func _collectDepBuildGraph(
+	manifest PackageManifest,
+	searchRepos [String],
+	rctx _PkgResolveCtx,
+	graph _DepBuildGraph
+) Bool {
+	for depId in manifest.dependencies {
+		if rctx.visited.has(depId) { continue }
+		rctx.visited[depId] = true
+
+		var depDir = ""
+		if rctx.vendorCache.has(depId) {
+			var cachedDir = rctx.vendorCache[depId]
+			if Disk.Sync.isFile(joinPackagePath(cachedDir, "package.wk")) {
+				depDir = cachedDir
+			}
+		}
+		if depDir.count == 0 {
+			rctx.vendorCache = scanRepositoriesForVendors(searchRepos, rctx.vendorCache)
+			if rctx.vendorCache.has(depId) {
+				depDir = rctx.vendorCache[depId]
+			}
+		}
+		if depDir.count == 0 {
+			_writeErr("error: cannot find dependency package '\{depId}'\n")
+			return false
+		}
+
+		var depWk = joinPackagePath(depDir, "package.wk")
+		var depManifest = parsePackageWkFile(depWk, depDir, rctx.targetOS) or {
+			_writeErr("error: \{error.message}\n")
+			return false
+		}
+
+		var childRepos = _mergeUniqueRepos(searchRepos, depDir, depManifest.repositories)
+
+		for lib in depManifest.c.libraries { rctx.cCfg.libraries.append(lib) }
+		for inc in depManifest.c.includeDirectories { rctx.cCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
+		for fl in depManifest.c.flags { rctx.cCfg.flags.append(fl) }
+
+		if depManifest.pkgType == "c" && depManifest.c.sources.count > 0 {
+			if rctx.allowPrebuilt {
+				var absLibDir = _normalizeAbsPath(rctx.libDir)
+				rctx.cCfg.flags.append("-L\{absLibDir}")
+				rctx.cCfg.flags.append("-l\{depManifest.output}")
+			} else {
+				for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
+			}
+		} else {
+			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
+		}
+
+		if !_collectDepBuildGraph(depManifest, childRepos, rctx, graph) {
+			return false
+		}
+
+		rctx.nextDepGraph[depId] = depManifest.dependencies
+
+		var depPkgFiles = collectPackageSourceFiles(depManifest)
+		var depSpecs = _toSourceFileSpecs(depPkgFiles)
+		for sp in depSpecs {
+			rctx.addSourceSpec(sp)
+		}
+
+		var allSpecsSnap [SourceFileSpec] = []
+		for sp in rctx.depSourceSpecs { allSpecsSnap.append(sp) }
+		var extRootsSnap [String] = []
+		for er in rctx.externalRoots { extRootsSnap.append(er) }
+		var cCfgSnap = _clonePackageCConfig(rctx.cCfg)
+
+		if rctx.allowPrebuilt && depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
+			var absLibDir = _normalizeAbsPath(rctx.libDir)
+			for sp in depSpecs {
+				rctx.externalRoots.append(sp.filePath)
+			}
+			rctx.cCfg.flags.append("-L\{absLibDir}")
+			rctx.cCfg.flags.append("-l\{depManifest.output}")
+			rctx.cCfg.flags.append("-Wl,-rpath,\{absLibDir}")
+			if !_hasFlag(rctx.cCfg.flags, "-Wl,-rpath,$ORIGIN/../lib") {
+				rctx.cCfg.flags.append("-Wl,-rpath,$ORIGIN/../lib")
+			}
+			if !_hasFlag(rctx.cCfg.flags, "-Wl,-rpath,$ORIGIN") {
+				rctx.cCfg.flags.append("-Wl,-rpath,$ORIGIN")
+			}
+		}
+
+		graph.nodeById[depId] = graph.nodes.count
+		graph.nodes.append(_DepBuildNode(depId, depDir, depWk, depManifest, depSpecs, allSpecsSnap, extRootsSnap, cCfgSnap))
+	}
+	return true
+}
+
+func _hasFlag(flags [String], flag String) Bool {
+	for fl in flags {
+		if fl == flag { return true }
+	}
+	return false
+}
+
+class _DepIndexCollector {
+	var seen [String: Bool]
+	var out [Int]
+
+	create() {
+		self.seen = [:]
+		self.out = []
+	}
+}
+
+func _collectTransitiveDepIndices(
+	node _DepBuildNode,
+	nodeById [String: Int],
+	nodes [_DepBuildNode],
+	col _DepIndexCollector
+) {
+	for childId in node.depManifest.dependencies {
+		if col.seen.has(childId) { continue }
+		col.seen[childId] = true
+		if !nodeById.has(childId) { continue }
+		var cIdx = nodeById[childId]
+		var child = nodes[cIdx]
+		_collectTransitiveDepIndices(child, nodeById, nodes, col)
+		col.out.append(cIdx)
+	}
+}
+
+func _buildNodeScopedCCfg(
+	rootCCfg PackageCConfig,
+	node _DepBuildNode,
+	nodeById [String: Int],
+	nodes [_DepBuildNode],
+	rctx _PkgResolveCtx
+) PackageCConfig {
+	var out = _clonePackageCConfig(rootCCfg)
+	var col = _DepIndexCollector()
+	_collectTransitiveDepIndices(node, nodeById, nodes, col)
+	var depIndices = col.out
+	var absLibDir = _normalizeAbsPath(rctx.libDir)
+
+	var dIdx = depIndices.count - 1
+	while dIdx >= 0 {
+		var d = nodes[depIndices[dIdx]]
+		var dm = d.depManifest
+		for lib in dm.c.libraries { out.libraries.append(lib) }
+		for inc in dm.c.includeDirectories { out.includeDirectories.append(joinPackagePath(d.depDir, inc)) }
+		for fl in dm.c.flags { out.flags.append(fl) }
+		if dm.pkgType == "c" && dm.c.sources.count > 0 {
+			if rctx.allowPrebuilt {
+				out.flags.append("-L\{absLibDir}")
+				out.flags.append("-l\{dm.output}")
+			} else {
+				for csrc in dm.c.sources { out.sources.append(joinPackagePath(d.depDir, csrc)) }
+			}
+		} else {
+			for csrc in dm.c.sources { out.sources.append(joinPackagePath(d.depDir, csrc)) }
+		}
+		if rctx.allowPrebuilt && d.depSpecs.count > 0 && (dm.pkgType == "library" || dm.pkgType == "shared") {
+			out.flags.append("-L\{absLibDir}")
+			out.flags.append("-l\{dm.output}")
+			out.flags.append("-Wl,-rpath,\{absLibDir}")
+			if !_hasFlag(out.flags, "-Wl,-rpath,$ORIGIN/../lib") {
+				out.flags.append("-Wl,-rpath,$ORIGIN/../lib")
+			}
+			if !_hasFlag(out.flags, "-Wl,-rpath,$ORIGIN") {
+				out.flags.append("-Wl,-rpath,$ORIGIN")
+			}
+		}
+		dIdx -= 1
+	}
+
+	var selfM = node.depManifest
+	for lib in selfM.c.libraries { out.libraries.append(lib) }
+	for inc in selfM.c.includeDirectories { out.includeDirectories.append(joinPackagePath(node.depDir, inc)) }
+	for fl in selfM.c.flags { out.flags.append(fl) }
+	if !(selfM.pkgType == "c" && selfM.c.sources.count > 0 && rctx.allowPrebuilt) {
+		for csrc in selfM.c.sources { out.sources.append(joinPackagePath(node.depDir, csrc)) }
+	}
+	return out
+}
+
+func _resolvePackageDeps(
+	manifest PackageManifest,
+	searchRepos [String],
+	rctx _PkgResolveCtx
+) Bool {
+	var rootCCfg = _clonePackageCConfig(rctx.cCfg)
+	var graph = _DepBuildGraph()
+	if !_collectDepBuildGraph(manifest, searchRepos, rctx, graph) {
+		return false
+	}
+	var nodes = graph.nodes
+	var nodeById = graph.nodeById
+	for node in nodes {
+		node.cCfgSnapshot = _buildNodeScopedCCfg(rootCCfg, node, nodeById, nodes, rctx)
+	}
+
+	var built [String: Bool] = [:]
+	var builtCount = 0
+	while builtCount < nodes.count {
+		var wave [_DepBuildNode] = []
+		for node in nodes {
+			if built.has(node.depId) { continue }
+			var ready = true
+			for childDep in node.depManifest.dependencies {
+				if nodeById.has(childDep) && !built.has(childDep) {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				wave.append(node)
+			}
+		}
+		if wave.count == 0 {
+			for node in nodes {
+				if !built.has(node.depId) {
+					wave.append(node)
+					break
+				}
+			}
+		}
+
+		var waveCompileJobs [_CCompileJob] = []
+		var pendingCBuilds [_PendingCBuild] = []
+		var pendingSharedBuilds [_PendingSharedBuild] = []
+
+		for node in wave {
+			var depId = node.depId
+			var depManifest = node.depManifest
+			var anyChildRebuilt = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies)
+			if !anyChildRebuilt {
+				for childDep in depManifest.dependencies {
+					if rctx.rebuiltPackages.has(childDep) && rctx.rebuiltPackages[childDep] {
+						anyChildRebuilt = true
+						break
+					}
+				}
+			}
+
+			if depManifest.pkgType == "c" {
+				if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
+					var prepC = _prepareCPackageIncremental(depId, depManifest, node.depDir, node.depWk, rctx, anyChildRebuilt)
+					if !prepC.ok || prepC.pending == null {
+						return false
+					}
+					if prepC.pending.needArchive {
+						print("Building C library: \{prepC.pending.cArchiveOut}")
+					}
+					for j in prepC.jobs { waveCompileJobs.append(j) }
+					pendingCBuilds.append(prepC.pending)
+				} else {
+					var manifestTs = Disk.Sync.getModifiedTime(node.depWk)
+					var headerTs = _collectLatestCHeaderTimestamp(node.depDir, depManifest)
+					var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
+					if anyChildRebuilt || (rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != latestTs) {
+						rctx.rebuiltPackages[depId] = true
+					}
+					rctx.pkgLatestCache[depManifest.id] = latestTs
+				}
+			}
+
+			if rctx.allowPrebuilt && node.depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
+				var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
+				var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}\{_sharedLibExt()}"
+				var prepShared = _prepareSharedLibraryPackageIncremental(
+					depId,
+					depManifest,
+					node.depSpecs,
+					node.allSpecsSnapshot,
+					rctx.cacheDir,
+					depObjDir,
+					depSoOut,
+					node.externalRootsSnapshot,
+					node.cCfgSnapshot,
+					rctx.release,
+					rctx.debug,
+					anyChildRebuilt
+				)
+				if !prepShared.ok || prepShared.pending == null {
+					return false
+				}
+				for j in prepShared.jobs { waveCompileJobs.append(j) }
+				pendingSharedBuilds.append(prepShared.pending)
+			}
+		}
+
+		if !_runCCompileJobsParallel(waveCompileJobs) {
+			return false
+		}
+
+		var waveLinkJobs [_CCompileJob] = []
+		var ensuredLibDir = false
+		for pc in pendingCBuilds {
+			if pc.needArchive {
+				if !ensuredLibDir {
+					_ensureDirRecursive(rctx.libDir)
+					ensuredLibDir = true
+				}
+				var arArgs [String] = ["rcs", pc.cArchiveOut]
+				for o in pc.cObjs { arArgs.append(o) }
+				var preRm = if pc.archiveExists: pc.cArchiveOut else: ""
+				waveLinkJobs.append(_CCompileJob("ar", arArgs, preRm, ""))
+			}
+		}
+		for ps in pendingSharedBuilds {
+			if ps.needRelink {
+				if !ensuredLibDir {
+					_ensureDirRecursive(rctx.libDir)
+					ensuredLibDir = true
+				}
+				var linkJob = _makeSharedLibLinkJob(ps.objPaths, ps.depSoOut, ps.cCfg, rctx.release, rctx.debug, "")
+				if linkJob == null {
+					return false
+				}
+				waveLinkJobs.append(linkJob)
+			}
+		}
+
+		if !_runCCompileJobsParallel(waveLinkJobs) {
+			return false
+		}
+
+		for pc in pendingCBuilds {
+			if rctx.cacheDir.count > 0 {
+				_saveModuleCache(rctx.cacheDir, pc.depManifestId, pc.nextCache)
+			}
+			rctx.pkgLatestCache[pc.depManifestId] = pc.latestTs
+			if pc.needArchive {
+				rctx.rebuiltPackages[pc.depId] = true
+			}
+		}
+		for ps in pendingSharedBuilds {
+			_saveModuleCache(rctx.cacheDir, ps.depManifest.id, ps.info.folderTimestamps)
+			rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, ps.depManifest.id, ps.info)
+			if ps.needRelink {
+				rctx.rebuiltPackages[ps.depId] = true
+			}
+		}
+
+		for node in wave {
+			built[node.depId] = true
+			builtCount += 1
+		}
+	}
+	return true
+}
+
+func _makeTargetCompileJob(
+	cFilePath String,
+	outPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	compileObjOnly Bool
+) _CCompileJob? {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		_writeErr("error: no C compiler found\n")
+		return null
+	}
+	var args [String] = []
+	if compileObjOnly {
+		if _needsPicFlag() { args.append("-fPIC") }
+		args.append("-c")
+	}
+	args.append(cFilePath)
+	if !compileObjOnly {
+		for cs in cCfg.sources {
+			args.append(cs)
+		}
+	}
+	args.append("-o")
+	args.append(outPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags {
+		if compileObjOnly && (fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,")) { continue }
+		args.append(fl)
+	}
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if !compileObjOnly {
+		if _needsLibM() { args.append("-lm") }
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
+	return _CCompileJob(compiler, args)
+}
+
+func _compileCFileToTarget(
+	cFilePath String,
+	outPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	compileObjOnly Bool
+) Bool {
+	var job = _makeTargetCompileJob(cFilePath, outPath, cCfg, release, debug, compileObjOnly)
+	if job == null { return false }
+	return IO.execute(job.program, job.args) == 0
+}
+
+func _compileSharedLib(
+	cFilePath String,
+	outSoPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		_writeErr("error: no C compiler found\n")
+		return false
+	}
+	var args [String] = []
+	if _needsPicFlag() { args.append("-fPIC") }
+	args.append("-shared")
+	args.append(cFilePath)
+	for cs in cCfg.sources { args.append(cs) }
+	args.append("-o")
+	args.append(outSoPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags { args.append(fl) }
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if _needsLibM() { args.append("-lm") }
+	for lib in cCfg.libraries { args.append("-l\{lib}") }
+	return IO.execute(compiler, args) == 0
+}
+
+func _buildSharedLibraryPackage(
+	specs [SourceFileSpec],
+	cOut String,
+	soOut String,
+	externalRoots [String],
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var parsed = loadAndParseSourcesAsync(specs)
+	if parsed.count == 0 {
+		_writeErr("error: no source files parsed for library\n")
+		return false
+	}
+	var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
+	for p in parsed { withRoot.append(p) }
+	var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
+	if res.errors.count > 0 {
+		_printSemanticErrors(res.errors)
+		return false
+	}
+	var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+	var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true)
+	if !_writeOutputTextFile(cOut, cCode) { return false }
+	return _compileSharedLib(cOut, soOut, cCfg, release, debug)
+}
+
+func _resolveLocalIncludePath(incName String, baseDir String, includeDirs [String]) String {
+	if baseDir.count > 0 {
+		var p = joinPackagePath(baseDir, incName)
+		if Disk.Sync.isFile(p) { return p }
+	}
+	for dir in includeDirs {
+		var p = joinPackagePath(dir, incName)
+		if Disk.Sync.isFile(p) { return p }
+	}
+	return ""
+}
+
+func _resolveAngleIncludePath(incName String, includeDirs [String]) String {
+	for dir in includeDirs {
+		if dir.startsWith("/usr/") || dir.startsWith("/include/") || dir.startsWith("/System/") {
+			continue
+		}
+		var p = joinPackagePath(dir, incName)
+		if Disk.Sync.isFile(p) { return p }
+	}
+	return ""
+}
+
+func _inlineLocalCIncludes(
+	srcText String,
+	baseDir String,
+	includeDirs [String],
+	seenHeaders [String: Bool]
+) String {
+	var out = ""
+	var lineStart = 0
+	var i = 0
+	while i <= srcText.count {
+		if i == srcText.count || srcText[i] == '\n' {
+			var line = srcText.slice(lineStart, i - lineStart)
+			var trimmed = line
+			var ts = 0
+			while ts < trimmed.count && (trimmed[ts] == ' ' || trimmed[ts] == '\t') {
+				ts += 1
+			}
+			if ts > 0 {
+				trimmed = trimmed.slice(ts, trimmed.count - ts)
+			}
+			var inlined = false
+			var incPath = ""
+			if trimmed.startsWith("#include \"") {
+				var qEnd = 10
+				while qEnd < trimmed.count && trimmed[qEnd] != '"' {
+					qEnd += 1
+				}
+				if qEnd < trimmed.count {
+					var incName = trimmed.slice(10, qEnd - 10)
+					incPath = _resolveLocalIncludePath(incName, baseDir, includeDirs)
+				}
+			} else if trimmed.startsWith("#include <") {
+				var qEnd = 10
+				while qEnd < trimmed.count && trimmed[qEnd] != '>' {
+					qEnd += 1
+				}
+				if qEnd < trimmed.count {
+					var incName = trimmed.slice(10, qEnd - 10)
+					incPath = _resolveAngleIncludePath(incName, includeDirs)
+				}
+			}
+			if incPath.count > 0 {
+				var normInc = _normalizeAbsPath(incPath)
+				if !seenHeaders.has(normInc) {
+					seenHeaders[normInc] = true
+					var incText = _readTextFile(incPath)
+					out.append("\n/* === Packed C Header: \{incPath} === */\n")
+					out.append(_inlineLocalCIncludes(incText, Disk.getDirectory(incPath), includeDirs, seenHeaders))
+					out.append("\n")
+				}
+				inlined = true
+			}
+			if !inlined {
+				out.append(line)
+				if i < srcText.count {
+					out.append("\n")
+				}
+			}
+			lineStart = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+typealias _UnityExternFunc = (
+	name String = "",
+	retType String = "",
+	params String = "",
+	paramTypes String = "",
+	argNames String = "",
+)
+
+func _isCIdentChar(ch Byte) Bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+}
+
+func _trimAsciiSpaces(s String) String {
+	var start = 0
+	while start < s.count && (s[start] == ' ' || s[start] == '\t' || s[start] == '\r') {
+		start += 1
+	}
+	var end = s.count
+	while end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' || s[end - 1] == '\r') {
+		end -= 1
+	}
+	return s.slice(start, end - start)
+}
+
+func _splitTopLevelCParams(params String) [String] {
+	var out [String] = []
+	var depth = 0
+	var start = 0
+	var i = 0
+	while i <= params.count {
+		if i == params.count || (params[i] == ',' && depth == 0) {
+			var part = _trimAsciiSpaces(params.slice(start, i - start))
+			if part.count > 0 {
+				out.append(part)
+			}
+			start = i + 1
+		} else if params[i] == '(' {
+			depth += 1
+		} else if params[i] == ')' && depth > 0 {
+			depth -= 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _parseCParam(param String) (ok Bool, ptype String, argName String) {
+	var fpIdx = -1
+	var i = 0
+	while i + 1 < param.count {
+		if param[i] == '(' && param[i + 1] == '*' {
+			fpIdx = i
+			break
+		}
+		i += 1
+	}
+	if fpIdx >= 0 {
+		var rpIdx = fpIdx + 2
+		while rpIdx < param.count && param[rpIdx] != ')' {
+			rpIdx += 1
+		}
+		if rpIdx >= param.count { return (ok: false, ptype: "", argName: "") }
+		var name = _trimAsciiSpaces(param.slice(fpIdx + 2, rpIdx - (fpIdx + 2)))
+		if name.count == 0 { return (ok: false, ptype: "", argName: "") }
+		var ptype = "\{param.slice(0, fpIdx + 2)}\{param.slice(rpIdx, param.count - rpIdx)}"
+		return (ok: true, ptype: ptype, argName: name)
+	}
+	if param.endsWith("]") {
+		var brIdx = param.count - 1
+		while brIdx >= 0 && param[brIdx] != '[' {
+			brIdx -= 1
+		}
+		if brIdx <= 0 { return (ok: false, ptype: "", argName: "") }
+		var endName = brIdx
+		while endName > 0 && (param[endName - 1] == ' ' || param[endName - 1] == '\t') {
+			endName -= 1
+		}
+		var startName = endName
+		while startName > 0 && _isCIdentChar(param[startName - 1]) {
+			startName -= 1
+		}
+		if startName == endName { return (ok: false, ptype: "", argName: "") }
+		var name = param.slice(startName, endName - startName)
+		var ptype = "\{_trimAsciiSpaces(param.slice(0, startName))}\{param.slice(brIdx, param.count - brIdx)}"
+		return (ok: true, ptype: ptype, argName: name)
+	}
+	var endName = param.count
+	var startName = endName
+	while startName > 0 && _isCIdentChar(param[startName - 1]) {
+		startName -= 1
+	}
+	if startName == endName { return (ok: false, ptype: "", argName: "") }
+	var name = param.slice(startName, endName - startName)
+	var ptype = _trimAsciiSpaces(param.slice(0, startName))
+	if ptype.count == 0 { return (ok: false, ptype: "", argName: "") }
+	return (ok: true, ptype: ptype, argName: name)
+}
+
+func _parseExternFuncDecl(line String) (ok Bool, info _UnityExternFunc) {
+	var empty _UnityExternFunc = (:)
+	if !line.startsWith("extern ") || !line.endsWith(");") {
+		return (ok: false, info: empty)
+	}
+	var closeParen = line.count - 2
+	var depth = 1
+	var openParen = closeParen - 1
+	while openParen >= 7 && depth > 0 {
+		if line[openParen] == ')' {
+			depth += 1
+		} else if line[openParen] == '(' {
+			depth -= 1
+			if depth == 0 { break }
+		}
+		openParen -= 1
+	}
+	if depth != 0 || openParen <= 7 {
+		return (ok: false, info: empty)
+	}
+	var beforeParen = _trimAsciiSpaces(line.slice(7, openParen - 7))
+	var nameEnd = beforeParen.count
+	var nameStart = nameEnd
+	while nameStart > 0 && _isCIdentChar(beforeParen[nameStart - 1]) {
+		nameStart -= 1
+	}
+	if nameStart == nameEnd || nameStart == 0 {
+		return (ok: false, info: empty)
+	}
+	var fnName = beforeParen.slice(nameStart, nameEnd - nameStart)
+	var retType = _trimAsciiSpaces(beforeParen.slice(0, nameStart))
+	if retType.count == 0 {
+		return (ok: false, info: empty)
+	}
+	var params = _trimAsciiSpaces(line.slice(openParen + 1, closeParen - (openParen + 1)))
+	if params.count == 0 || params == "void" {
+		return (ok: true, info: (name: fnName, retType: retType, params: "void", paramTypes: "void", argNames: ""))
+	}
+	var plist = _splitTopLevelCParams(params)
+	var ptypes = ""
+	var args = ""
+	var idx = 0
+	for p in plist {
+		var parsed = _parseCParam(p)
+		if !parsed.ok {
+			return (ok: false, info: empty)
+		}
+		if idx > 0 {
+			ptypes.append(", ")
+			args.append(", ")
+		}
+		ptypes.append(parsed.ptype)
+		args.append(parsed.argName)
+		idx += 1
+	}
+	return (ok: true, info: (name: fnName, retType: retType, params: params, paramTypes: ptypes, argNames: args))
+}
+
+func _hasCFunctionDefinition(text String, fnName String) Bool {
+	if fnName.count == 0 || text.count < fnName.count { return false }
+	var i = 0
+	var limit = text.count - fnName.count
+	while i <= limit {
+		if text[i] == fnName[0] {
+			var match = true
+			var k = 1
+			while k < fnName.count {
+				if text[i + k] != fnName[k] {
+					match = false
+					break
+				}
+				k += 1
+			}
+			if match {
+				var prevOk = i == 0 || !_isCIdentChar(text[i - 1])
+				var afterIdx = i + fnName.count
+				var nextOk = afterIdx < text.count && !_isCIdentChar(text[afterIdx])
+				if prevOk && nextOk {
+					var lineStart = i
+					while lineStart > 0 && text[lineStart - 1] != '\n' {
+						lineStart -= 1
+					}
+					var ls = lineStart
+					while ls < i && (text[ls] == ' ' || text[ls] == '\t') {
+						ls += 1
+					}
+					var isPreproc = ls < text.count && text[ls] == '#'
+					if !isPreproc {
+						var p = afterIdx
+						while p < text.count && (text[p] == ' ' || text[p] == '\t') {
+							p += 1
+						}
+						if p < text.count && text[p] == '(' {
+							var depth = 1
+							p += 1
+							while p < text.count && depth > 0 {
+								var ch = text[p]
+								if ch == '"' || ch == '\'' {
+									var quote = ch
+									p += 1
+									while p < text.count {
+										if text[p] == '\\' {
+											p += 2
+											continue
+										}
+										if text[p] == quote {
+											p += 1
+											break
+										}
+										p += 1
+									}
+									continue
+								}
+								if ch == '(' { depth += 1 } else if ch == ')' { depth -= 1 }
+								p += 1
+							}
+							if depth == 0 {
+								while p < text.count && (text[p] == ' ' || text[p] == '\t' || text[p] == '\r' || text[p] == '\n') {
+									p += 1
+								}
+								if p < text.count && text[p] == '{' {
+									return true
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		i += 1
+	}
+	return false
+}
+
+func _collectUnityExternBridges(cCode String, packedC String) [_UnityExternFunc] {
+	var bridges [_UnityExternFunc] = []
+	var seen [String: Bool] = [:]
+	var lineStart = 0
+	var i = 0
+	while i <= cCode.count {
+		if i == cCode.count || cCode[i] == '\n' {
+			var line = cCode.slice(lineStart, i - lineStart)
+			if line.endsWith("\r") {
+				line = line.slice(0, line.count - 1)
+			}
+			var parsed = _parseExternFuncDecl(line)
+			if parsed.ok && !seen.has(parsed.info.name) {
+				seen[parsed.info.name] = true
+				if _hasCFunctionDefinition(packedC, parsed.info.name) {
+					bridges.append(parsed.info)
+				}
+			}
+			lineStart = i + 1
+		}
+		i += 1
+	}
+	return bridges
+}
+
+func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
+	if cCfg.sources.count == 0 { return cCode }
+	var packedC = ""
+	var seenSources [String: Bool] = [:]
+	var seenHeaders [String: Bool] = [:]
+	for cs in cCfg.sources {
+		var norm = _normalizeAbsPath(cs)
+		if seenSources.has(norm) { continue }
+		seenSources[norm] = true
+		if !Disk.Sync.isFile(cs) {
+			_writeErr("warning: C source file not found for unity pack: \{cs}\n")
+			continue
+		}
+		var content = _readTextFile(cs)
+		packedC.append("\n/* === Packed C Source: \{cs} === */\n")
+		packedC.append(_inlineLocalCIncludes(content, Disk.getDirectory(cs), cCfg.includeDirectories, seenHeaders))
+		if !packedC.endsWith("\n") {
+			packedC.append("\n")
+		}
+	}
+	if packedC.count == 0 { return cCode }
+
+	var out = cCode
+	if !out.endsWith("\n") {
+		out.append("\n")
+	}
+	var bridges = _collectUnityExternBridges(cCode, packedC)
+	if bridges.count > 0 {
+		out.append("\n/* === Unity Foreign Symbol Remap === */\n")
+		for b in bridges {
+			out.append("#define \{b.name} __nr_unity_c_\{b.name}\n")
+		}
+	}
+	out.append(packedC)
+	if bridges.count > 0 {
+		out.append("\n/* === Unity Foreign Symbol Bridges === */\n")
+		for b in bridges {
+			out.append("#undef \{b.name}\n")
+			var retPrefix = if b.retType == "void": "" else: "return (\{b.retType})"
+			out.append("\{b.retType} \{b.name}(\{b.params}) {\n")
+			out.append("    \{retPrefix}__nr_unity_c_\{b.name}(\{b.argNames});\n")
+			out.append("}\n")
+		}
+	}
+	return out
+}
+
+func _compilePackageExecutable(
+	allSpecs [SourceFileSpec],
+	cOutPath String,
+	binOutPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	externalRoots [String] = [],
+	unity Bool = false,
+	buildEnv BuildEnvironment? = null
+) Bool {
+	var parsed = loadAndParseSourcesAsync(allSpecs)
+	if parsed.count == 0 {
+		_writeErr("error: no source files parsed\n")
+		return false
+	}
+	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null, [], buildEnv)
+	if res.errors.count > 0 {
+		_printSemanticErrors(res.errors)
+		return false
+	}
+	var targetOS = if buildEnv != null: buildEnv.targetOS else: ""
+	var cCode = if res.files.count == 1:
+		generateCCodeSingle(res.files[0].root, res.importedFiles, externalRoots, false, targetOS)
+	else:
+		generateCCode(res.files, res.importedFiles, externalRoots, false, targetOS)
+	var compileCfg = cCfg
+	if unity {
+		cCode = _packUnityCSource(cCode, cCfg)
+		compileCfg = PackageCConfig()
+		compileCfg.libraries = cCfg.libraries
+		compileCfg.includeDirectories = cCfg.includeDirectories
+		compileCfg.flags = cCfg.flags
+	}
+	if !_writeOutputTextFile(cOutPath, cCode) {
+		return false
+	}
+	return _compileCFileToTarget(cOutPath, binOutPath, compileCfg, release, debug, false)
+}
+
+func _astHasImports(root Node?) Bool {
+	if root == null || !(root is Source) { return false }
+	var src = root as Source
+	for stmt in src.body {
+		if stmt is Import { return true }
+	}
+	return false
+}
+
+func _combineSpecs(depSpecs [SourceFileSpec], pkgSpecs [SourceFileSpec]) [SourceFileSpec] {
+	var out [SourceFileSpec] = []
+	var seen [String: Bool] = [:]
+	for sp in depSpecs {
+		var norm = _normalizeAbsPath(sp.filePath)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(sp)
+		}
+	}
+	for sp in pkgSpecs {
+		var norm = _normalizeAbsPath(sp.filePath)
+		if !seen.has(norm) {
+			seen[norm] = true
+			out.append(sp)
+		}
+	}
+	return out
+}
+
+func _getUserRuntimeDir() String {
+	return createPlatform().getUserRuntimeDir()
+}
+
+func _getInstallBinDir(isSystem Bool) String {
+	return createPlatform().getUserBinDir(isSystem)
+}
+
+func _getInstallLibDir(isSystem Bool) String {
+	return createPlatform().getUserLibDir(isSystem)
+}
+
+func _copyDirFiltered(srcDir String, dstDir String) Bool {
+	if !Disk.Sync.createDirectory(dstDir) { return false }
+	var entries = Disk.Sync.listDirectory(srcDir)
+	for name in entries {
+		if name == "." || name == ".." || name == "build" || name == ".git" || name == ".nvim" {
+			continue
+		}
+		var srcPath = Disk.join(srcDir, name)
+		var dstPath = Disk.join(dstDir, name)
+		if Disk.Sync.isDirectory(srcPath) {
+			if !_copyDirFiltered(srcPath, dstPath) { return false }
+		} else if Disk.Sync.isFile(srcPath) {
+			var data = Disk.Sync.readFile(srcPath)
+			if !Disk.Sync.writeFile(dstPath, data) { return false }
+		}
+	}
+	return true
+}
+
+func _runInstallCommand(opts _BuildOptions) Int {
+	var targetPkgDir = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
+	var prevCwd = Disk.Sync.getWorkingDirectory()
+	if targetPkgDir != "." {
+		if !Disk.Sync.setWorkingDirectory(targetPkgDir) {
+			_writeErr("error: cannot open package directory '\{targetPkgDir}'\n")
+			return 1
+		}
+	}
+	if !Disk.Sync.isFile("package.wk") {
+		_writeErr("error: no package.wk found in '\{targetPkgDir}'\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	var manifest = parsePackageWkFile("package.wk", ".") or {
+		_writeErr("error: \{error.message}\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+
+	var buildOpts _BuildOptions = (:)
+	buildOpts.command = "build"
+	buildOpts.flags.add(.release)
+	for r in opts.repositoryDirs { buildOpts.repositoryDirs.append(r) }
+	var rc = _runPackageCommand(buildOpts)
+	if rc != 0 {
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return rc
+	}
+
+	var isSystem = opts.flags.contains(.system)
+	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
+		var libFile = if manifest.pkgType == "static": "lib\{manifest.output}.a" else: "lib\{manifest.output}\{_sharedLibExt()}"
+		var builtLib = "build/release/lib/\{libFile}"
+		var libDir = _getInstallLibDir(isSystem)
+		Disk.Sync.createDirectory(libDir)
+		var dstLib = Disk.join(libDir, libFile)
+		var bytes = Disk.Sync.readFile(builtLib)
+		if bytes.count == 0 || !Disk.Sync.writeFile(dstLib, bytes) {
+			_writeErr("error: failed to install library to '\{dstLib}'\n")
+			if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+			return 1
+		}
+		if manifest.pkgType != "static" {
+			_chmodExecutable(dstLib)
+		}
+		print("Installed library '\{libFile}' -> \{dstLib}")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 0
+	}
+
+	var binFileName = _withExeExt(manifest.output)
+	var builtBin = "build/release/bin/\{binFileName}"
+	var binDir = _getInstallBinDir(isSystem)
+	Disk.Sync.createDirectory(binDir)
+	var dstBin = Disk.join(binDir, binFileName)
+	var bytes = Disk.Sync.readFile(builtBin)
+	if bytes.count == 0 || !Disk.Sync.writeFile(dstBin, bytes) {
+		_writeErr("error: failed to install executable to '\{dstBin}'\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	_chmodExecutable(dstBin)
+	print("Installed executable '\{binFileName}' -> \{dstBin}")
+
+	var builtLibDir = "build/release/lib"
+	if Disk.Sync.isDirectory(builtLibDir) {
+		var libDir = _getInstallLibDir(isSystem)
+		var entries = Disk.Sync.listDirectory(builtLibDir)
+		var hasShared = false
+		var shExt = _sharedLibExt()
+		for name in entries {
+			if name.endsWith(shExt) {
+				if !hasShared {
+					Disk.Sync.createDirectory(libDir)
+					hasShared = true
+				}
+				var srcLib = Disk.join(builtLibDir, name)
+				var dstLib = Disk.join(libDir, name)
+				var libBytes = Disk.Sync.readFile(srcLib)
+				if libBytes.count == 0 || !Disk.Sync.writeFile(dstLib, libBytes) {
+					_writeErr("error: failed to install dependency library to '\{dstLib}'\n")
+					if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+					return 1
+				}
+				_chmodExecutable(dstLib)
+				print("Installed dependency library '\{name}' -> \{dstLib}")
+			}
+		}
+	}
+
+	if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+	return 0
+}
+
+func _runUninstallCommand(opts _BuildOptions) Int {
+	var target = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
+	var isSystem = opts.flags.contains(.system)
+	var binDir = _getInstallBinDir(isSystem)
+	var libDir = _getInstallLibDir(isSystem)
+
+	var pkgWkPath = if target == ".": "package.wk" else: Disk.join(target, "package.wk")
+	if Disk.Sync.isFile(pkgWkPath) {
+		var baseDir = if target == ".": "." else: target
+		var manifest = parsePackageWkFile(pkgWkPath, baseDir) or {
+			_writeErr("error: \{error.message}\n")
+			return 1
+		}
+		if manifest.pkgType == "exec" {
+			var binFileName = _withExeExt(manifest.output)
+			var binPath = Disk.join(binDir, binFileName)
+			if Disk.Sync.isFile(binPath) {
+				Disk.Sync.removeFile(binPath)
+				print("Uninstalled executable '\{binFileName}' (\{binPath})")
+				return 0
+			}
+			_writeErr("error: executable '\{binFileName}' is not installed in '\{binDir}'\n")
+			return 1
+		}
+		var libFile = if manifest.pkgType == "static": "lib\{manifest.output}.a" else: "lib\{manifest.output}\{_sharedLibExt()}"
+		var libPath = Disk.join(libDir, libFile)
+		if Disk.Sync.isFile(libPath) {
+			Disk.Sync.removeFile(libPath)
+			print("Uninstalled library '\{libFile}' (\{libPath})")
+			return 0
+		}
+		_writeErr("error: library '\{libFile}' is not installed in '\{libDir}'\n")
+		return 1
+	}
+
+	var binTarget = Disk.join(binDir, _withExeExt(target))
+	if Disk.Sync.isFile(binTarget) {
+		Disk.Sync.removeFile(binTarget)
+		print("Uninstalled executable '\{target}' (\{binTarget})")
+		return 0
+	}
+	var libTarget = Disk.join(libDir, target)
+	if Disk.Sync.isFile(libTarget) {
+		Disk.Sync.removeFile(libTarget)
+		print("Uninstalled library '\{target}' (\{libTarget})")
+		return 0
+	}
+	var shExt = _sharedLibExt()
+	var soTarget = Disk.join(libDir, "lib\{target}\{shExt}")
+	if Disk.Sync.isFile(soTarget) {
+		Disk.Sync.removeFile(soTarget)
+		print("Uninstalled library 'lib\{target}\{shExt}' (\{soTarget})")
+		return 0
+	}
+	var aTarget = Disk.join(libDir, "lib\{target}.a")
+	if Disk.Sync.isFile(aTarget) {
+		Disk.Sync.removeFile(aTarget)
+		print("Uninstalled library 'lib\{target}.a' (\{aTarget})")
+		return 0
+	}
+	_writeErr("error: '\{target}' is not installed\n")
+	return 1
+}
+
+func _runPackageAddThisCommand(targetPkgDir String) Int {
+	var prevCwd = Disk.Sync.getWorkingDirectory()
+	if targetPkgDir != "." {
+		if !Disk.Sync.setWorkingDirectory(targetPkgDir) {
+			_writeErr("error: cannot open package directory '\{targetPkgDir}'\n")
+			return 1
+		}
+	}
+	if !Disk.Sync.isFile("package.wk") {
+		_writeErr("error: no package.wk found in '\{targetPkgDir}'\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	var manifest = parsePackageWkFile("package.wk", ".") or {
+		_writeErr("error: \{error.message}\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	if manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static" {
+		_writeErr("error: 'nira pkg --install --this' only supports library packages (got '\{manifest.pkgType}')\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	var runtimeDir = _getUserRuntimeDir()
+	Disk.Sync.createDirectory(runtimeDir)
+	var dstDir = Disk.join(runtimeDir, manifest.id)
+	if Disk.Sync.isDirectory(dstDir) {
+		Disk.Sync.removeDirectory(dstDir)
+	}
+	if !_copyDirFiltered(".", dstDir) {
+		_writeErr("error: failed to add library package '\{manifest.id}' to '\{dstDir}'\n")
+		if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+		return 1
+	}
+	print("Added library package '\{manifest.id}' -> \{dstDir}")
+	if targetPkgDir != "." { Disk.Sync.setWorkingDirectory(prevCwd) }
+	return 0
+}
+
+func _runPackageRemoveThisCommand(target String) Int {
+	var runtimeDir = _getUserRuntimeDir()
+	var pkgWkPath = if target == ".": "package.wk" else: Disk.join(target, "package.wk")
+	if Disk.Sync.isFile(pkgWkPath) {
+		var baseDir = if target == ".": "." else: target
+		var manifest = parsePackageWkFile(pkgWkPath, baseDir) or {
+			_writeErr("error: \{error.message}\n")
+			return 1
+		}
+		if manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static" {
+			_writeErr("error: 'nira pkg --uninstall --this' only supports library packages (got '\{manifest.pkgType}')\n")
+			return 1
+		}
+		var libDir = Disk.join(runtimeDir, manifest.id)
+		if Disk.Sync.isDirectory(libDir) {
+			Disk.Sync.removeDirectory(libDir)
+			print("Removed library package '\{manifest.id}' (\{libDir})")
+			return 0
+		}
+		_writeErr("error: library package '\{manifest.id}' is not installed\n")
+		return 1
+	}
+	var libTarget = Disk.join(runtimeDir, target)
+	if Disk.Sync.isDirectory(libTarget) {
+		Disk.Sync.removeDirectory(libTarget)
+		print("Removed library package '\{target}' (\{libTarget})")
+		return 0
+	}
+	_writeErr("error: library package '\{target}' is not installed\n")
+	return 1
+}
+
+func _runPackageSubcommand(opts _BuildOptions) Int {
+	if opts.flags.contains(.pkgInstall) && opts.flags.contains(.pkgUninstall) {
+		_writeErr("error: cannot use both '--install' and '--uninstall'\n")
+		return 1
+	}
+	if opts.flags.contains(.pkgInstall) {
+		if opts.flags.contains(.thisFlag) {
+			var targetDir = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
+			return _runPackageAddThisCommand(targetDir)
+		}
+		if opts.paths.count > 0 {
+			_writeErr("error: remote package installation ('nira pkg --install \{opts.paths[0]}') is reserved for online repository and not implemented yet\n")
+			return 1
+		}
+		_writeErr("error: expected 'nira pkg --install --this [dir]' or 'nira pkg --install <PackageID>'\n")
+		return 1
+	}
+	if opts.flags.contains(.pkgUninstall) {
+		if opts.flags.contains(.thisFlag) {
+			var target = if opts.paths.count > 0: _stripTrailingSlashes(opts.paths[0]) else: "."
+			return _runPackageRemoveThisCommand(target)
+		}
+		if opts.paths.count > 0 {
+			_writeErr("error: remote package removal ('nira pkg --uninstall \{opts.paths[0]}') is reserved for online repository and not implemented yet\n")
+			return 1
+		}
+		_writeErr("error: expected 'nira pkg --uninstall --this [id_or_dir]' or 'nira pkg --uninstall <PackageID>'\n")
+		return 1
+	}
+	if opts.paths.count == 0 {
+		_writeErr("error: expected 'nira pkg --install --this [dir]', 'nira pkg --uninstall --this [id_or_dir]', or 'nira pkg <PackageID>'\n")
+		return 1
+	}
+	_writeErr("error: 'nira pkg \{opts.paths[0]}' is reserved for online repository and not implemented yet\n")
+	return 1
+}
+
+func _runPackageCommand(opts _BuildOptions) Int {
+	if opts.command == "clean" {
+		if Disk.Sync.isDirectory("build") {
+			Disk.Sync.removeDirectory("build")
+		}
+		return 0
+	}
+	if opts.command == "install" {
+		return _runInstallCommand(opts)
+	}
+	if opts.command == "uninstall" {
+		return _runUninstallCommand(opts)
+	}
+	if opts.command == "pkg" {
+		return _runPackageSubcommand(opts)
+	}
+
+	var targetOS = _resolveTargetOS(opts)
+	var manifest = parsePackageWkFile("package.wk", ".", targetOS) or {
+		_writeErr("error: \{error.message}\n")
+		return 1
+	}
+
+	var profile = _profileName(opts)
+	var profileDir = "build/\{profile}"
+	var cacheDir = "\{profileDir}/cache"
+	var objDir = "\{profileDir}/obj/\{manifest.id}"
+	var binDir = "\{profileDir}/bin"
+	var libDir = "\{profileDir}/lib"
+
+	Disk.Sync.createDirectory(cacheDir)
+	Disk.Sync.createDirectory(objDir)
+	Disk.Sync.createDirectory(binDir)
+	Disk.Sync.createDirectory(libDir)
+
+	var searchRepos [String] = []
+	for r in opts.repositoryDirs { searchRepos.append(r) }
+	for r in manifest.repositories { searchRepos.append(r) }
+	if manifest.repositories.count == 0 && Disk.Sync.isDirectory("vendor") {
+		searchRepos.append("vendor")
+	}
+	var platform = createPlatform()
+	for dr in platform.getDefaultRuntimeRepositories() {
+		searchRepos.append(dr)
+	}
+
+	var vendorCachePath = "\{cacheDir}/repository.wk"
+	var vendorCache = loadVendorCache(vendorCachePath)
+	vendorCache = scanRepositoriesForVendors(searchRepos, vendorCache)
+
+	var mergedC = PackageCConfig()
+	for lib in opts.linkLibs { mergedC.libraries.append(lib) }
+	for lib in manifest.c.libraries { mergedC.libraries.append(lib) }
+	for inc in manifest.c.includeDirectories { mergedC.includeDirectories.append(inc) }
+	for cs in manifest.c.sources { mergedC.sources.append(cs) }
+	for fl in manifest.c.flags { mergedC.flags.append(fl) }
+
+	var rctx = _PkgResolveCtx(vendorCache, mergedC, profile, cacheDir, "\{profileDir}/obj", libDir, opts.flags.contains(.release), opts.flags.contains(.debug), !opts.flags.contains(.emitC))
+	rctx.targetOS = targetOS
+	rctx.prevDepGraph = _loadDependencyGraph("\{cacheDir}/dependency.wk")
+	rctx.pkgLatestCache = _loadPackageLatestCache("\{cacheDir}/package.wk")
+	if !_resolvePackageDeps(manifest, searchRepos, rctx) {
+		return 1
+	}
+	rctx.nextDepGraph[manifest.id] = manifest.dependencies
+	var anyDepRebuilt = !rctx.prevDepGraph.has(manifest.id) || !_stringListsEqual(rctx.prevDepGraph[manifest.id], manifest.dependencies)
+	if !anyDepRebuilt {
+		for depId in manifest.dependencies {
+			if rctx.rebuiltPackages.has(depId) && rctx.rebuiltPackages[depId] {
+				anyDepRebuilt = true
+				break
+			}
+		}
+	}
+	var externalRoots = rctx.externalRoots
+	saveVendorCache(vendorCachePath, rctx.vendorCache)
+
+	var outName = manifest.output
+	if opts.outPath.count > 0 {
+		outName = opts.outPath
+	}
+
+	var ownSpecs = _toSourceFileSpecs(collectPackageSourceFiles(manifest))
+	var allSpecs = _combineSpecs(rctx.depSourceSpecs, ownSpecs)
+
+	var buildEnv = _makeBuildEnv(opts, manifest)
+
+	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
+		if ownSpecs.count == 0 {
+			_writeErr("error: library package '\{manifest.id}' has no sources\n")
+			return 1
+		}
+		if manifest.pkgType == "static" || opts.flags.contains(.emitC) {
+			var parsed = loadAndParseSourcesAsync(allSpecs)
+			var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
+			for p in parsed { withRoot.append(p) }
+			var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], buildEnv)
+			if res.errors.count > 0 {
+				_printSemanticErrors(res.errors)
+				return 1
+			}
+			var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
+			var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true, buildEnv.targetOS)
+			if opts.flags.contains(.unity) {
+				cCode = _packUnityCSource(cCode, mergedC)
+			}
+			var cOut = if opts.flags.contains(.emitC) && opts.outPath.count > 0: opts.outPath else: if opts.flags.contains(.unity): "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
+			if !_writeOutputTextFile(cOut, cCode) { return 1 }
+			if opts.flags.contains(.emitC) {
+				print("Emitted C: \{cOut}")
+				return 0
+			}
+			var objOut = "\{objDir}/\{outName}.o"
+			var aOut = "\{libDir}/lib\{outName}.a"
+			print("Building static library: \{aOut}")
+			if !_compileCFileToTarget(cOut, objOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), true) { return 1 }
+			var arArgs [String] = ["rcs", aOut, objOut]
+			if IO.execute("ar", arArgs) != 0 { return 1 }
+			return 0
+		}
+		var soOut = "\{libDir}/lib\{outName}\{_sharedLibExt()}"
+		print("Building shared library: \{soOut}")
+		var libBuildRes = _buildSharedLibraryPackageIncremental(
+			manifest,
+			ownSpecs,
+			allSpecs,
+			cacheDir,
+			objDir,
+			soOut,
+			externalRoots,
+			mergedC,
+			opts.flags.contains(.release),
+			opts.flags.contains(.debug),
+			anyDepRebuilt
+		)
+		if !libBuildRes.ok {
+			return 1
+		}
+		rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, manifest.id, libBuildRes.info)
+		_saveDependencyGraph("\{cacheDir}/dependency.wk", rctx.nextDepGraph)
+		_savePackageLatestCache("\{cacheDir}/package.wk", rctx.pkgLatestCache)
+		return 0
+	}
+
+	if ownSpecs.count == 0 {
+		_writeErr("error: package '\{manifest.id}' has no source files\n")
+		return 1
+	}
+
+	var cOut = if opts.flags.contains(.unity): "\{objDir}/unity.c" else: "\{objDir}/\{outName}.c"
+	if opts.flags.contains(.emitC) {
+		if opts.outPath.count > 0 { cOut = opts.outPath }
+		var parsed = loadAndParseSourcesAsync(allSpecs)
+		var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null, [], buildEnv)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return 1
+		}
+		var cCode = if res.files.count == 1:
+			generateCCodeSingle(res.files[0].root, res.importedFiles, [], false, buildEnv.targetOS)
+		else:
+			generateCCode(res.files, res.importedFiles, [], false, buildEnv.targetOS)
+		if opts.flags.contains(.unity) {
+			cCode = _packUnityCSource(cCode, mergedC)
+		}
+		if !_writeOutputTextFile(cOut, cCode) { return 1 }
+		print("Emitted C: \{cOut}")
+		return 0
+	}
+	var binOut = if opts.outPath.count > 0: opts.outPath else: _withExeExt("\{binDir}/\{outName}")
+	var ownInfo = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
+	var cachedOwnTs = _loadModuleCache(cacheDir, manifest.id)
+	var ownDirty = anyDepRebuilt || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity) || opts.config.count > 0
+	if !ownDirty {
+		for folder in ownInfo.folders {
+			if !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder] {
+				ownDirty = true
+				break
+			}
+		}
+	}
+	if ownDirty {
+		if opts.command != "run" {
+			print("Building executable: \{binOut}")
+		}
+		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), buildEnv) {
+			return 1
+		}
+		_saveModuleCache(cacheDir, manifest.id, ownInfo.folderTimestamps)
+	}
+	rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, manifest.id, ownInfo)
+	_saveDependencyGraph("\{cacheDir}/dependency.wk", rctx.nextDepGraph)
+	_savePackageLatestCache("\{cacheDir}/package.wk", rctx.pkgLatestCache)
+
+	if opts.command == "run" {
+		return IO.execute(binOut, opts.runArgs)
+	}
+	return 0
+}
+
+func _hasGlobInPath(s String) Bool {
+	var i = 0
+	while i < s.count {
+		if s[i] == '*' || s[i] == '?' { return true }
+		i += 1
+	}
+	return false
+}
+
+func _collectImportCandidates(inputs [ModuleSourceInput]) [String] {
+	var out [String] = []
+	var seen [String: Bool] = [:]
+	for inp in inputs {
+		if inp.root == null || !(inp.root is Source) { continue }
+		var src = inp.root as Source
+		for stmt in src.body {
+			if stmt is Import {
+				var imp = stmt as Import
+				if imp.path.count == 0 { continue }
+				var full = ""
+				var i = 0
+				while i < imp.path.count {
+					if i > 0 { full.append(".") }
+					full.append(imp.path[i])
+					i += 1
+				}
+				if !seen.has(full) {
+					seen[full] = true
+					out.append(full)
+				}
+				if !seen.has(imp.path[0]) {
+					seen[imp.path[0]] = true
+					out.append(imp.path[0])
+				}
+			}
+		}
+	}
+	return out
+}
+
+func _runBuild(opts _BuildOptions) Int {
+	if opts.command.count > 0 {
+		return _runPackageCommand(opts)
+	}
+	if opts.paths.count == 0 {
+		_writeErr("error: no input file or directory specified\n")
+		return 1
+	}
+
+	var needCodegen = opts.flags.contains(.emitC) || !opts.flags.contains(.emitAst) || (opts.outPath.count > 0 && opts.astStage == AstStage.refCount)
+	var stopStage = if needCodegen: AstStage.refCount else: opts.astStage
+	var stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null
+	if opts.flags.contains(.emitAst) {
+		var cb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void) = (stageName, files, importedFiles) -> {
+			_dumpAstFiles(opts, stageName, files)
+		}
+		stageCb = cb
+	}
+
+	var specs [SourceFileSpec] = []
+	for p in opts.paths {
+		if _hasGlobInPath(p) {
+			var globBase = if p.startsWith("/"): "/" else: "."
+			var matched = expandGlobPaths(globBase, p)
+			for f in matched {
+				specs.append(SourceFileSpec(f, []))
+			}
+		} else if Disk.Sync.isDirectory(p) {
+			_writeErr("error: directory input '\{p}' is not supported; pass explicit .nira files or a glob pattern (e.g. '\{_stripTrailingSlashes(p)}/**/*.nira')\n")
+			return 1
+		} else {
+			specs.append(SourceFileSpec(p, []))
+		}
+	}
+	if specs.count == 0 {
+		_writeErr("error: no .nira files found\n")
+		return 1
+	}
+
+	var inputs = loadAndParseSourcesAsync(specs)
+	if inputs.count == 0 { return 1 }
+
+	var baseDir = Disk.getDirectory(specs[0].filePath)
+	var depModules [ModuleSourceInput] = []
+	var standaloneCCfg = PackageCConfig()
+	var importCands = _collectImportCandidates(inputs)
+	if importCands.count > 0 {
+		var searchRepos [String] = []
+		for r in opts.repositoryDirs { searchRepos.append(r) }
+		if Disk.Sync.isFile("package.wk") {
+			var localManifest = parsePackageWkFile("package.wk", ".") or { PackageManifest() }
+			for r in localManifest.repositories { searchRepos.append(r) }
+			if localManifest.repositories.count == 0 && Disk.Sync.isDirectory("vendor") {
+				searchRepos.append("vendor")
+			}
+		} else if Disk.Sync.isDirectory("vendor") {
+			searchRepos.append("vendor")
+		}
+		var platform = createPlatform()
+		for dr in platform.getDefaultRuntimeRepositories() {
+			searchRepos.append(dr)
+		}
+		var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
+		var dummyManifest = PackageManifest()
+		for cand in importCands {
+			if vendorCache.has(cand) {
+				dummyManifest.dependencies.append(cand)
+			}
+		}
+		if dummyManifest.dependencies.count > 0 {
+			var rctx = _PkgResolveCtx(vendorCache, standaloneCCfg, _profileName(opts), "", "", "", opts.flags.contains(.release), opts.flags.contains(.debug), false)
+			if !_resolvePackageDeps(dummyManifest, searchRepos, rctx) {
+				return 1
+			}
+			if rctx.depSourceSpecs.count > 0 {
+				depModules = loadAndParseSourcesAsync(rctx.depSourceSpecs)
+			}
+		}
+	}
+
+	var localManifest PackageManifest? = null
+	if Disk.Sync.isFile("package.wk") {
+		localManifest = parsePackageWkFile("package.wk", ".") or { null }
+	}
+	var buildEnv = _makeBuildEnv(opts, localManifest)
+	var res = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, depModules, buildEnv)
+	if res.errors.count > 0 {
+		var singlePath = if inputs.count == 1: inputs[0].filePath else: ""
+		_printSemanticErrors(res.errors, singlePath)
+		return 1
+	}
+	return _emitOutput(opts, res.files, res.importedFiles, res.files.count == 1, standaloneCCfg)
+}
+
+func _printUsage() {
+	print("Usage: nira [build|run|clean|install|uninstall|pkg] [options] <file_or_glob>...")
+	print("Commands:")
+	print("  build                              Build project from package.wk")
+	print("  run [-- <args...>]                 Build and run executable from package.wk")
+	print("  clean                              Remove build directory")
+	print("  install [--system] [dir]           Install executable to ~/.local/bin (or /usr/local/bin) and library to ~/.local/lib (or /usr/local/lib)")
+	print("  uninstall [--system] [target]      Uninstall executable or library from ~/.local or /usr/local")
+	print("  pkg -i|--install --this [dir]      Add local library package to user runtime (~/.local/share/nira/runtime)")
+	print("  pkg -u|--uninstall --this [target] Remove library package from user runtime")
+	print("  pkg <PackageID>                    Reserved for online package repository")
+	print("Options:")
+	print("  -o, --output <path>                Output binary (default: a.out) or C file if ending in .c / with -c")
+	print("  -g, --debug                        Include debug symbols (-g)")
+	print("  -r, --release                      Build with optimizing C compiler (gcc/clang) and -O2")
+	print("  -D, --release-with-debug-symbol    Build with -O2 and debug symbols (-g)")
+	print("  -u, --unity                        Emit single unity C file in build folder")
+	print("  -l, --c-library <lib>              Link system C library (e.g. raylib)")
+	print("  -R, --repository <dir>             Add module search directory (can be repeated)")
+	print("  -w, --working-directory <dir>      Change working directory before running")
+	print("  -c, --c, --emit-c                  Emit C source code instead of compiling binary")
+	print("  --config <key>[=<value>]           Set BuildConfig compile-time value")
+	print("  --target <os-arch>                 Set target platform (e.g. linux-x86_64, macos-arm64, macos-x86_64, windows-x86_64)")
+	print("  -a, --ast, --emit-ast[=STAGE]      Dump AST at stage: parse, resolve, typecheck, closure, refcount, all")
+	print("  -h, --help                         Show this help message")
+}
+
+func _mainEntry() Int {
+	var opts _BuildOptions = (:)
+	var argv = IO.getArgv()
+	var i = 1
+	if i < argv.count && (argv[i] == "build" || argv[i] == "run" || argv[i] == "clean" || argv[i] == "install" || argv[i] == "uninstall" || argv[i] == "pkg") {
+		opts.command = argv[i]
+		i += 1
+	}
+	while i < argv.count {
+		var arg = argv[i]
+		if arg == "--" {
+			i += 1
+			while i < argv.count {
+				opts.runArgs.append(argv[i])
+				i += 1
+			}
+			break
+		} else if arg == "-h" || arg == "--help" {
+			_printUsage()
+			return 0
+		} else if arg == "-c" || arg == "--c" || arg == "--emit-c" {
+			opts.flags.add(.emitC)
+		} else if arg == "-g" || arg == "--debug" {
+			opts.flags.add(.debug)
+		} else if arg == "-r" || arg == "--release" {
+			opts.flags.add(.release)
+		} else if arg == "-D" || arg == "--release-with-debug-symbol" {
+			opts.flags.add(.release)
+			opts.flags.add(.debug)
+		} else if arg == "--install" || (opts.command == "pkg" && arg == "-i") {
+			opts.flags.add(.pkgInstall)
+		} else if arg == "--uninstall" || (opts.command == "pkg" && arg == "-u") {
+			opts.flags.add(.pkgUninstall)
+		} else if arg == "-u" || arg == "--unity" {
+			opts.flags.add(.unity)
+		} else if arg == "--system" {
+			opts.flags.add(.system)
+		} else if arg == "--this" {
+			opts.flags.add(.thisFlag)
+		} else if arg == "--config" && i + 1 < argv.count {
+			i += 1
+			opts.config = _parseConfigOption(opts.config, argv[i])
+		} else if arg.startsWith("--config=") {
+			opts.config = _parseConfigOption(opts.config, arg.slice(9, arg.count - 9))
+		} else if arg == "--target" && i + 1 < argv.count {
+			i += 1
+			var parsedTarget = parseTargetSpec(argv[i])
+			if !parsedTarget.ok {
+				_writeErr("error: unknown target '\{argv[i]}' (expected e.g. linux-x86_64, macos-x86_64, macos-arm64, windows-x86_64)\n")
+				return 1
+			}
+			opts.target = argv[i]
+		} else if arg.startsWith("--target=") {
+			var tSpec = arg.slice(9, arg.count - 9)
+			var parsedTarget = parseTargetSpec(tSpec)
+			if !parsedTarget.ok {
+				_writeErr("error: unknown target '\{tSpec}' (expected e.g. linux-x86_64, macos-x86_64, macos-arm64, windows-x86_64)\n")
+				return 1
+			}
+			opts.target = tSpec
+		} else if arg == "-a" || arg == "--ast" || arg == "--emit-ast" {
+			opts.flags.add(.emitAst)
+			opts.astStage = AstStage.refCount
+			if i + 1 < argv.count {
+				var parsed = _parseAstStage(argv[i + 1])
+				if parsed.ok {
+					opts.astStage = parsed.stage
+					i += 1
+				}
+			}
+		} else if arg.startsWith("--emit-ast=") || arg.startsWith("--ast=") || arg.startsWith("-a=") {
+			opts.flags.add(.emitAst)
+			var eqPos = if arg.startsWith("--emit-ast="): 11 else: if arg.startsWith("--ast="): 6 else: 3
+			var stageName = arg.slice(eqPos, arg.count - eqPos)
+			var parsed = _parseAstStage(stageName)
+			if !parsed.ok {
+				_writeErr("error: unknown AST stage '\{stageName}' (expected: parse, resolve, typecheck, closure, refcount, all)\n")
+				return 1
+			}
+			opts.astStage = parsed.stage
+		} else if (arg == "-l" || arg == "--c-library") && i + 1 < argv.count {
+			i += 1
+			opts.linkLibs.append(argv[i])
+		} else if arg.startsWith("-l") && arg.count > 2 {
+			opts.linkLibs.append(arg.slice(2, arg.count - 2))
+		} else if arg.startsWith("--c-library=") {
+			opts.linkLibs.append(arg.slice(12, arg.count - 12))
+		} else if (arg == "-R" || arg == "--repository") && i + 1 < argv.count {
+			i += 1
+			var repoDir = _stripTrailingSlashes(argv[i])
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if arg.startsWith("--repository=") {
+			var repoDir = _stripTrailingSlashes(arg.slice(13, arg.count - 13))
+			if repoDir.count > 0 {
+				opts.repositoryDirs.append(repoDir)
+			}
+		} else if (arg == "-w" || arg == "--working-directory") && i + 1 < argv.count {
+			i += 1
+			opts.workingDirectory = argv[i]
+		} else if arg.startsWith("--working-directory=") {
+			opts.workingDirectory = arg.slice(20, arg.count - 20)
+		} else if opts.command.count == 0 && (arg == "build" || arg == "run" || arg == "clean" || arg == "install" || arg == "uninstall" || arg == "pkg") {
+			opts.command = arg
+		} else if (arg == "-o" || arg == "--output") && i + 1 < argv.count {
+			i += 1
+			opts.outPath = argv[i]
+		} else if arg.startsWith("--output=") {
+			opts.outPath = arg.slice(9, arg.count - 9)
+		} else {
+			opts.paths.append(arg)
+		}
+		i += 1
+	}
+
+	if opts.outPath.endsWith(".c") {
+		opts.flags.add(.emitC)
+	}
+
+	if opts.workingDirectory.count > 0 {
+		if !Disk.Sync.setWorkingDirectory(opts.workingDirectory) {
+			_writeErr("error: cannot change working directory to '\{opts.workingDirectory}'\n")
+			return 1
+		}
+	}
+
+	return _runBuild(opts)
+}
+
+var exitCode = _mainEntry()
+if exitCode != 0 {
+	IO.exit(exitCode)
+}

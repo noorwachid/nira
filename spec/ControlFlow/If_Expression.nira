@@ -1,0 +1,2 @@
+var x = 10
+var y = if x < 5: "less" else: "more"

@@ -1,0 +1,201 @@
+import TestSuite
+
+class CounterBox {
+	var total Int
+	var label String
+	var _scaled Int
+
+	create() {
+		self.total = 0
+		self.label = "init"
+		self._scaled = 0
+	}
+
+	var scaled Int {
+		get { return self._scaled * 2 }
+		set { self._scaled = value }
+	}
+
+	func add(delta Int) Int {
+		self.total += delta
+		return self.total
+	}
+
+	func setLabel(s String) {
+		self.label = s
+	}
+
+	func checkPositive(x Int) Int! {
+		if x < 0 {
+			return Error("negative")
+		}
+		return self.total + x
+	}
+}
+
+func testActorClass() {
+	var actor = Actor<CounterBox>(CounterBox())
+	var wg = WaitGroup()
+
+	for i in 0 ..< 4 {
+		wg.add(1)
+		var t = Thread(() -> {
+			for j in 0 ..< 500 {
+				actor.add(1)
+			}
+			wg.done()
+		})
+		t.detach()
+	}
+	wg.wait()
+
+	assertEqInt(actor.total, 2000, "actor method calls from 4 threads")
+
+	actor.label = "updated"
+	assertTrue(actor.label == "updated", "actor string field read/write")
+
+	actor.setLabel("via-method")
+	assertTrue(actor.label == "via-method", "actor method updates string field")
+
+	actor.scaled = 21
+	assertEqInt(actor.scaled, 42, "actor property getter/setter")
+
+	actor.withLock((box) -> {
+		box.total += 100
+		box.label = "locked"
+	})
+	assertEqInt(actor.total, 2100, "actor withLock updates total")
+	assertTrue(actor.label == "locked", "actor withLock updates label")
+
+	var okVal = actor.checkPositive(5) or {
+		assertTrue(false, "checkPositive should not throw")
+		return
+	}
+	assertEqInt(okVal, 2105, "actor throwing method succeeds")
+
+	var threw = false
+	var errVal = actor.checkPositive(-1) or {
+		threw = true
+		return
+	}
+	assertTrue(threw, "actor throwing method propagates error")
+}
+
+func testActorList() {
+	var results = Actor<[String]>([])
+	var wg = WaitGroup()
+
+	for i in 0 ..< 4 {
+		wg.add(1)
+		var id = i
+		var t = Thread(() -> {
+			for j in 0 ..< 25 {
+				results.append("item-\{id}-\{j}")
+			}
+			wg.done()
+		})
+		t.detach()
+	}
+	wg.wait()
+
+	assertEqInt(results.count, 100, "actor list collected all 100 items")
+}
+
+func testChannelUnbounded() {
+	var ch = Channel<String>()
+	assertFalse(ch.isClosed, "channel starts open")
+	assertEqInt(ch.count, 0, "channel starts empty")
+	assertTrue(ch.tryReceive() == null, "tryReceive on empty returns null")
+
+	var wg = WaitGroup()
+	for i in 0 ..< 4 {
+		wg.add(1)
+		var id = i
+		var p = Thread(() -> {
+			for j in 0 ..< 25 {
+				ch.send("msg-\{id}-\{j}")
+			}
+			wg.done()
+		})
+		p.detach()
+	}
+
+	var closer = Thread(() -> {
+		wg.wait()
+		ch.close()
+	})
+	closer.detach()
+
+	var received = 0
+	while true {
+		var item = ch.receive()
+		if item == null { break }
+		received += 1
+	}
+
+	assertEqInt(received, 100, "channel received all 100 messages")
+	assertTrue(ch.isClosed, "channel is closed")
+	assertFalse(ch.send("after-close"), "send on closed channel returns false")
+}
+
+func testChannelBounded() {
+	var ch = Channel<Int>(2)
+	assertTrue(ch.trySend(10), "trySend 1")
+	assertTrue(ch.trySend(20), "trySend 2")
+	assertFalse(ch.trySend(30), "trySend 3 fails when full")
+	assertEqInt(ch.count, 2, "bounded channel count is 2")
+
+	var v1 = ch.tryReceive()
+	assertTrue(v1 != null && v1 == 10, "tryReceive 1 returns 10")
+	assertTrue(ch.trySend(30), "trySend succeeds after space freed")
+
+	ch.close()
+	var v2 = ch.receive()
+	var v3 = ch.receive()
+	var v4 = ch.receive()
+	assertTrue(v2 != null && v2 == 20, "receive 2 returns 20")
+	assertTrue(v3 != null && v3 == 30, "receive 3 returns 30")
+	assertTrue(v4 == null, "receive after drained & closed returns null")
+}
+
+func testThreadPoolWithActorAndChannel() {
+	var collected = Actor<[Int]>([])
+	var ch = Channel<Int>()
+
+	var t1 = Task<Void>.detach(() -> {
+		for i in 1 ... 50 {
+			collected.append(i)
+			ch.send(i)
+		}
+	})
+	var t2 = Task<Void>.detach(() -> {
+		for i in 51 ... 100 {
+			collected.append(i)
+			ch.send(i)
+		}
+	})
+
+	await t1
+	await t2
+	ch.close()
+
+	var sum = 0
+	while true {
+		var v = ch.receive()
+		if v == null { break }
+		sum += v
+	}
+
+	assertEqInt(collected.count, 100, "ThreadPool tasks appended 100 items to Actor")
+	assertEqInt(sum, 5050, "ThreadPool tasks sent sum 5050 through Channel")
+}
+
+func main() {
+	testActorClass()
+	testActorList()
+	testChannelUnbounded()
+	testChannelBounded()
+	testThreadPoolWithActorAndChannel()
+}
+
+main()

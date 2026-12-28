@@ -1,0 +1,12 @@
+(
+	id: "TestSuite",
+	type: "library",
+
+	dependencies: [
+		"IO",
+	],
+
+	repositories: [
+		"../../runtime",
+	],
+)

@@ -1,0 +1,3 @@
+foreign C {
+	func nira_time_now_realtime_ns() Int64
+}

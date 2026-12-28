@@ -1,0 +1,39 @@
+(
+	id: "Time",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Time.nira",
+		"source/Parse.nira",
+		"source/Format.nira",
+		"source/Monotonic/Binding.nira",
+		"source/Monotonic/Monotonic.nira",
+		"source/Unix/Binding.nira",
+		"source/Unix/Unix.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_time_shim.c",
+				],
+			),
+		),
+		macos: (
+			c: (
+				sources: [
+					"c/linux_time_shim.c",
+				],
+			),
+		),
+		windows: (
+			c: (
+				sources: [
+					"c/windows_time_shim.c",
+				],
+			),
+		),
+	),
+)

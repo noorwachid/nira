@@ -1,0 +1,125 @@
+# Cross-platform Dynamic Library Abstraction (`C.DynamicLibrary`)
+#
+# Wraps native dynamic library loading across platforms:
+#   - Linux / POSIX : dlopen, dlsym, dlclose, dlerror
+#   - macOS / Darwin: dlopen, dlsym, dlclose, dlerror
+#   - Windows Win32 : LoadLibraryW, GetProcAddress, FreeLibrary, GetLastError
+
+# ----------------------------------------------------------------------------
+# 1. API Reference
+# ----------------------------------------------------------------------------
+# enum C.DynamicLibraryFlag {
+#     lazy   # RTLD_LAZY  (defer symbol resolution until first call; ignored on Windows)
+#     now    # RTLD_NOW   (resolve all symbols on load; default on Windows)
+#     local  # RTLD_LOCAL (default; symbols not available to subsequently loaded libs)
+#     global # RTLD_GLOBAL (make symbols available globally; no-op on Windows)
+# }
+#
+# class C.DynamicLibrary {
+#     var path String         # resolved library path (empty for `current()`)
+#     var isLoaded Bool       # true while handle is open, false after `close()`
+#     var handle C.AnyPointer # underlying OS handle (void* / HMODULE), null after `close()`
+#
+#     # Opens a dynamic library. Fails with `Error` if the library cannot be loaded.
+#     # If `path` has no file extension in its filename, it is automatically resolved:
+#     #   - Linux  : "foo" -> "libfoo.so",   "./dir/foo" -> "./dir/libfoo.so"
+#     #   - macOS  : "foo" -> "libfoo.dylib","./dir/foo" -> "./dir/libfoo.dylib"
+#     #   - Windows: "foo" -> "foo.dll",     "./dir/foo" -> "./dir/foo.dll"
+#     # If `path` already includes an extension (e.g. "something.so", "foo.dll",
+#     # "libbar.so.1"), it is used as-is.
+#     create(path String, flags Flags<C.DynamicLibraryFlag> = Flags<C.DynamicLibraryFlag>())!
+#
+#     # Opens a handle to the current process executable (dlopen(NULL) / GetModuleHandleW(NULL)).
+#     static func current() C.DynamicLibrary!
+#
+#     # Resolves a library name or path using the platform naming rules above.
+#     static func resolvePath(path String) String
+#
+#     # Looks up an exported symbol; returns `null` if not found or already closed.
+#     func query(symbol String) C.AnyPointer?
+#
+#     # Unloads the library (dlclose / FreeLibrary). Idempotent; also called by `destroy`.
+#     func close()
+# }
+
+# ----------------------------------------------------------------------------
+# 2. Loading a Library & Automatic Platform Naming
+# ----------------------------------------------------------------------------
+
+# Explicit extension: used as-is on all platforms
+var explicitLib = C.DynamicLibrary("something.so") or {
+	print("failed to load explicit library: \{error.message}")
+	return
+}
+
+# Extensionless name: automatically resolved to libsomething.so / libsomething.dylib / something.dll
+var autoLib = C.DynamicLibrary("something") or {
+	print("failed to load library: \{error.message}")
+	return
+}
+
+# Inspect resolved path without loading
+var resolved = C.DynamicLibrary.resolvePath("./plugins/audio")
+print("resolved path: \{resolved}")
+
+# Load with explicit flags
+var flags = Flags<C.DynamicLibraryFlag>()
+flags.add(.now)
+flags.add(.global)
+var eagerLib = C.DynamicLibrary("something", flags) or {
+	print("failed to load with flags: \{error.message}")
+	return
+}
+eagerLib.close()
+
+# ----------------------------------------------------------------------------
+# 3. Querying Functions & Data Symbols
+# ----------------------------------------------------------------------------
+
+# Cast the returned C.AnyPointer to C.FuncPointer<Args..., ReturnType>
+var printSym = explicitLib.query("print")
+if printSym != null {
+	var printFn = printSym as C.FuncPointer<Void>
+	printFn()
+}
+
+var addSym = explicitLib.query("add")
+if addSym != null {
+	var addFn = addSym as C.FuncPointer<C.Int, C.Int, C.Int>
+	var sum = addFn(2, 3)
+}
+
+var logSym = explicitLib.query("log_message")
+if logSym != null {
+	var logFn = logSym as C.FuncPointer<C.String, Void>
+	logFn("hello from Nira")
+}
+
+# Missing symbol returns null
+var optHook = explicitLib.query("optional_hook")
+if optHook != null {
+	var hookFn = optHook as C.FuncPointer<Void>
+	hookFn()
+}
+
+# Querying a global data symbol
+var apiVerSym = explicitLib.query("api_version")
+if apiVerSym != null {
+	var apiVerPtr = apiVerSym as C.Pointer<C.Int>
+	print("api version: \{apiVerPtr.value}")
+}
+
+# ----------------------------------------------------------------------------
+# 4. Current Process Handle & Lifecycle
+# ----------------------------------------------------------------------------
+
+var selfLib = C.DynamicLibrary.current()!
+var mallocPtr = selfLib.query("malloc")
+print("self loaded: \{selfLib.isLoaded}, malloc found: \{mallocPtr != null}")
+
+# Explicit close is idempotent; `destroy` also closes automatically when released.
+# Note: Do not call queried function pointers after the library is closed.
+explicitLib.close()
+explicitLib.close()
+autoLib.close()
+selfLib.close()

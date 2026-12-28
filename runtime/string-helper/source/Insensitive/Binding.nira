@@ -1,0 +1,64 @@
+foreign C {
+	func nira_sh_kmp_find_ci(
+		hay C.Pointer<Byte>,
+		hayLen Int64,
+		pat C.Pointer<Byte>,
+		patLen Int64,
+		startPos Int64
+	) Int64
+
+	func nira_sh_kmp_find_ci_with_lps(
+		hay C.Pointer<Byte>,
+		hayLen Int64,
+		pat C.Pointer<Byte>,
+		patLen Int64,
+		lps C.AnyPointer,
+		startPos Int64
+	) Int64
+
+	func nira_sh_kmp_lps_new_ci(pat C.Pointer<Byte>, patLen Int64) C.AnyPointer
+	func nira_sh_kmp_lps_free(lps C.AnyPointer)
+
+	func nira_sh_starts_with_ci(
+		a C.Pointer<Byte>,
+		aLen Int64,
+		b C.Pointer<Byte>,
+		bLen Int64
+	) Int32
+
+	func nira_sh_ends_with_ci(
+		a C.Pointer<Byte>,
+		aLen Int64,
+		b C.Pointer<Byte>,
+		bLen Int64
+	) Int32
+
+	func nira_sh_compare_ci(
+		a C.Pointer<Byte>,
+		aLen Int64,
+		b C.Pointer<Byte>,
+		bLen Int64
+	) Int64
+
+	func nira_sh_replace_ci(
+		hay C.Pointer<Byte>,
+		hayLen Int64,
+		pat C.Pointer<Byte>,
+		patLen Int64,
+		rep C.Pointer<Byte>,
+		repLen Int64,
+		outLen C.Pointer<Int64>
+	) C.Pointer<Byte>
+
+	func nira_sh_replace_all_ci(
+		hay C.Pointer<Byte>,
+		hayLen Int64,
+		pat C.Pointer<Byte>,
+		patLen Int64,
+		rep C.Pointer<Byte>,
+		repLen Int64,
+		outLen C.Pointer<Int64>
+	) C.Pointer<Byte>
+
+	func nira_sh_free(ptr C.AnyPointer)
+}

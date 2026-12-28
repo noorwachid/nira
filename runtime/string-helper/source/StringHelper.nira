@@ -1,0 +1,118 @@
+func _isWhitespace(b Byte) Bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == (11 as Byte) || b == (12 as Byte)
+}
+
+func toUpperCase(input String) String {
+	if input.count == 0 {
+		return ""
+	}
+	var buf = ByteBuffer(input.count)
+	nira_sh_to_upper(C.stringToPointer(input), input.count as Int64, C.byteBufferToPointer(buf))
+	return C.pointerToString(C.byteBufferToPointer(buf), input.count)
+}
+
+func toLowerCase(input String) String {
+	if input.count == 0 {
+		return ""
+	}
+	var buf = ByteBuffer(input.count)
+	nira_sh_to_lower(C.stringToPointer(input), input.count as Int64, C.byteBufferToPointer(buf))
+	return C.pointerToString(C.byteBufferToPointer(buf), input.count)
+}
+
+func join(input [String], delimiter String) String {
+	if input.count == 0 {
+		return ""
+	}
+	if input.count == 1 {
+		return input[0]
+	}
+	var out = ""
+	var i = 0
+	while i < input.count {
+		if i > 0 {
+			out.append(delimiter)
+		}
+		out.append(input[i])
+		i += 1
+	}
+	return out
+}
+
+func split(input String, delimiter String) [String] {
+	var parts [String] = []
+	if delimiter.count == 0 {
+		var i = 0
+		while i < input.count {
+			parts.append(input.slice(i, 1))
+			i += 1
+		}
+		return parts
+	}
+
+	var rest = input
+	while true {
+		var idx = rest.find(delimiter)
+		if idx < 0 {
+			parts.append(rest)
+			break
+		}
+		parts.append(rest.slice(0, idx))
+		var nextStart = idx + delimiter.count
+		rest = rest.slice(nextStart, rest.count - nextStart)
+	}
+	return parts
+}
+
+func repeat(input String, amount Int) String {
+	if amount <= 0 || input.count == 0 {
+		return ""
+	}
+	if amount == 1 {
+		return input
+	}
+	var out = ""
+	var i = 0
+	while i < amount {
+		out.append(input)
+		i += 1
+	}
+	return out
+}
+
+func trimStart(input String) String {
+	var start = 0
+	while start < input.count && _isWhitespace(input[start]) {
+		start += 1
+	}
+	if start == 0 {
+		return input
+	}
+	return input.slice(start, input.count - start)
+}
+
+func trimEnd(input String) String {
+	var end = input.count
+	while end > 0 && _isWhitespace(input[end - 1]) {
+		end -= 1
+	}
+	if end == input.count {
+		return input
+	}
+	return input.slice(0, end)
+}
+
+func trim(input String) String {
+	var start = 0
+	while start < input.count && _isWhitespace(input[start]) {
+		start += 1
+	}
+	var end = input.count
+	while end > start && _isWhitespace(input[end - 1]) {
+		end -= 1
+	}
+	if start == 0 && end == input.count {
+		return input
+	}
+	return input.slice(start, end - start)
+}

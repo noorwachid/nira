@@ -1,0 +1,159 @@
+import TestSuite
+
+@Attribute
+struct Between {
+	var min Int
+	var max Int
+
+	create(min Int, max Int) {
+		self.min = min
+		self.max = max
+	}
+}
+
+@Attribute
+class Tag {
+	var label String
+
+	create(label String) {
+		self.label = label
+	}
+}
+
+@Tag("struct_abc")
+struct ABC {
+	@Between(30, 200)
+	var a Int
+
+	var b Float
+	var c String
+	var _hidden Int
+
+	create(a Int = 10, b Float = 2.5, c String = "init") {
+		self.a = a
+		self.b = b
+		self.c = c
+		self._hidden = 99
+	}
+
+	func sumWith(x Int) Int {
+		return self.a + x
+	}
+}
+
+@Tag("enemy_class")
+class Enemy {
+	var hp Int
+	var name String
+
+	var isAlive Bool {
+		get { return self.hp > 0 }
+	}
+
+	create(hp Int = 100, name String = "Goblin") {
+		self.hp = hp
+		self.name = name
+	}
+
+	func takeDamage(amount Int) Int {
+		self.hp -= amount
+		return self.hp
+	}
+}
+
+enum Color {
+	red,
+	green,
+	blue,
+}
+
+func main() {
+	# 1. MirrorType<T>()
+	var t = MirrorType<ABC>()
+	assertEqString(t.symbol, "ABC", "MirrorType symbol")
+	assertTrue(t.kind == MirrorTypeKind.struct, "MirrorType kind struct")
+	assertEqInt(t.attributes.count, 1, "ABC has 1 type attribute")
+	if t.attributes[0] is Tag {
+		assertEqString((t.attributes[0] as Tag).label, "struct_abc", "ABC Tag label")
+	} else {
+		assertTrue(false, "ABC attribute should be Tag")
+	}
+
+	# 2. MirrorValue on struct + attributes + fields + visibility
+	var y = ABC(50, 1.5, "hello")
+	var v = MirrorValue(y)
+	assertEqInt(v.fields.count, 4, "ABC has 4 fields")
+
+	var sawA = false
+	var sawBetween = false
+	var sawHidden = false
+	for field in v.fields {
+		if field.symbol == "a" {
+			sawA = true
+			assertTrue(field.isPublic, "a is public")
+			assertTrue(field.value is Int, "a value is Int")
+			assertEqInt(field.value as Int, 50, "a value == 50")
+			for attr in field.attributes {
+				if attr is Between {
+					sawBetween = true
+					var bw = attr as Between
+					assertEqInt(bw.min, 30, "Between.min")
+					assertEqInt(bw.max, 200, "Between.max")
+				}
+			}
+		} else if field.symbol == "_hidden" {
+			sawHidden = true
+			assertFalse(field.isPublic, "_hidden is not public")
+		}
+	}
+	assertTrue(sawA, "saw field a")
+	assertTrue(sawBetween, "saw Between attribute")
+	assertTrue(sawHidden, "saw _hidden field")
+
+	# 3. Dynamic Mirror.findType + create + get + set + call on class
+	var enemyTypeOpt = Mirror.findType("Enemy")
+	assertTrue(enemyTypeOpt != null, "Mirror.findType('Enemy') found")
+	var enemyType = enemyTypeOpt as MirrorTypeInfo
+	assertTrue(enemyType.kind == MirrorTypeKind.class, "Enemy kind class")
+
+	var createdAny = enemyType.create([80, "Orc"]) or {
+		assertTrue(false, "Enemy create failed")
+		return
+	}
+	assertTrue(createdAny is Enemy, "created instance is Enemy")
+	var enemyObj = createdAny as Enemy
+	assertEqInt(enemyObj.hp, 80, "created Enemy hp")
+	assertEqString(enemyObj.name, "Orc", "created Enemy name")
+
+	var ev = MirrorValue(enemyObj)
+	ev.set("hp", 120) or {
+		assertTrue(false, "Enemy set hp failed")
+	}
+	assertEqInt(enemyObj.hp, 120, "Enemy hp mutated in-place via MirrorValue.set")
+
+	var aliveVal = ev.get("isAlive") or {
+		assertTrue(false, "Enemy get isAlive failed")
+		return
+	}
+	assertTrue(aliveVal as Bool, "isAlive property getter")
+
+	var dmgRes = ev.call("takeDamage", [25]) or {
+		assertTrue(false, "Enemy call takeDamage failed")
+		return
+	}
+	assertEqInt(dmgRes as Int, 95, "takeDamage returned 95")
+	assertEqInt(enemyObj.hp, 95, "Enemy hp updated by takeDamage")
+
+	# 4. Read-only property set fails with error
+	var roFailed = false
+	ev.set("isAlive", false) or {
+		roFailed = true
+	}
+	assertTrue(roFailed, "setting read-only property fails")
+
+	# 5. Enum reflection
+	var colorType = MirrorType<Color>()
+	assertTrue(colorType.kind == MirrorTypeKind.enum, "Color kind enum")
+	assertEqInt(colorType.enumCases.count, 3, "Color has 3 enum cases")
+	assertEqString(colorType.enumCases[0].symbol, "red", "Color case 0")
+}

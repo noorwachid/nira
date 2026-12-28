@@ -1,0 +1,47 @@
+(
+	id: "IO",
+	type: "library",
+
+	dependencies: [
+		"Conv",
+	],
+
+	sources: [
+		"source/Binding.nira",
+		"source/Stream.nira",
+		"source/Stdio.nira",
+		"source/StdioSync.nira",
+		"source/Stderr.nira",
+		"source/StderrSync.nira",
+		"source/Process.nira",
+		"source/Signal.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_io_shim.c",
+				],
+			),
+		),
+		macos: (
+			c: (
+				sources: [
+					"c/linux_io_shim.c",
+				],
+			),
+		),
+		windows: (
+			c: (
+				sources: [
+					"c/windows_io_shim.c",
+				],
+			),
+		),
+	),
+
+	repositories: [
+		"..",
+	],
+)

@@ -1,0 +1,12 @@
+foreign C {
+	func nira_random_seed(state32 C.Pointer<Byte>, seed UInt64)
+	func nira_random_seed_entropy(state32 C.Pointer<Byte>)
+	func nira_random_next_u64(state32 C.Pointer<Byte>) UInt64
+	func nira_random_between_u64(state32 C.Pointer<Byte>, bound UInt64) UInt64
+	func nira_random_next_bytes(state32 C.Pointer<Byte>, out C.Pointer<Byte>, len Int64)
+
+	func nira_random_global_seed(seed UInt64)
+	func nira_random_global_next_u64() UInt64
+	func nira_random_global_between_u64(bound UInt64) UInt64
+	func nira_random_global_next_bytes(out C.Pointer<Byte>, len Int64)
+}

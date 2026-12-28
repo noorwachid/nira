@@ -1,0 +1,20 @@
+foreign C {
+	func nira_disk_exists(path C.Pointer<Byte>) Int32
+	func nira_disk_is_file(path C.Pointer<Byte>) Int32
+	func nira_disk_is_dir(path C.Pointer<Byte>) Int32
+	func nira_disk_is_executable(path C.Pointer<Byte>) Int32
+	func nira_disk_file_size(path C.Pointer<Byte>) Int64
+	func nira_disk_modified_time(path C.Pointer<Byte>) Int64
+	func nira_disk_read_file(path C.Pointer<Byte>, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_disk_free(ptr C.AnyPointer)
+	func nira_disk_write_file(path C.Pointer<Byte>, data C.Pointer<Byte>, len Int64) Int32
+	func nira_disk_remove_file(path C.Pointer<Byte>) Int32
+	func nira_disk_rename(oldPath C.Pointer<Byte>, newPath C.Pointer<Byte>) Int32
+	func nira_disk_create_dir(path C.Pointer<Byte>) Int32
+	func nira_disk_remove_dir(path C.Pointer<Byte>) Int32
+	func nira_disk_get_cwd(buf C.Pointer<Byte>, maxLen Int32) Int32
+	func nira_disk_set_cwd(path C.Pointer<Byte>) Int32
+	func nira_disk_dir_open(path C.Pointer<Byte>) C.AnyPointer
+	func nira_disk_dir_next(handle C.AnyPointer, nameBuf C.Pointer<Byte>, maxLen Int32) Int32
+	func nira_disk_dir_close(handle C.AnyPointer)
+}

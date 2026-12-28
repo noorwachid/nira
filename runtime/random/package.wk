@@ -1,0 +1,42 @@
+(
+	id: "Random",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Random.nira",
+	],
+
+	c: (
+		sources: [
+			"c/random_shim.c",
+		],
+	),
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_random_shim.c",
+				],
+			),
+		),
+		macos: (
+			c: (
+				sources: [
+					"c/macos_random_shim.c",
+				],
+			),
+		),
+		windows: (
+			c: (
+				sources: [
+					"c/windows_random_shim.c",
+				],
+				libraries: [
+					"bcrypt",
+				],
+			),
+		),
+	),
+)

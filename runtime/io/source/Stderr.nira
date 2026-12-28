@@ -1,0 +1,3 @@
+func writeError(data [Byte]) Task<Int> {
+	return await IO.writeHandle(nira_io_stderr_handle() as Int, data)!
+}

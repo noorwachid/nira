@@ -1,0 +1,9 @@
+var value Int|String = 0
+
+if value is Int {
+	print("value is Int: \{value + 1}")
+}
+
+if value is String {
+	print("value is String: \{value}")
+}

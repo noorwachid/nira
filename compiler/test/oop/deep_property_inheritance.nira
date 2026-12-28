@@ -1,0 +1,96 @@
+import TestSuite
+
+open class Base {
+	var _val Int
+	var _tag String
+
+	create(val Int, tag String) {
+		self._val = val
+		self._tag = tag
+	}
+
+	var prop Int {
+		get {
+			return self._val
+		}
+		set {
+			self._val = value
+		}
+	}
+
+	var tag String {
+		get {
+			return self._tag
+		}
+		set {
+			self._tag = value
+		}
+	}
+
+	var readOnly Int {
+		get {
+			return self._val * 10
+		}
+	}
+}
+
+open class Mid1: Base {
+	create(val Int, tag String) {
+		base(val, tag)
+	}
+}
+
+open class Mid2: Mid1 {
+	create(val Int, tag String) {
+		base(val, tag)
+	}
+}
+
+class Leaf: Mid2 {
+	create(val Int, tag String) {
+		base(val, tag)
+	}
+
+	func bump(delta Int) {
+		self.prop = self.prop + delta
+	}
+
+	func rename(newTag String) {
+		self.tag = newTag
+	}
+}
+
+func main() {
+	var leaf = Leaf(10, "init")
+	assertEqInt(leaf.prop, 10, "deep inherited property get on leaf")
+	assertEqInt(leaf.readOnly, 100, "deep inherited readOnly get on leaf")
+	assertEqString(leaf.tag, "init", "deep inherited string property get on leaf")
+
+	leaf.prop = 25
+	assertEqInt(leaf.prop, 25, "deep inherited property set on leaf")
+	assertEqInt(leaf.readOnly, 250, "deep inherited readOnly reflects set")
+
+	leaf.tag = "updated"
+	assertEqString(leaf.tag, "updated", "deep inherited string property set on leaf")
+
+	leaf.bump(5)
+	assertEqInt(leaf.prop, 30, "deep inherited property get/set via self in leaf")
+
+	leaf.rename("final")
+	assertEqString(leaf.tag, "final", "deep inherited string property set via self in leaf")
+
+	var asBase Base = leaf
+	assertEqInt(asBase.prop, 30, "deep inherited property get via base ref")
+	asBase.prop = 42
+	assertEqInt(leaf.prop, 42, "deep inherited property set via base ref")
+
+	var act Actor<Leaf> = Actor<Leaf>(Leaf(7, "act"))
+	assertEqInt(act.prop, 7, "deep inherited property get via Actor")
+	act.prop = 99
+	assertEqInt(act.prop, 99, "deep inherited property set via Actor")
+	assertEqString(act.tag, "act", "deep inherited string property get via Actor")
+	act.tag = "act2"
+	assertEqString(act.tag, "act2", "deep inherited string property set via Actor")
+}
+
+main()

@@ -1,0 +1,29 @@
+import Crypto
+
+func _bytesPtr(b [Byte]) C.Pointer<Byte> {
+	return if b.count > 0: C.bytesToPointer(b) else: null
+}
+
+func _lastErr() String {
+	return C.zPointerToString(nira_crypto_last_error())
+}
+
+func sha256(password [Byte], salt [Byte], iterations Int, keyLen Int) [Byte]! {
+	if keyLen <= 0 {
+		return CryptoError("keyLen must be > 0")
+	}
+	var buf = ByteBuffer(keyLen)
+	var rc = nira_crypto_pbkdf2_sha256(
+		_bytesPtr(password),
+		password.count as Int64,
+		_bytesPtr(salt),
+		salt.count as Int64,
+		iterations as Int32,
+		keyLen as Int64,
+		C.byteBufferToPointer(buf)
+	)
+	if rc != (0 as Int32) {
+		return CryptoError(_lastErr())
+	}
+	return C.pointerToBytes(C.byteBufferToPointer(buf), keyLen)
+}

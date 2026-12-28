@@ -1,0 +1,14 @@
+var x Float
+# the default initialization value is 0.0
+
+x = 1.0
+x = 1'000.0
+x = 1'000'000.0
+
+Float.infinity
+Float.nan
+Float.epsilon
+Float.minValue
+Float.maxValue
+Float.minSafeIntValue
+Float.maxSafeIntValue

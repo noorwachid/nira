@@ -1,0 +1,18 @@
+open class A {
+	create() {
+	}
+
+	open func a() {
+		print("from a")
+	}
+}
+
+class B: A {
+	override func a() {
+		base.a()
+		print("b")
+	}
+}
+
+var b = B()
+b.a()

@@ -1,0 +1,28 @@
+# function definition
+
+func noReturn() {
+	print("hello")
+}
+
+func withParam(a Int, b Int) {
+	print("= \{a + b}")
+}
+
+func withParamDefaultValue(a Int, b Int = 10) {
+}
+
+func withReturn() Int {
+	return 10
+}
+
+func withParamAndReturn(a Int, b Int) Int {
+	return a + b
+}
+
+# function call
+
+noReturn()
+withParam(1, 2)
+withParamDefaultValue(1)
+var x = withReturn()
+var y = withParamAndReturn(1, 2)

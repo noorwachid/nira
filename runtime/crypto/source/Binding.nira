@@ -1,0 +1,6 @@
+foreign C {
+	func nira_crypto_last_error() C.Pointer<Byte>
+	func nira_crypto_random_bytes(out C.Pointer<Byte>, len Int64) Int32
+	func nira_crypto_constant_time_equal(a C.Pointer<Byte>, b C.Pointer<Byte>, len Int64) Int32
+	func nira_crypto_free(ptr C.AnyPointer)
+}

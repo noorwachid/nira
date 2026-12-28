@@ -1,0 +1,231 @@
+import Disk
+import Disk.Sync
+import Parser
+
+func analyzeModuleWithDiagnostics(
+	files [ModuleSourceInput],
+	baseDir String = "",
+	stopStage AstStage = AstStage.refCount,
+	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null,
+	moduleFiles [ModuleSourceInput] = [],
+	buildEnv BuildEnvironment? = null
+) ModuleAnalysisResult {
+	var result = ModuleAnalysisResult()
+
+	var rootFiles [ModuleSourceInput] = []
+	var rootAsts [Node] = []
+	var rootPaths [String] = []
+	var allModules [ModuleSourceInput] = []
+
+	for f in files {
+		if f.root == null { continue }
+		if f.modulePath.count > 0 {
+			allModules.append(f)
+		} else {
+			rootFiles.append(f)
+			rootAsts.append(f.root)
+			rootPaths.append(f.filePath)
+		}
+	}
+	for mf in moduleFiles {
+		if mf.root != null {
+			allModules.append(mf)
+		}
+	}
+
+	result.files = rootFiles
+	if rootAsts.count == 0 && allModules.count == 0 { return result }
+
+	var ctx = AnalyzerContext(buildEnv)
+
+	# Register all preloaded modules without crawling the filesystem
+	registerPreloadedModules(ctx, allModules)
+	if stopStage == AstStage.parse || stopStage == AstStage.all {
+		if stageCb != null {
+			stageCb("parse", rootFiles, collectImportedFiles(ctx))
+		}
+		if stopStage == AstStage.parse {
+			result.importedFiles = collectImportedFiles(ctx)
+			ctx.cleanup()
+			return result
+		}
+	}
+
+	# Pass 0: Lower syntax sugar (tuple unpacking, etc.)
+	var syntaxPass = PassLowerSyntax(ctx)
+	for m in ctx.loadedModules {
+		syntaxPass.runFiles(m.astRoots, m.filePaths)
+	}
+	syntaxPass.runFiles(rootAsts, rootPaths)
+
+	# Pass 1: Predeclare symbols across all modules, then resolve & desugar per file
+	var resolvePass = PassResolve(ctx)
+	for m in ctx.loadedModules {
+		resolvePass.predeclareModuleFiles(m.scope, m.path, m.astRoots, m.filePaths)
+	}
+	var emptyMod [String] = []
+	resolvePass.predeclareModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths)
+
+	for m in ctx.loadedModules {
+		resolvePass.resolveModuleFiles(m.scope, m.path, m.astRoots, m.filePaths)
+	}
+	resolvePass.resolveModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths)
+	if stopStage == AstStage.resolve || stopStage == AstStage.all {
+		if stageCb != null {
+			stageCb("resolve", rootFiles, collectImportedFiles(ctx))
+		}
+		if stopStage == AstStage.resolve {
+			result.importedFiles = collectImportedFiles(ctx)
+			result.errors = ctx.errors
+			ctx.cleanup()
+			return result
+		}
+	}
+
+	# Pass 2: Populate signatures across all modules, then typecheck dependencies first, then root module
+	var typePass = PassTypeCheck(ctx)
+	for m in ctx.loadedModules {
+		typePass.populateModuleSignatures(m.scope, m.astRoots)
+	}
+	typePass.populateModuleSignatures(ctx.rootScope, rootAsts)
+
+	for m in ctx.loadedModules {
+		typePass.checkModuleFiles(m.scope, m.astRoots, m.filePaths)
+	}
+	typePass.checkModuleFiles(ctx.rootScope, rootAsts, rootPaths)
+
+	var matDecls = typePass.getMaterializedTopDecls()
+	if matDecls.count > 0 {
+		if rootAsts.count > 0 && rootAsts[0] is Source {
+			var mainSrc = rootAsts[0] as Source
+			for md in matDecls {
+				mainSrc.body.append(md)
+			}
+		} else if ctx.loadedModules.count > 0 && ctx.loadedModules[0].astRoots.count > 0 && ctx.loadedModules[0].astRoots[0] is Source {
+			var modSrc = ctx.loadedModules[0].astRoots[0] as Source
+			for md in matDecls {
+				modSrc.body.append(md)
+			}
+		}
+	}
+	if stopStage == AstStage.typeCheck || stopStage == AstStage.all {
+		if stageCb != null {
+			stageCb("typecheck", rootFiles, collectImportedFiles(ctx))
+		}
+		if stopStage == AstStage.typeCheck {
+			result.importedFiles = collectImportedFiles(ctx)
+			result.errors = ctx.errors
+			ctx.cleanup()
+			return result
+		}
+	}
+
+	# Pass 3 & 4: Lower closures, coroutines, and insert RefAdd / RefRemove
+	if ctx.errors.count == 0 {
+		var closurePass = PassLowerClosure(ctx)
+		for m in ctx.loadedModules {
+			var prefix = ""
+			for seg in m.path {
+				if prefix.count > 0 { prefix.append("_") }
+				prefix.append(seg)
+			}
+			closurePass.runFiles(m.astRoots, prefix)
+		}
+		closurePass.runFiles(rootAsts, "_root_")
+		if stopStage == AstStage.closure || stopStage == AstStage.all {
+			if stageCb != null {
+				stageCb("closure", rootFiles, collectImportedFiles(ctx))
+			}
+			if stopStage == AstStage.closure {
+				result.importedFiles = collectImportedFiles(ctx)
+				result.errors = ctx.errors
+				ctx.cleanup()
+				return result
+			}
+		}
+
+		var coroutinePass = PassLowerCoroutine(ctx)
+		for m in ctx.loadedModules {
+			coroutinePass.runFiles(m.astRoots)
+		}
+		coroutinePass.runFiles(rootAsts)
+		if coroutinePass.generatedClasses.count > 0 {
+			if rootAsts.count > 0 && rootAsts[0] is Source {
+				var mainSrc2 = rootAsts[0] as Source
+				for gc in coroutinePass.generatedClasses {
+					mainSrc2.body.append(gc)
+				}
+			} else if ctx.loadedModules.count > 0 && ctx.loadedModules[0].astRoots.count > 0 && ctx.loadedModules[0].astRoots[0] is Source {
+				var modSrc2 = ctx.loadedModules[0].astRoots[0] as Source
+				for gc in coroutinePass.generatedClasses {
+					modSrc2.body.append(gc)
+				}
+			}
+		}
+
+		var rcPass = PassRefCount(ctx)
+		for m in ctx.loadedModules {
+			rcPass.runFiles(m.astRoots)
+		}
+		rcPass.runFiles(rootAsts)
+
+		var escapePass = PassEscape(ctx)
+		for m in ctx.loadedModules {
+			escapePass.runFiles(m.astRoots)
+		}
+		escapePass.runFiles(rootAsts)
+
+		if stopStage == AstStage.refCount || stopStage == AstStage.all {
+			if stageCb != null {
+				stageCb("refcount", rootFiles, collectImportedFiles(ctx))
+			}
+		}
+	}
+
+	result.importedFiles = collectImportedFiles(ctx)
+	result.errors = ctx.errors
+	ctx.cleanup()
+	return result
+}
+
+func analyzeWithDiagnostics(
+	node Node?,
+	sourcePath String = "",
+	stopStage AstStage = AstStage.refCount,
+	stageCb ((String, [ModuleSourceInput], [ModuleSourceInput]) -> Void)? = null,
+	moduleFiles [ModuleSourceInput] = []
+) AnalysisResult {
+	var result = AnalysisResult()
+	result.root = node
+	if node == null { return result }
+
+	var baseDir = ""
+	if sourcePath.count > 0 {
+		if Disk.Sync.isDirectory(sourcePath) {
+			var end = sourcePath.count
+			while end > 1 && (sourcePath[end - 1] == '/' || sourcePath[end - 1] == '\\') {
+				end -= 1
+			}
+			baseDir = sourcePath.slice(0, end)
+		} else {
+			baseDir = Disk.getDirectory(sourcePath)
+		}
+	}
+
+	var inputs [ModuleSourceInput] = [ModuleSourceInput(sourcePath, node, [])]
+	var modRes = analyzeModuleWithDiagnostics(inputs, baseDir, stopStage, stageCb, moduleFiles)
+	if modRes.files.count > 0 {
+		result.root = modRes.files[0].root
+	}
+	result.importedFiles = modRes.importedFiles
+	result.errors = modRes.errors
+	return result
+}
+
+func analyze(node Node?) Node? {
+	var result = analyzeWithDiagnostics(node)
+	for e in result.errors {
+		print("[SemanticError] \{e.range.start.line + 1},\{e.range.start.column + 1}-\{e.range.end.line + 1},\{e.range.end.column + 1}: \{e.message}")
+	}
+	return result.root
+}

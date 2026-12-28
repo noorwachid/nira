@@ -1,0 +1,6 @@
+var x = 10
+var y = switch x {
+	case 1, 2, 3: "small"
+	case 4, 5: "medium"
+	case: "large"
+}

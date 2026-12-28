@@ -1,0 +1,178 @@
+# Multithreading primitives in Nira:
+# - Thread: OS thread with join(), detach(), Thread.sleep(ms), Thread.yield(), Thread.maxConcurrency (Int)
+# - Atomic<T>: lock-free atomic operations (value, load, store, add, sub, swap, compareExchange)
+# - Mutex: mutual exclusion lock (lock, tryLock, unlock, withLock)
+# - ConditionVariable: thread signaling (wait, waitTimeout, signal, broadcast)
+# - RwLock: multiple-reader / single-writer lock (readLock, tryReadLock, writeLock, tryWriteLock, unlock)
+# - Semaphore: counting semaphore (acquire, tryAcquire, release)
+# - WaitGroup: wait for a group of threads to finish (add, done, wait)
+# - Barrier: synchronize N threads at a rendezvous point (wait)
+# - Actor<T>: synchronized wrapper around a class, struct, or collection T;
+#   automatically locks on every method call and field/property read/write,
+#   and provides withLock((val T) -> Void) for atomic multi-step updates.
+# - Channel<T>: thread-safe MPMC queue (unbounded Channel<T>() or bounded Channel<T>(capacity))
+#   with send, trySend, receive, tryReceive, close, isClosed, count.
+
+# 1. Mutex + WaitGroup
+var mu = Mutex()
+var wg = WaitGroup()
+var sharedList [Int] = []
+
+for i in 0 ..< 4 {
+	wg.add(1)
+	var idx = i
+	var t = Thread(() -> {
+		mu.withLock(() -> {
+			sharedList.append(idx)
+		})
+		wg.done()
+	})
+	t.detach()
+}
+wg.wait()
+print("collected \{sharedList.count} items")
+
+# 2. ConditionVariable (producer / consumer)
+var qMu = Mutex()
+var qCv = ConditionVariable()
+var ready = false
+var payload = 0
+
+var consumer = Thread(() -> {
+	qMu.lock()
+	while !ready {
+		qCv.wait(qMu)
+	}
+	print("received payload: \{payload}")
+	qMu.unlock()
+})
+
+var producer = Thread(() -> {
+	Thread.sleep(10)
+	qMu.lock()
+	payload = 42
+	ready = true
+	qCv.signal()
+	qMu.unlock()
+})
+
+producer.join()
+consumer.join()
+
+# 3. Atomic<T> swap and compareExchange
+var atom = Atomic<Int32>(10 as Int32)
+var prev = atom.swap(20 as Int32)
+var swapped = atom.compareExchange(20 as Int32, 30 as Int32)
+print("prev=\{prev}, swapped=\{swapped}, current=\{atom.load()}")
+
+# 4. RwLock
+var rw = RwLock()
+rw.writeLock()
+# mutate shared state
+rw.unlock()
+
+rw.readLock()
+# concurrent read access
+rw.unlock()
+
+# 5. Semaphore (limit concurrency)
+var sem = Semaphore(2)
+sem.acquire()
+# critical section with at most 2 concurrent holders
+sem.release()
+
+# 6. Barrier
+var bar = Barrier(2)
+var b1 = Thread(() -> {
+	var isLeader = bar.wait()
+	if isLeader { print("thread 1 was barrier leader") }
+})
+var b2 = Thread(() -> {
+	var isLeader = bar.wait()
+	if isLeader { print("thread 2 was barrier leader") }
+})
+b1.join()
+b2.join()
+
+# 7. Actor<T> (automatic per-method & per-field/property synchronization)
+# Use Actor<T> when multiple Thread / Task.detach workers share mutable state.
+# Every method call, field read/write, and property access on the Actor<T>
+# automatically acquires and releases an internal mutex.
+# Note: compound operations (like a.count += 1) acquire the lock for read and
+# write separately; use a method on T or actor.withLock((v) -> { ... }) for
+# atomic multi-step transactions.
+class ScanState {
+	var files [String]
+	var scannedCount Int
+
+	create() {
+		self.files = []
+		self.scannedCount = 0
+	}
+
+	func addFile(path String) {
+		self.files.append(path)
+		self.scannedCount += 1
+	}
+}
+
+var state = Actor<ScanState>(ScanState())
+var actorWg = WaitGroup()
+for i in 0 ..< 4 {
+	actorWg.add(1)
+	var workerId = i
+	var wt = Thread(() -> {
+		state.addFile("/tmp/file-\{workerId}.txt")
+		actorWg.done()
+	})
+	wt.detach()
+}
+actorWg.wait()
+print("actor scanned \{state.scannedCount} files")
+
+state.withLock((s) -> {
+	# atomic multi-step read/update while holding the actor lock
+	if s.scannedCount > 0 {
+		print("first file: \{s.files[0]}")
+	}
+})
+
+# Actor<[String]> also works directly on collections:
+var sharedResults = Actor<[String]>([])
+sharedResults.append("entry-1")
+print("results count: \{sharedResults.count}")
+
+# 8. Channel<T> (thread-safe producer / consumer & work-queue messaging)
+# - Channel<T>() creates an unbounded channel.
+# - Channel<T>(capacity) creates a bounded channel with backpressure when full.
+# - send(v) / trySend(v) return false if closed (trySend also returns false if full).
+# - receive() blocks until a value is available or the channel is closed & empty (returns null).
+# - tryReceive() returns null immediately if empty.
+# - close() wakes all waiting senders and receivers.
+var dirQueue = Channel<String>()
+var fileStream = Channel<String>()
+var pendingDirs = Atomic<Int32>(1 as Int32)
+
+dirQueue.send("/root/dir")
+
+# Example: ThreadPool workers scanning directories and streaming results immediately
+var w1 = Task<Void>.detach(() -> {
+	while true {
+		var dir = dirQueue.receive()
+		if dir == null { break }
+		# ... list dir entries, send child dirs to dirQueue (incrementing pendingDirs),
+		# and send discovered files to fileStream as fast as they are found:
+		fileStream.send("\{dir}/example.txt")
+		if pendingDirs.sub(1 as Int32) == 0 {
+			dirQueue.close()
+			fileStream.close()
+		}
+	}
+})
+
+while true {
+	var file = fileStream.receive()
+	if file == null { break }
+	print("discovered: \{file}")
+}
+await w1

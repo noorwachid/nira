@@ -1,0 +1,324 @@
+import Disk
+import Disk.Sync
+import Nira.Platform
+import Nira.Parser
+import Nira.Analyzer
+import Nira.Package
+
+class LspPkgContext {
+	var pkgDir String
+	var sourceSpecs [SourceFileSpec]
+	var searchRepos [String]
+	var vendorCache [String: String]
+
+	create() {
+		self.pkgDir = ""
+		self.sourceSpecs = []
+		self.searchRepos = []
+		self.vendorCache = [:]
+	}
+}
+
+class LspAnalyzedDoc {
+	var sources [Source]
+	var sourcePaths [String]
+	var errors [SemanticError]
+
+	create(sources [Source], sourcePaths [String], errors [SemanticError]) {
+		self.sources = sources
+		self.sourcePaths = sourcePaths
+		self.errors = errors
+	}
+}
+
+func lspStringToBytes(s String) [Byte] {
+	var out [Byte] = []
+	var i = 0
+	while i < s.count {
+		out.append(s[i])
+		i += 1
+	}
+	return out
+}
+
+func _findNearestPackageWk(startDir String) (pkgDir String, wkPath String) {
+	var cur = startDir
+	var depth = 0
+	while cur.count > 0 && depth < 16 {
+		var cand = joinPackagePath(cur, "package.wk")
+		if Disk.Sync.isFile(cand) {
+			return (pkgDir: cur, wkPath: cand)
+		}
+		var parent = Disk.getDirectory(cur)
+		if parent.count == 0 || parent == cur { break }
+		cur = parent
+		depth += 1
+	}
+	return (pkgDir: "", wkPath: "")
+}
+
+func _resolveDepsRecursive(
+	manifest PackageManifest,
+	searchRepos [String],
+	visited [String: Bool],
+	vendorCache [String: String],
+	out LspPkgContext
+) [String: String] {
+	var cache = vendorCache
+	for depId in manifest.dependencies {
+		if visited.has(depId) { continue }
+		visited[depId] = true
+
+		var depDir = ""
+		if cache.has(depId) {
+			var cachedDir = cache[depId]
+			if Disk.Sync.isFile(joinPackagePath(cachedDir, "package.wk")) {
+				depDir = cachedDir
+			}
+		}
+		if depDir.count == 0 {
+			cache = scanRepositoriesForVendors(searchRepos, cache)
+			if cache.has(depId) {
+				depDir = cache[depId]
+			}
+		}
+		if depDir.count == 0 { continue }
+
+		var depWk = joinPackagePath(depDir, "package.wk")
+		var depManifest = parsePackageWkFile(depWk, depDir) or {
+			continue
+		}
+		var subRepos [String] = []
+		for r in searchRepos { subRepos.append(r) }
+		for r in depManifest.repositories {
+			subRepos.append(joinPackagePath(depDir, r))
+		}
+		cache = _resolveDepsRecursive(depManifest, subRepos, visited, cache, out)
+		for pf in collectPackageSourceFiles(depManifest) {
+			out.sourceSpecs.append(SourceFileSpec(pf.filePath, pf.modulePath))
+		}
+	}
+	return cache
+}
+
+func _collectAstImportNames(root Node?) [String] {
+	var out [String] = []
+	if root == null || !(root is Source) { return out }
+	var src = root as Source
+	for stmt in src.body {
+		if stmt is Import {
+			var imp = stmt as Import
+			if imp.path.count > 0 {
+				var full = ""
+				var i = 0
+				while i < imp.path.count {
+					if i > 0 { full.append(".") }
+					full.append(imp.path[i])
+					i += 1
+				}
+				out.append(full)
+				out.append(imp.path[0])
+			}
+		}
+	}
+	return out
+}
+
+func lspResolvePackageContext(filePath String, rootDir String) LspPkgContext {
+	var out = LspPkgContext()
+	var startDir = if filePath.count > 0: Disk.getDirectory(filePath) else: rootDir
+	if startDir.count == 0 { startDir = rootDir }
+
+	var found = if startDir.count > 0: _findNearestPackageWk(startDir) else: (pkgDir: "", wkPath: "")
+	if found.wkPath.count == 0 && rootDir.count > 0 && rootDir != startDir {
+		found = _findNearestPackageWk(rootDir)
+	}
+
+	var platform = createPlatform()
+	if found.wkPath.count == 0 {
+		out.pkgDir = startDir
+		for dr in platform.getDefaultRuntimeRepositories() {
+			out.searchRepos.append(dr)
+		}
+		out.vendorCache = scanRepositoriesForVendors(out.searchRepos, [:])
+		return out
+	}
+
+	out.pkgDir = found.pkgDir
+	var manifest = parsePackageWkFile(found.wkPath, found.pkgDir) or {
+		for dr in platform.getDefaultRuntimeRepositories() {
+			out.searchRepos.append(dr)
+		}
+		out.vendorCache = scanRepositoriesForVendors(out.searchRepos, [:])
+		return out
+	}
+
+	var searchRepos [String] = []
+	for r in manifest.repositories {
+		searchRepos.append(joinPackagePath(found.pkgDir, r))
+	}
+	if manifest.repositories.count == 0 {
+		var vendorDir = joinPackagePath(found.pkgDir, "vendor")
+		if Disk.Sync.isDirectory(vendorDir) {
+			searchRepos.append(vendorDir)
+		}
+	}
+	for dr in platform.getDefaultRuntimeRepositories() {
+		searchRepos.append(dr)
+	}
+	out.searchRepos = searchRepos
+
+	var visited [String: Bool] = [:]
+	var vendorCache = scanRepositoriesForVendors(searchRepos, [:])
+	vendorCache = _resolveDepsRecursive(manifest, searchRepos, visited, vendorCache, out)
+	out.vendorCache = vendorCache
+	for pf in collectPackageSourceFiles(manifest) {
+		out.sourceSpecs.append(SourceFileSpec(pf.filePath, pf.modulePath))
+	}
+	return out
+}
+
+func _lineHasIncompleteCallOrDot(line String) Bool {
+	var end = line.count
+	while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r') {
+		end -= 1
+	}
+	if end == 0 { return false }
+	var last = line[end - 1]
+	if last == '.' || last == ',' { return true }
+	var parenDepth = 0
+	var i = 0
+	while i < end {
+		if line[i] == '(' { parenDepth += 1 }
+		else if line[i] == ')' && parenDepth > 0 { parenDepth -= 1 }
+		i += 1
+	}
+	return parenDepth > 0
+}
+
+func lspSanitizeIncompleteText(text String) String {
+	var out = ""
+	var lineStart = 0
+	var i = 0
+	while i <= text.count {
+		if i == text.count || text[i] == '\n' {
+			var line = text.slice(lineStart, i - lineStart)
+			if !_lineHasIncompleteCallOrDot(line) {
+				out.append(line)
+			}
+			if i < text.count {
+				out.append("\n")
+			}
+			lineStart = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func lspAnalyzeDocument(
+	filePath String,
+	text String,
+	pkgCtx LspPkgContext,
+	allowSanitize Bool
+) LspAnalyzedDoc {
+	var node Node? = Nira.Parser.parse(lspStringToBytes(text), false) or { null }
+	if node == null && allowSanitize {
+		var sanitized = lspSanitizeIncompleteText(text)
+		node = Nira.Parser.parse(lspStringToBytes(sanitized), false) or { null }
+	}
+	if node == null || !(node is Source) {
+		return LspAnalyzedDoc([], [], [])
+	}
+
+	var baseDir = if filePath.count > 0: Disk.getDirectory(filePath) else: pkgCtx.pkgDir
+	var activeModPath [String] = []
+	var otherSpecs [SourceFileSpec] = []
+	var seenSpec [String: Bool] = [:]
+	var knownTopMods [String: Bool] = [:]
+	for sp in pkgCtx.sourceSpecs {
+		seenSpec[sp.filePath] = true
+		if sp.modulePath.count > 0 {
+			knownTopMods[sp.modulePath[0]] = true
+		}
+		if sp.filePath == filePath {
+			activeModPath = sp.modulePath
+		} else {
+			otherSpecs.append(sp)
+		}
+	}
+
+	# Fallback: resolve any imported packages from system/repo cache if not already loaded
+	var importNames = _collectAstImportNames(node)
+	if importNames.count > 0 && pkgCtx.vendorCache.count > 0 {
+		var extraCtx = LspPkgContext()
+		var visitedExtra [String: Bool] = [:]
+		var dummyManifest = PackageManifest()
+		for impName in importNames {
+			if !knownTopMods.has(impName) && pkgCtx.vendorCache.has(impName) {
+				dummyManifest.dependencies.append(impName)
+			}
+		}
+		if dummyManifest.dependencies.count > 0 {
+			_resolveDepsRecursive(dummyManifest, pkgCtx.searchRepos, visitedExtra, pkgCtx.vendorCache, extraCtx)
+			for sp in extraCtx.sourceSpecs {
+				if sp.filePath != filePath && !seenSpec.has(sp.filePath) {
+					seenSpec[sp.filePath] = true
+					otherSpecs.append(sp)
+				}
+			}
+		}
+	}
+
+	var inputs [ModuleSourceInput] = [ModuleSourceInput(filePath, node, activeModPath)]
+	var otherParsed = loadAndParseSourcesAsync(otherSpecs)
+	for op in otherParsed {
+		inputs.append(op)
+	}
+
+	var modRes = analyzeModuleWithDiagnostics(
+		inputs,
+		baseDir,
+		AstStage.typeCheck,
+		null
+	)
+
+	var srcs [Source] = []
+	var srcPaths [String] = []
+	var activeAdded = false
+	for f in modRes.files {
+		if f.filePath == filePath && f.root != null && f.root is Source {
+			srcs.append(f.root as Source)
+			srcPaths.append(f.filePath)
+			activeAdded = true
+			break
+		}
+	}
+	if !activeAdded {
+		for imp in modRes.importedFiles {
+			if imp.filePath == filePath && imp.root != null && imp.root is Source {
+				srcs.append(imp.root as Source)
+				srcPaths.append(imp.filePath)
+				activeAdded = true
+				break
+			}
+		}
+	}
+	if !activeAdded {
+		srcs.append(node as Source)
+		srcPaths.append(filePath)
+	}
+	for f in modRes.files {
+		if f.filePath != filePath && f.root != null && f.root is Source {
+			srcs.append(f.root as Source)
+			srcPaths.append(f.filePath)
+		}
+	}
+	for imp in modRes.importedFiles {
+		if imp.filePath != filePath && imp.root != null && imp.root is Source {
+			srcs.append(imp.root as Source)
+			srcPaths.append(imp.filePath)
+		}
+	}
+	return LspAnalyzedDoc(srcs, srcPaths, modRes.errors)
+}

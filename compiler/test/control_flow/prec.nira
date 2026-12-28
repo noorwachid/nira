@@ -1,0 +1,83 @@
+import TestSuite
+
+prec const apiVersion = 2
+prec const scaleFactor = 1.5
+prec const appTag = "alpha"
+prec const enableMetrics = true
+
+prec assert(apiVersion == 2, "apiVersion must be 2")
+prec assert(BuildTarget.pointerSize == 8)
+
+# Top-level prec if with enum dot-shorthand and untaken branch containing invalid symbols
+prec if BuildTarget.os == .linux {
+	func targetOsName() String {
+		return "linux"
+	}
+} else if BuildTarget.os == .macos {
+	import NonExistent.MacOS.Module
+	func targetOsName() String {
+		return unknownMacOSSymbol()
+	}
+} else {
+	func targetOsName() String {
+		return unknownWindowsSymbol()
+	}
+}
+
+# Top-level prec switch
+prec switch BuildTarget.arch {
+	case .x86_64 {
+		func targetArchName() String {
+			return "x86_64"
+		}
+	}
+	case .arm64 {
+		func targetArchName() String {
+			return "arm64"
+		}
+	}
+	case {
+		func targetArchName() String {
+			return "other"
+		}
+	}
+}
+
+# Top-level prec if using prec const (Int, Float, String, Bool)
+prec if apiVersion >= 2 && scaleFactor > 1.0 && appTag == "alpha" && enableMetrics {
+	func isAlphaV2() Bool {
+		return true
+	}
+} else {
+	func isAlphaV2() Bool {
+		return false
+	}
+}
+
+func main() {
+	assertEqString(targetOsName(), "linux", "top-level prec if BuildTarget.os")
+	assertEqString(targetArchName(), "x86_64", "top-level prec switch BuildTarget.arch")
+	assertTrue(isAlphaV2(), "top-level prec if with prec const")
+	assertEqInt(apiVersion, 2, "runtime use of prec const Int")
+	assertEqString(appTag, "alpha", "runtime use of prec const String")
+
+	# Inside-function prec if & BuildConfig
+	var mode = "none"
+	prec if BuildCompiler.isDebug {
+		mode = "debug"
+	} else if BuildCompiler.isRelease {
+		mode = "release"
+	} else {
+		mode = "default"
+	}
+	assertEqString(mode, "default", "inside-function prec if BuildCompiler")
+
+	var workers = BuildConfig.get("maxWorkers", 4)
+	assertEqInt(workers, 4, "BuildConfig.get default Int")
+
+	var hasCustom = BuildConfig.has("customFlag")
+	assertFalse(hasCustom, "BuildConfig.has false when unset")
+
+	var prec = 42
+	assertEqInt(prec, 42, "contextual prec variable name still works")
+}

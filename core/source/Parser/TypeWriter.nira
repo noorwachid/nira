@@ -1,0 +1,118 @@
+class TypeWriter {
+	var buffer String
+
+	create() {
+		self.buffer = ""
+	}
+
+	func build(t Type?) {
+		if t == null {
+			return
+		}
+		if t is UnitType {
+			buffer.append(t.symbol)
+			return
+		}
+		if t is MemberType {
+			build(t.baseType)
+			buffer.append(".")
+			buffer.append(t.member)
+			return
+		}
+		if t is GenericType {
+			build(t.baseType)
+			buffer.append("<")
+			var i = 0
+			while i < t.args.count {
+				if i > 0 { buffer.append(", ") }
+				build(t.args[i])
+				i += 1
+			}
+			buffer.append(">")
+			return
+		}
+		if t is OptionalType {
+			build(t.inner)
+			buffer.append("?")
+			return
+		}
+		if t is ErrorType {
+			if t.inner != null {
+				build(t.inner)
+			}
+			buffer.append("!")
+			return
+		}
+		if t is ArrayType {
+			buffer.append("[")
+			build(t.element)
+			buffer.append("]")
+			return
+		}
+		if t is HashTableType {
+			buffer.append("[")
+			build(t.key)
+			buffer.append(": ")
+			build(t.value)
+			buffer.append("]")
+			return
+		}
+		if t is ParenType {
+			buffer.append("(")
+			build(t.inner)
+			buffer.append(")")
+			return
+		}
+		if t is TupleType {
+			buffer.append("(")
+			var i = 0
+			while i < t.elements.count {
+				if i > 0 { buffer.append(", ") }
+				var el = t.elements[i]
+				if el.name.count > 0 {
+					buffer.append(el.name)
+					buffer.append(" ")
+				}
+				build(el.elemType)
+				if el.defaultValue != null {
+					buffer.append(" = ...")
+				}
+				i += 1
+			}
+			buffer.append(")")
+			return
+		}
+		if t is ClosureType {
+			buffer.append("(")
+			var i = 0
+			while i < t.params.count {
+				if i > 0 { buffer.append(", ") }
+				build(t.params[i])
+				i += 1
+			}
+			buffer.append(") -> ")
+			build(t.returnType)
+			return
+		}
+		if t is ConstIntType {
+			buffer.append("\{t.value}")
+			return
+		}
+		if t is UnionType {
+			var i = 0
+			while i < t.members.count {
+				if i > 0 { buffer.append("|") }
+				build(t.members[i])
+				i += 1
+			}
+			return
+		}
+		buffer.append("<Unknown>")
+	}
+}
+
+func typeToString(t Type?) String {
+	var writer = TypeWriter()
+	writer.build(t)
+	return writer.buffer
+}

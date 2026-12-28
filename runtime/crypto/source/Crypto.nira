@@ -1,0 +1,89 @@
+class CryptoError: Error {
+	create(message String) {
+		self.message = message
+	}
+}
+
+func _bytesPtr(b [Byte]) C.Pointer<Byte> {
+	return if b.count > 0: C.bytesToPointer(b) else: null
+}
+
+func _lastErr() String {
+	return C.zPointerToString(nira_crypto_last_error())
+}
+
+func _hexNibble(n Int) String {
+	var digits = "0123456789abcdef"
+	return digits.slice(n & 15, 1)
+}
+
+func toHex(bytes [Byte]) String {
+	var out = ""
+	var i = 0
+	while i < bytes.count {
+		var v = (bytes[i] as Int) & 255
+		out.append(_hexNibble((v >> 4) & 15))
+		out.append(_hexNibble(v & 15))
+		i += 1
+	}
+	return out
+}
+
+func _parseHexChar(b Byte) Int {
+	if b >= '0' && b <= '9' {
+		return (b as Int) - ('0' as Int)
+	}
+	if b >= 'a' && b <= 'f' {
+		return (b as Int) - ('a' as Int) + 10
+	}
+	if b >= 'A' && b <= 'F' {
+		return (b as Int) - ('A' as Int) + 10
+	}
+	return -1
+}
+
+func fromHex(hex String) [Byte]! {
+	if (hex.count % 2) != 0 {
+		return CryptoError("hex string must have even length")
+	}
+	var out [Byte] = []
+	var i = 0
+	while i < hex.count {
+		var hi = _parseHexChar(hex[i])
+		var lo = _parseHexChar(hex[i + 1])
+		if hi < 0 || lo < 0 {
+			return CryptoError("invalid hex character at offset \{i}")
+		}
+		out.append(((hi << 4) | lo) as Byte)
+		i += 2
+	}
+	return out
+}
+
+func randomBytes(n Int) [Byte]! {
+	if n < 0 {
+		return CryptoError("randomBytes count must be >= 0")
+	}
+	if n == 0 {
+		var empty [Byte] = []
+		return empty
+	}
+	var buf = ByteBuffer(n)
+	var ptr = C.byteBufferToPointer(buf)
+	var rc = nira_crypto_random_bytes(ptr, n as Int64)
+	if rc != (0 as Int32) {
+		return CryptoError(_lastErr())
+	}
+	return C.pointerToBytes(ptr, n)
+}
+
+func constantTimeEqual(a [Byte], b [Byte]) Bool {
+	if a.count != b.count {
+		return false
+	}
+	return nira_crypto_constant_time_equal(
+		_bytesPtr(a),
+		_bytesPtr(b),
+		a.count as Int64
+	) != (0 as Int32)
+}

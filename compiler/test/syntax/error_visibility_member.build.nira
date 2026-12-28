@@ -1,0 +1,16 @@
+struct Secret {
+	var public Int
+	var _private Int
+
+	create() {
+		self.public = 1
+		self._private = 2
+	}
+}
+
+func main() {
+	var s = Secret()
+	print("\{s._private}")
+}
+
+main()

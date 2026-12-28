@@ -1,0 +1,58 @@
+import Disk
+import Disk.Sync
+import IO
+
+class WindowsCompiler: Compiler {
+	create() {}
+
+	func _findExecutableInPath(name String) String {
+		var exeName = if name.endsWith(".exe"): name else: "\{name}.exe"
+		var pathEnv = IO.getEnv("PATH")
+		if pathEnv.count > 0 {
+			var start = 0
+			while start <= pathEnv.count {
+				var sep = start
+				while sep < pathEnv.count && pathEnv[sep] != ';' {
+					sep += 1
+				}
+				var dir = pathEnv.slice(start, sep)
+				if dir.count == 0 {
+					dir = "."
+				}
+				var full = Disk.join(dir, exeName)
+				if Disk.Sync.isFile(full) {
+					return full
+				}
+				start = sep + 1
+			}
+		}
+		var fallbacks = [
+			"C:\\msys64\\ucrt64\\bin",
+			"C:\\msys64\\mingw64\\bin",
+			"C:\\msys64\\clang64\\bin",
+			"C:\\Program Files\\LLVM\\bin",
+		]
+		for fb in fallbacks {
+			var full = Disk.join(fb, exeName)
+			if Disk.Sync.isFile(full) {
+				return full
+			}
+		}
+		return ""
+	}
+
+	func findCCompiler(release Bool) String {
+		var candidates = if release: ["gcc", "clang", "cc"] else: ["gcc", "clang", "tcc", "cc"]
+		for c in candidates {
+			var found = _findExecutableInPath(c)
+			if found.count > 0 {
+				return found
+			}
+		}
+		return ""
+	}
+}
+
+func createCompiler() Compiler {
+	return WindowsCompiler()
+}

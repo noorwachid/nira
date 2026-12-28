@@ -1,0 +1,16 @@
+(
+	id: "Marshall.Json",
+	type: "library",
+
+	dependencies: [
+		"Conv",
+	],
+
+	sources: [
+		"source/**/*.nira",
+	],
+
+	repositories: [
+		"..",
+	],
+)

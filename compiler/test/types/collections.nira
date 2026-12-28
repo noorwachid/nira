@@ -1,0 +1,203 @@
+import TestSuite
+
+func main() {
+	# Array<Int>
+	var arr = [10, 20, 30, 40, 50]
+	assertEqInt(arr.count, 5, "arr count")
+	assertEqInt(arr[0], 10, "arr[0]")
+	arr.append(60)
+	assertEqInt(arr.count, 6, "arr append count")
+	arr.remove(0)
+	assertEqInt(arr[0], 20, "arr remove(0)")
+
+	# String.slice(start, length)
+	assertEqString("hello world".slice(1, 4), "ello", "slice(1, 4)")
+	assertEqString("hello world".slice(0, 5), "hello", "slice(0, 5)")
+	assertEqString("hello world".slice(6, 5), "world", "slice(6, 5)")
+	assertEqString("hello world".slice(6, 100), "world", "slice(6, 100)")
+	assertEqString("hello world".slice(-3, 5), "hello", "slice(-3, 5)")
+	assertEqString("hello world".slice(3, 0), "", "slice(3, 0)")
+	assertEqString("hello world".slice(3, -2), "", "slice(3, -2)")
+	assertEqString("hello world".slice(11, 5), "", "slice(11, 5)")
+	assertEqString("hello world".slice(50, 5), "", "slice(50, 5)")
+	assertEqString("".slice(0, 5), "", "empty slice")
+
+	# Heap String (>15 bytes)
+	var longStr = "abcdefghijklmnopqrstuvwxyz"
+	assertEqString(longStr.slice(5, 10), "fghijklmno", "longStr slice(5, 10)")
+	assertEqString(longStr.slice(2, 20), "cdefghijklmnopqrstuv", "longStr slice(2, 20)")
+	assertEqString(longStr.slice(20, 10), "uvwxyz", "longStr slice(20, 10)")
+
+	# String.slice UTF-8 round-down on mid-codepoint indices
+	var utf8Str = "€a😀b"
+	assertEqString(utf8Str.slice(0, 2), "", "utf8 slice(0, 2) rounds end down")
+	assertEqString(utf8Str.slice(0, 3), "€", "utf8 slice(0, 3)")
+	assertEqString(utf8Str.slice(1, 3), "€", "utf8 slice(1, 3) rounds start down")
+	assertEqString(utf8Str.slice(2, 2), "", "utf8 slice(2, 2) rounds start & end down")
+	assertEqString(utf8Str.slice(1, 4), "€a", "utf8 slice(1, 4)")
+	assertEqString(utf8Str.slice(5, 4), "😀", "utf8 slice(5, 4) rounds start down")
+	assertEqString(utf8Str.slice(6, 4), "😀", "utf8 slice(6, 4) rounds start down")
+	assertEqString(utf8Str.slice(3, 3), "a", "utf8 slice(3, 3) rounds end down")
+
+	# Array<Int>.slice(start, length)
+	var a = [10, 20, 30, 40, 50]
+	var a1 = a.slice(1, 2)
+	assertEqInt(a1.count, 2, "a1 count")
+	assertEqInt(a1[0], 20, "a1[0]")
+	assertEqInt(a1[1], 30, "a1[1]")
+
+	var a2 = a.slice(0, 3)
+	assertEqInt(a2.count, 3, "a2 count")
+	assertEqInt(a2[2], 30, "a2[2]")
+
+	var a3 = a.slice(3, 10)
+	assertEqInt(a3.count, 2, "a3 count")
+	assertEqInt(a3[0], 40, "a3[0]")
+	assertEqInt(a3[1], 50, "a3[1]")
+
+	var a4 = a.slice(-2, 2)
+	assertEqInt(a4.count, 2, "a4 count")
+	assertEqInt(a4[0], 10, "a4[0]")
+	assertEqInt(a4[1], 20, "a4[1]")
+
+	assertEqInt(a.slice(2, 0).count, 0, "slice(2, 0)")
+	assertEqInt(a.slice(2, -1).count, 0, "slice(2, -1)")
+	assertEqInt(a.slice(5, 2).count, 0, "slice(5, 2)")
+
+	var emptyArr [Int] = []
+	assertEqInt(emptyArr.slice(0, 3).count, 0, "emptyArr slice")
+
+	# Array<String>.slice
+	var strs = ["aa", "bb", "cc", "dd"]
+	var s1 = strs.slice(1, 2)
+	assertEqInt(s1.count, 2, "strs slice count")
+	assertEqString(s1[0], "bb", "s1[0]")
+	assertEqString(s1[1], "cc", "s1[1]")
+
+	# HashTable<String, Int>
+	var ht [String: Int] = ["one": 1, "two": 2]
+	assertTrue(ht.has("one"), "ht has one")
+	assertEqInt(ht["two"], 2, "ht[two]")
+	ht["three"] = 3
+	assertEqInt(ht.count, 3, "ht count")
+	var htKeys = ht.keys
+	assertEqInt(htKeys.count, 3, "ht.keys count")
+	assertEqString(htKeys[0], "one", "ht.keys[0]")
+	var htVals = ht.values
+	assertEqInt(htVals.count, 3, "ht.values count")
+	assertEqInt(htVals[0], 1, "ht.values[0]")
+	assertEqInt(htVals[2], 3, "ht.values[2]")
+	ht.remove("one")
+	assertFalse(ht.has("one"), "ht removed one")
+
+	# Array first & last (T?)
+	var fl = [10, 20, 30]
+	var flFirst = fl.first
+	var flLast = fl.last
+	assertTrue(flFirst != null && (flFirst as Int) == 10, "fl.first")
+	assertTrue(flLast != null && (flLast as Int) == 30, "fl.last")
+	assertTrue(emptyArr.first == null, "emptyArr.first == null")
+	assertTrue(emptyArr.last == null, "emptyArr.last == null")
+
+	var emptyStrs [String] = []
+	var strsFirst = strs.first
+	var strsLast = strs.last
+	assertTrue(strsFirst != null && (strsFirst as String) == "aa", "strs.first")
+	assertTrue(strsLast != null && (strsLast as String) == "dd", "strs.last")
+	assertTrue(emptyStrs.first == null, "emptyStrs.first == null")
+	assertTrue(emptyStrs.last == null, "emptyStrs.last == null")
+
+	# Array reverse & reversed
+	var rSrc = [1, 2, 3, 4]
+	var rCopy = rSrc.reversed()
+	assertEqInt(rCopy[0], 4, "rCopy[0]")
+	assertEqInt(rCopy[3], 1, "rCopy[3]")
+	assertEqInt(rSrc[0], 1, "rSrc unchanged after reversed")
+	rSrc.reverse()
+	assertEqInt(rSrc[0], 4, "rSrc[0] after reverse")
+	assertEqInt(rSrc[3], 1, "rSrc[3] after reverse")
+
+	var rStrs = ["one", "two", "three"]
+	var rStrsCopy = rStrs.reversed()
+	assertEqString(rStrsCopy[0], "three", "rStrsCopy[0]")
+	assertEqString(rStrsCopy[2], "one", "rStrsCopy[2]")
+	rStrs.reverse()
+	assertEqString(rStrs[0], "three", "rStrs[0] after reverse")
+
+	# Array sort & sorted (quicksort)
+	var uNums = [5, 2, 9, 1, 5, 6]
+	var sNums = uNums.sorted()
+	assertEqInt(uNums[0], 5, "uNums unchanged after sorted")
+	assertEqInt(sNums[0], 1, "sNums[0]")
+	assertEqInt(sNums[1], 2, "sNums[1]")
+	assertEqInt(sNums[2], 5, "sNums[2]")
+	assertEqInt(sNums[3], 5, "sNums[3]")
+	assertEqInt(sNums[4], 6, "sNums[4]")
+	assertEqInt(sNums[5], 9, "sNums[5]")
+
+	var descNums = uNums.sorted((x, y) -> x > y)
+	assertEqInt(descNums[0], 9, "descNums[0]")
+	assertEqInt(descNums[5], 1, "descNums[5]")
+
+	uNums.sort()
+	assertEqInt(uNums[0], 1, "uNums[0] after sort")
+	assertEqInt(uNums[5], 9, "uNums[5] after sort")
+
+	uNums.sort((x, y) -> x > y)
+	assertEqInt(uNums[0], 9, "uNums[0] after desc sort")
+	assertEqInt(uNums[5], 1, "uNums[5] after desc sort")
+
+	var uStrs = ["pear", "apple", "orange", "banana"]
+	var sStrs = uStrs.sorted()
+	assertEqString(uStrs[0], "pear", "uStrs unchanged after sorted")
+	assertEqString(sStrs[0], "apple", "sStrs[0]")
+	assertEqString(sStrs[3], "pear", "sStrs[3]")
+	uStrs.sort()
+	assertEqString(uStrs[0], "apple", "uStrs[0] after sort")
+	assertEqString(uStrs[3], "pear", "uStrs[3] after sort")
+
+	# Array map<T>
+	var mInput = [1, 2, 3, 4]
+	var mStrings = mInput.map<String>(n -> "item-\{n}")
+	assertEqInt(mStrings.count, 4, "map count")
+	assertEqString(mStrings[0], "item-1", "map[0]")
+	assertEqString(mStrings[3], "item-4", "map[3]")
+
+	# Array filter
+	var fNums = mInput.filter(n -> n % 2 == 0)
+	assertEqInt(fNums.count, 2, "filter count")
+	assertEqInt(fNums[0], 2, "filter[0]")
+	assertEqInt(fNums[1], 4, "filter[1]")
+
+	# Array reduce<T>
+	var total = mInput.reduce<Int>(10, (acc, n) -> acc + n)
+	assertEqInt(total, 20, "reduce<Int> sum")
+	var joined = mStrings.reduce<String>("", (acc, s) -> if acc.count == 0: s else: "\{acc},\{s}")
+	assertEqString(joined, "item-1,item-2,item-3,item-4", "reduce<String> join")
+
+	# Array find & findAll
+	var fArr = [10, 20, 30, 20, 40, 20]
+	assertEqInt(fArr.find(20), 1, "arr.find(20)")
+	assertEqInt(fArr.find(40), 4, "arr.find(40)")
+	assertEqInt(fArr.find(99), -1, "arr.find(99)")
+	assertEqInt(emptyArr.find(1), -1, "emptyArr.find(1)")
+
+	var fIdx = fArr.findAll(20)
+	assertEqInt(fIdx.count, 3, "arr.findAll(20) count")
+	assertEqInt(fIdx[0], 1, "arr.findAll(20)[0]")
+	assertEqInt(fIdx[1], 3, "arr.findAll(20)[1]")
+	assertEqInt(fIdx[2], 5, "arr.findAll(20)[2]")
+	assertEqInt(fArr.findAll(99).count, 0, "arr.findAll(99) empty")
+	assertEqInt(emptyArr.findAll(1).count, 0, "emptyArr.findAll(1) empty")
+
+	var fStrs = ["alpha", "beta", "gamma", "beta", "a very long heap string"]
+	assertEqInt(fStrs.find("beta"), 1, "strArr.find(beta)")
+	assertEqInt(fStrs.find("a very long heap string"), 4, "strArr.find(heap)")
+	assertEqInt(fStrs.find("delta"), -1, "strArr.find(delta)")
+	var fStrIdx = fStrs.findAll("beta")
+	assertEqInt(fStrIdx.count, 2, "strArr.findAll(beta) count")
+	assertEqInt(fStrIdx[0], 1, "strArr.findAll(beta)[0]")
+	assertEqInt(fStrIdx[1], 3, "strArr.findAll(beta)[1]")
+}
+
+main()

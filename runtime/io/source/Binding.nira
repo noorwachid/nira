@@ -1,0 +1,89 @@
+foreign C {
+	func nira_io_write_stdout(data C.Pointer<Byte>, len Int64)
+	func nira_io_write_stderr(data C.Pointer<Byte>, len Int64)
+	func nira_io_read_stdin_line(outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_io_read_stdin_bytes(count Int64, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_io_free(ptr C.AnyPointer)
+	func nira_io_read_handle(handle Int64, buf C.Pointer<Byte>, maxBytes Int64) Int64
+	func nira_io_write_handle(handle Int64, data C.Pointer<Byte>, len Int64) Int64
+	func nira_io_write_all_handle(handle Int64, data C.Pointer<Byte>, len Int64) Int64
+	func nira_io_close_handle(handle Int64)
+	func nira_io_stdin_handle() Int64
+	func nira_io_stdout_handle() Int64
+	func nira_io_stderr_handle() Int64
+	func nira_io_stdin_reading() Int32
+	func nira_io_set_stdin_reading(reading Int32)
+	func nira_io_strerror(err Int32) C.Pointer<Byte>
+	func nira_process_argc() Int32
+	func nira_process_argv_at(idx Int32) C.Pointer<Byte>
+	func nira_process_get_env(name C.Pointer<Byte>) C.Pointer<Byte>
+	func nira_process_exit(code Int32)
+	func nira_process_exec(prog C.Pointer<Byte>, packedArgs C.Pointer<Byte>, packedLen Int64, argCount Int32) Int32
+	func nira_process_exec_with_stdin(
+		prog C.Pointer<Byte>,
+		packedArgs C.Pointer<Byte>,
+		packedLen Int64,
+		argCount Int32,
+		stdinData C.Pointer<Byte>,
+		stdinLen Int64
+	) Int32
+	func nira_process_spawn(
+		packedArgv C.Pointer<Byte>,
+		packedLen Int64,
+		argCount Int32,
+		outStdinHandle C.Pointer<Int64>,
+		outStdoutHandle C.Pointer<Int64>,
+		outStderrHandle C.Pointer<Int64>
+	) Int64
+	func nira_process_wait(pid Int32, noHang Int32, outExitCode C.Pointer<Int32>) Int32
+	func nira_process_kill(pid Int32, sig Int32) Int32
+	func nira_signal_number(kind Int32) Int32
+	func nira_signal_watch(sig Int32) Int64
+	func nira_signal_unwatch(sig Int32)
+	func nira_signal_ignore(sig Int32) Int32
+	func nira_signal_reset(sig Int32) Int32
+	func nira_signal_raise(sig Int32) Int32
+	func nira_signal_send(pid Int32, sig Int32) Int32
+	func nira_io_host_arch() C.Pointer<Byte>
+	func nira_io_cpu_count() Int32
+}
+
+func hostArch() String {
+	return C.zPointerToString(nira_io_host_arch())
+}
+
+func cpuCount() Int {
+	var n = nira_io_cpu_count() as Int
+	return if n > 0: n else: 1
+}
+
+func packArgStrings(args [String]) [Byte] {
+	var packed [Byte] = []
+	for a in args {
+		var i = 0
+		while i < a.count {
+			packed.append(a[i])
+			i += 1
+		}
+		packed.append(0 as Byte)
+	}
+	if packed.count == 0 {
+		packed.append(0 as Byte)
+	}
+	return packed
+}
+
+func readAndFreeBytes(ptr C.Pointer<Byte>, len Int) [Byte] {
+	if ptr == null { return [] }
+	var out = C.pointerToBytes(ptr, len)
+	nira_io_free(ptr as C.AnyPointer)
+	return out
+}
+
+func ioErrorFromCode(prefix String, code Int) Error {
+	var msg = C.zPointerToString(nira_io_strerror(code as Int32))
+	if msg.count == 0 {
+		return Error("\{prefix} (errno \{code})")
+	}
+	return Error("\{prefix}: \{msg}")
+}

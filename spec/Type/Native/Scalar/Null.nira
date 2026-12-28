@@ -1,0 +1,4 @@
+var x Null
+# the default initialization value is null
+
+x = null

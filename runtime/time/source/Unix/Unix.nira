@@ -1,0 +1,24 @@
+func _floorDiv(a Int, b Int) Int {
+	var q = a / b
+	var r = a % b
+	if r < 0 {
+		q -= 1
+	}
+	return q
+}
+
+func nowNs() Int {
+	return nira_time_now_realtime_ns() as Int
+}
+
+func nowUs() Int {
+	return _floorDiv(nowNs(), 1000)
+}
+
+func nowMs() Int {
+	return _floorDiv(nowNs(), 1000000)
+}
+
+func nowSeconds() Int {
+	return _floorDiv(nowNs(), 1000000000)
+}

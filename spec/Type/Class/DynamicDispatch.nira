@@ -1,0 +1,22 @@
+open class GameObject {
+	create () {
+	}
+	open func duplicate() GameObject {
+		return GameObject()
+	}
+}
+
+open class Enemy: GameObject {
+	override open func duplicate() GameObject {
+		return Enemy()
+	}
+}
+
+class MonsterEnemy: Enemy {
+	override func duplicate() GameObject {
+		return MonsterEnemy()
+	}
+}
+
+# var object GameObject = Enemy()
+# var duplicated = object.duplicate()

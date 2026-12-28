@@ -1,0 +1,8 @@
+(
+	id: "Marshall.Csv",
+	type: "library",
+
+	sources: [
+		"source/**/*.nira",
+	],
+)

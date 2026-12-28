@@ -1,0 +1,15 @@
+(
+	id: "Conv",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Conv.nira",
+	],
+
+	c: (
+		sources: [
+			"c/conv_shim.c",
+		],
+	),
+)

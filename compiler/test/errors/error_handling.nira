@@ -1,0 +1,52 @@
+import TestSuite
+
+func divide(a Int, b Int) Int! {
+	if b == 0 {
+		return Error("cannot divide by zero")
+	}
+	return a / b
+}
+
+func wrapDivide(a Int, b Int) Int! {
+	var result = divide(a, b)!
+	return result
+}
+
+func sideEffect(shouldFail Bool)! {
+	if shouldFail {
+		return Error("something went wrong")
+	}
+}
+
+func main() {
+	var okVal = wrapDivide(10, 2) or {
+		fail("unexpected error: \{error.message}")
+		return
+	}
+	assertEqInt(okVal, 5, "divide 10 / 2")
+
+	var caught = false
+	var badVal = wrapDivide(10, 0) or {
+		caught = true
+		assertEqString(error.message, "cannot divide by zero", "error message")
+		return
+	}
+	# Note: `or` block returned above when error occurred, so if we want to test continuing after `or`:
+	assertFalse(caught, "unreachable")
+}
+
+func testSideEffect() {
+	var errMsg = ""
+	sideEffect(false) or {
+		errMsg = error.message
+	}
+	assertEqString(errMsg, "", "no error on false")
+
+	sideEffect(true) or {
+		errMsg = error.message
+	}
+	assertEqString(errMsg, "something went wrong", "sideEffect error")
+}
+
+testSideEffect()
+main()

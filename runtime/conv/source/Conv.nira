@@ -1,0 +1,7 @@
+func parseInt(s String) Int {
+	return nira_conv_parse_int(C.stringToZPointer(s)) as Int
+}
+
+func parseFloat(s String) Float {
+	return nira_conv_parse_float(C.stringToZPointer(s)) as Float
+}

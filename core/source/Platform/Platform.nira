@@ -1,0 +1,11 @@
+interface Platform {
+	func getOS() String
+	func getArch() String
+	func getDefaultRuntimeRepositories() [String]
+	func getMaxConcurrency() Int
+	func getExecutableExtension() String
+	func getSharedLibraryExtension() String
+	func getUserBinDir(system Bool) String
+	func getUserLibDir(system Bool) String
+	func getUserRuntimeDir() String
+}

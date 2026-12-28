@@ -1,0 +1,64 @@
+import Disk.Sync
+
+func join(basePath String, relativePath String) String {
+	if relativePath.count == 0 { return basePath }
+	if relativePath.startsWith("/") { return relativePath }
+	if basePath.count == 0 || basePath == "." { return relativePath }
+	if basePath.endsWith("/") || basePath.endsWith("\\") { return "\{basePath}\{relativePath}" }
+	return "\{basePath}/\{relativePath}"
+}
+
+func getDirectory(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	var i = end - 1
+	while i >= 0 {
+		if path[i] == '/' || path[i] == '\\' {
+			if i == 0 { return "/" }
+			return path.slice(0, i)
+		}
+		i -= 1
+	}
+	return "."
+}
+
+func getFileName(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	var i = end - 1
+	while i >= 0 {
+		if path[i] == '/' || path[i] == '\\' {
+			return path.slice(i + 1, end - i - 1)
+		}
+		i -= 1
+	}
+	return path.slice(0, end)
+}
+
+func getExtension(path String) String {
+	var name = getFileName(path)
+	var i = name.count - 1
+	while i > 0 {
+		if name[i] == '.' {
+			return name.slice(i, name.count - i)
+		}
+		i -= 1
+	}
+	return ""
+}
+
+func create(path String) Task<Bool> {
+	return await Task<Bool>.detach(() -> Disk.Sync.create(path))!
+}
+
+func remove(path String) Task<Bool> {
+	return await Task<Bool>.detach(() -> Disk.Sync.remove(path))!
+}
+
+func rename(oldPath String, newPath String) Task<Bool> {
+	return await Task<Bool>.detach(() -> Disk.Sync.rename(oldPath, newPath))!
+}

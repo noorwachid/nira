@@ -1,0 +1,17 @@
+struct Point {
+	var x Float
+	var y Float
+
+	create (x Float, y Float) {
+		self.x = x
+		self.y = y
+	}
+
+	create Polar(r Float, theta Float) {
+		self.x = r * Math.cos(theta)
+		self.y = r * Math.sin(theta)
+	}
+}
+
+var pos = Point(1.0, 2.0)
+var pos2 = Point.Polar(1.4, 0.23)

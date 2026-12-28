@@ -1,0 +1,12 @@
+import A # all folder under the name A is a single module
+import A.B
+
+A.call()
+
+# or implicitly if call symbol is unique across modules
+call()
+
+x
+extra
+
+var fromRoot Int

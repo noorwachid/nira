@@ -1,0 +1,4 @@
+foreign C {
+	func nira_sh_to_upper(src C.Pointer<Byte>, len Int64, dst C.Pointer<Byte>)
+	func nira_sh_to_lower(src C.Pointer<Byte>, len Int64, dst C.Pointer<Byte>)
+}

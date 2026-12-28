@@ -1,0 +1,22 @@
+foreign C {
+	func nira_tls_last_error() C.Pointer<Byte>
+	func nira_tls_ctx_new_client(verifyPeer Int32, caFile C.Pointer<Byte>, alpnWire C.Pointer<Byte>, alpnLen Int32) C.AnyPointer
+	func nira_tls_ctx_new_server(certFile C.Pointer<Byte>, keyFile C.Pointer<Byte>, alpnWire C.Pointer<Byte>, alpnLen Int32, outAlpnHolder C.Pointer<C.AnyPointer>) C.AnyPointer
+	func nira_tls_ctx_free(ctx C.AnyPointer, alpnHolder C.AnyPointer)
+	func nira_tls_ssl_handshake(ctx C.AnyPointer, fd Int32, serverName C.Pointer<Byte>, isServer Int32) C.AnyPointer
+	func nira_tls_read(ssl C.AnyPointer, buf C.Pointer<Byte>, len Int64) Int64
+	func nira_tls_write(ssl C.AnyPointer, buf C.Pointer<Byte>, len Int64) Int64
+	func nira_tls_write_all(ssl C.AnyPointer, buf C.Pointer<Byte>, len Int64) Int32
+	func nira_tls_ssl_close(ssl C.AnyPointer)
+	func nira_tls_alpn_selected(ssl C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_tls_version(ssl C.AnyPointer) C.Pointer<Byte>
+	func nira_tls_cipher(ssl C.AnyPointer) C.Pointer<Byte>
+	func nira_tls_peer_verified(ssl C.AnyPointer) Int32
+	func nira_tls_ssl_new_bio(ctx C.AnyPointer, serverName C.Pointer<Byte>, isServer Int32) C.AnyPointer
+	func nira_tls_do_handshake(ssl C.AnyPointer) Int32
+	func nira_tls_bio_feed(ssl C.AnyPointer, data C.Pointer<Byte>, len Int64) Int32
+	func nira_tls_bio_drain(ssl C.AnyPointer, outLen C.Pointer<Int64>) C.Pointer<Byte>
+	func nira_tls_free_buf(ptr C.AnyPointer)
+	func nira_tls_bio_read(ssl C.AnyPointer, buf C.Pointer<Byte>, len Int64) Int64
+	func nira_tls_bio_write(ssl C.AnyPointer, buf C.Pointer<Byte>, len Int64) Int64
+}

@@ -1,0 +1,144 @@
+import Marshall.Wk
+import TestSuite
+
+class NonWkDummy {
+	var x Int
+	create(x Int) {
+		self.x = x
+	}
+}
+
+func testBasicExample() {
+	var src = "(\n"
+	src.append("\t# comment\n")
+	src.append("\tweapon: null,\n")
+	src.append("\tenabled: true,\n")
+	src.append("\tscore: 1'000'000,\n")
+	src.append("\tscale: 0.5,\n")
+	src.append("\tstatus: \"Pending\",\n")
+	src.append("\tescape: \"a\\tb\\rc\\nd\\\"e\\\\f\\x25\",\n")
+	src.append("\tauthors: [\"Smith\", \"Witherspoon\"],\n")
+	src.append("\tvaccines: { \"PCV\": 1, \"DPT\": 3, \"JPR-C\": 1 },\n")
+	src.append("\tperson: ( name: \"Zack\", age: 24, favouriteColor: \"Aquamarine\" ),\n")
+	src.append(")\n")
+
+	var parsed = parse(src) or {
+		fail("basic parse: \{error.message}")
+		return
+	}
+	assertTrue(parsed is [String: Any], "basic root is map")
+	if parsed is [String: Any] {
+		assertTrue(parsed["weapon"] is Null, "weapon is null")
+		var en = parsed["enabled"]
+		assertTrue(en is Bool && en == true, "enabled == true")
+		var sc = parsed["score"]
+		assertTrue(sc is Int && sc == 1000000, "score == 1000000")
+		assertTrue(parsed["scale"] is Float, "scale is Float")
+		var st = parsed["status"]
+		assertTrue(st is String && st == "Pending", "status == Pending")
+		var esc = parsed["escape"]
+		assertTrue(esc is String && esc == "a\tb\rc\nd\"e\\f%", "escape \\x25 decoded")
+		var authors = parsed["authors"]
+		assertTrue(authors is [Any] && authors.count == 2, "authors count == 2")
+		var vaccines = parsed["vaccines"]
+		assertTrue(vaccines is [String: Any] && vaccines["DPT"] is Int, "vaccines DPT")
+		var person = parsed["person"]
+		assertTrue(person is [String: Any] && person["name"] is String, "person.name")
+	}
+
+	var composed = compose(parsed, true) or {
+		fail("basic compose: \{error.message}")
+		return
+	}
+	var reparsed = parse(composed) or {
+		fail("basic reparse: \{error.message}")
+		return
+	}
+	assertTrue(reparsed is [String: Any], "reparsed is map")
+	if reparsed is [String: Any] {
+		var sc2 = reparsed["score"]
+		assertTrue(sc2 is Int && sc2 == 1000000, "roundtrip score == 1000000")
+	}
+}
+
+func testCompactExamples() {
+	var src = "(\n"
+	src.append("  usages1: { \"Medicine Name\", \"Dosage\": [ \"Lisinopril\", \"10 mg\", \"Vitamin D3\", \"1000 IU\", ] },\n")
+	src.append("  usages2: { \"Dosage\", \"Status\": { \"Lisinopril\": \"10 mg\", \"Current\", \"Amoxicillin\": \"500 mg\", \"Completed\" } },\n")
+	src.append("  usages3: { \"dosage\", \"Status\": ( lisinopril: \"10 mg\", \"Current\", vitaminD3: \"1000 IU\", \"Current\" ) },\n")
+	src.append("  users1: ( name, age: [ \"Zack\", 24, \"Bruno\", 22 ] ),\n")
+	src.append("  users2: ( age, favouriteColor: { \"Zack\": 24, \"Aquamarine\", \"Sri\": 26, \"Yellow\" } ),\n")
+	src.append("  users3: ( age, favouriteColor: ( zack: 24, \"Aquamarine\", bruno: 22, \"Red\" ) ),\n")
+	src.append(")\n")
+
+	var parsed = parse(src) or {
+		fail("compact parse: \{error.message}")
+		return
+	}
+	assertTrue(parsed is [String: Any], "compact root is map")
+	if parsed is [String: Any] {
+		var u1 = parsed["usages1"]
+		assertTrue(u1 is [Any] && u1.count == 2, "usages1 count == 2")
+		if u1 is [Any] {
+			var r0 = u1[0]
+			assertTrue(r0 is [String: Any] && r0["Medicine Name"] is String, "usages1[0] Medicine Name")
+		}
+
+		var u2 = parsed["usages2"]
+		assertTrue(u2 is [String: Any], "usages2 is map")
+		if u2 is [String: Any] {
+			var amox = u2["Amoxicillin"]
+			assertTrue(amox is [String: Any] && amox["Status"] is String, "usages2 Amoxicillin Status")
+		}
+
+		var u3 = parsed["usages3"]
+		assertTrue(u3 is [String: Any], "usages3 is map")
+		if u3 is [String: Any] {
+			var vit = u3["vitaminD3"]
+			assertTrue(vit is [String: Any] && vit["dosage"] is String, "usages3 vitaminD3 dosage")
+		}
+
+		var us1 = parsed["users1"]
+		assertTrue(us1 is [Any] && us1.count == 2, "users1 count == 2")
+		if us1 is [Any] {
+			var z = us1[0]
+			assertTrue(z is [String: Any] && z["age"] is Int, "users1[0] age")
+		}
+
+		var us2 = parsed["users2"]
+		assertTrue(us2 is [String: Any], "users2 is map")
+		if us2 is [String: Any] {
+			var sri = us2["Sri"]
+			assertTrue(sri is [String: Any] && sri["favouriteColor"] is String, "users2 Sri color")
+		}
+
+		var us3 = parsed["users3"]
+		assertTrue(us3 is [String: Any], "users3 is map")
+		if us3 is [String: Any] {
+			var bruno = us3["bruno"]
+			assertTrue(bruno is [String: Any] && bruno["age"] is Int, "users3 bruno age")
+		}
+	}
+}
+
+func testErrors() {
+	var badParse = parse("( invalid: @ )") or {
+		assertTrue(error is WkError, "parse error is WkError")
+		return
+	}
+	fail("invalid WK should fail")
+}
+
+func testNonWkComposeError() {
+	var badObj [String: Any] = ["bad": NonWkDummy(1)]
+	var s = compose(badObj) or {
+		assertTrue(error is WkError, "compose error is WkError")
+		return
+	}
+	fail("composing class should fail")
+}
+
+testBasicExample()
+testCompactExamples()
+testErrors()
+testNonWkComposeError()

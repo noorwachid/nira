@@ -1,0 +1,45 @@
+foreign C {
+	func nira_crypto_last_error() C.Pointer<Byte>
+	func nira_crypto_free(ptr C.AnyPointer)
+
+	func nira_crypto_rsa_keygen(
+		bits Int32,
+		outPubPem C.Pointer<C.Pointer<Byte>>,
+		outPubLen C.Pointer<Int64>,
+		outPrivPem C.Pointer<C.Pointer<Byte>>,
+		outPrivLen C.Pointer<Int64>
+	) Int32
+
+	func nira_crypto_rsa_encrypt(
+		pubPem C.Pointer<Byte>,
+		pemLen Int64,
+		plaintext C.Pointer<Byte>,
+		ptLen Int64,
+		outLen C.Pointer<Int64>
+	) C.Pointer<Byte>
+
+	func nira_crypto_rsa_decrypt(
+		privPem C.Pointer<Byte>,
+		pemLen Int64,
+		ciphertext C.Pointer<Byte>,
+		ctLen Int64,
+		outLen C.Pointer<Int64>
+	) C.Pointer<Byte>
+
+	func nira_crypto_rsa_sign_sha256(
+		privPem C.Pointer<Byte>,
+		pemLen Int64,
+		data C.Pointer<Byte>,
+		dataLen Int64,
+		outLen C.Pointer<Int64>
+	) C.Pointer<Byte>
+
+	func nira_crypto_rsa_verify_sha256(
+		pubPem C.Pointer<Byte>,
+		pemLen Int64,
+		data C.Pointer<Byte>,
+		dataLen Int64,
+		sig C.Pointer<Byte>,
+		sigLen Int64
+	) Int32
+}

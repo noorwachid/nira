@@ -1,0 +1,51 @@
+(
+	id: "NiraCompiler",
+	symbol: "nira",
+	type: "exec",
+
+	dependencies: [
+		"Nira",
+		"Marshall.Wk",
+		"Marshall.Csv",
+		"Disk",
+		"IO",
+		"Conv",
+	],
+
+	sources: [
+		"source/EntryPoint.nira",
+		"source/Target/C/Compiler.nira",
+		"source/Target/C/Generator.nira",
+		"source/Target/C/Runtime.nira",
+		"source/Target/C/LinuxRuntime.nira",
+		"source/Target/C/MacosRuntime.nira",
+		"source/Target/C/WindowsRuntime.nira",
+	],
+
+	platforms: (
+		linux: (
+			sources: [
+				"source/Target/C/LinuxCompiler.nira",
+			],
+		),
+		macos: (
+			sources: [
+				"source/Target/C/MacosCompiler.nira",
+			],
+		),
+		windows: (
+			sources: [
+				"source/Target/C/WindowsCompiler.nira",
+			],
+		),
+	),
+
+	tests: [
+		"test",
+	],
+
+	repositories: [
+		"../core",
+		"../runtime",
+	],
+)

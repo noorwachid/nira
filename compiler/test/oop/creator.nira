@@ -1,0 +1,12 @@
+import TestSuite
+
+class A {
+	create()! {
+		return Error("failed to construct")
+	}
+}
+
+var a = A() or {
+	assertEqString(error.message, "failed to construct", "constructor failure test")
+	return
+}

@@ -1,0 +1,530 @@
+import Disk
+import Disk.Sync
+import IO
+import Marshall.Wk
+import Parser
+import Platform
+
+class PackageCConfig {
+	var libraries [String]
+	var includeDirectories [String]
+	var sources [String]
+	var flags [String]
+
+	create() {
+		self.libraries = []
+		self.includeDirectories = []
+		self.sources = []
+		self.flags = []
+	}
+}
+
+class PackageManifest {
+	var id String
+	var pkgType String
+	var output String
+	var sources [String]
+	var tests [String]
+	var dependencies [String]
+	var repositories [String]
+	var c PackageCConfig
+	var config [String: BuildConfigValue]
+	var packageDir String
+
+	create() {
+		self.id = ""
+		self.pkgType = "exec"
+		self.output = ""
+		self.sources = []
+		self.tests = []
+		self.dependencies = []
+		self.repositories = []
+		self.c = PackageCConfig()
+		self.config = [:]
+		self.packageDir = ""
+	}
+}
+
+struct PackageSourceFile {
+	var filePath String
+	var modulePath [String]
+	var isRoot Bool
+
+	create(filePath String = "", modulePath [String] = [], isRoot Bool = false) {
+		self.filePath = filePath
+		self.modulePath = modulePath
+		self.isRoot = isRoot
+	}
+}
+
+func toKebabCase(name String) String {
+	var out [Byte] = []
+	var i = 0
+	while i < name.count {
+		var b = name[i]
+		if b >= 'A' && b <= 'Z' {
+			if i > 0 {
+				var prev = name[i - 1]
+				if prev != '-' && prev != '_' && prev != '.' && !(prev >= 'A' && prev <= 'Z') {
+					out.append('-' as Byte)
+				}
+			}
+			out.append(((b as Int) + 32) as Byte)
+		} else if b == '_' || b == '.' {
+			out.append('-' as Byte)
+		} else {
+			out.append(b)
+		}
+		i += 1
+	}
+	if out.count == 0 { return "" }
+	return C.pointerToString(C.bytesToPointer(out), out.count)
+}
+
+func _readStringList(val Any) [String] {
+	var out [String] = []
+	if !(val is [Any]) { return out }
+	for item in (val as [Any]) {
+		if item is String {
+			out.append(item as String)
+		}
+	}
+	return out
+}
+
+func _applyCConfigNode(cCfg PackageCConfig, val Any) {
+	if !(val is [String: Any]) { return }
+	var m = val as [String: Any]
+	if m.has("libraries") {
+		for item in _readStringList(m["libraries"]) { cCfg.libraries.append(item) }
+	}
+	if m.has("includeDirectories") {
+		for item in _readStringList(m["includeDirectories"]) { cCfg.includeDirectories.append(item) }
+	}
+	if m.has("sources") {
+		for item in _readStringList(m["sources"]) { cCfg.sources.append(item) }
+	}
+	if m.has("flags") {
+		for item in _readStringList(m["flags"]) { cCfg.flags.append(item) }
+	}
+}
+
+func _applyConfigNode(cfg [String: BuildConfigValue], val Any) {
+	if !(val is [String: Any]) { return }
+	var m = val as [String: Any]
+	for key in m.keys {
+		var v = m[key]
+		if v is Bool {
+			cfg[key] = makeBuildConfigBool(v as Bool)
+		} else if v is Int {
+			cfg[key] = makeBuildConfigInt(v as Int)
+		} else if v is Float {
+			cfg[key] = makeBuildConfigFloat(v as Float)
+		} else if v is String {
+			cfg[key] = makeBuildConfigString(v as String)
+		}
+	}
+}
+
+func joinPackagePath(baseDir String, rel String) String {
+	return Disk.join(baseDir, rel)
+}
+
+func parsePackageWkFile(wkPath String, pkgDir String = ".", targetOS String = "") PackageManifest! {
+	var rawBytes = Disk.Sync.readFile(wkPath)
+	var text = if rawBytes.count > 0: C.pointerToString(C.bytesToPointer(rawBytes), rawBytes.count) else: ""
+	if text.count == 0 {
+		return Error("cannot read package file: \{wkPath}")
+	}
+	var doc = Marshall.Wk.parse(text) or {
+		return Error("\{wkPath}: \{error.message}")
+	}
+	if !(doc is [String: Any]) {
+		return Error("\{wkPath}: root must be a tuple '( ... )'")
+	}
+	var root = doc as [String: Any]
+
+	var m = PackageManifest()
+	m.packageDir = pkgDir
+	if root.has("id") && root["id"] is String {
+		m.id = root["id"] as String
+	}
+	if m.id.count == 0 {
+		return Error("\{wkPath}: missing required 'id' field")
+	}
+	if root.has("type") && root["type"] is String {
+		m.pkgType = root["type"] as String
+	}
+	if root.has("symbol") && root["symbol"] is String {
+		m.output = root["symbol"] as String
+	} else if root.has("output") && root["output"] is String {
+		m.output = root["output"] as String
+	} else {
+		var baseName = toKebabCase(m.id)
+		m.output = if m.pkgType == "exec": baseName else: "nr-\{baseName}"
+	}
+	var hasExplicitSources = root.has("sources")
+	if hasExplicitSources {
+		m.sources = _readStringList(root["sources"])
+	} else {
+		if m.pkgType == "c" {
+			m.sources = []
+		} else {
+			m.sources = ["source/**/*.nira"]
+		}
+	}
+	if root.has("tests") {
+		m.tests = _readStringList(root["tests"])
+	} else {
+		m.tests = ["test"]
+	}
+	if root.has("dependencies") {
+		m.dependencies = _readStringList(root["dependencies"])
+	}
+	if root.has("repositories") {
+		m.repositories = _readStringList(root["repositories"])
+	}
+	if root.has("c") {
+		_applyCConfigNode(m.c, root["c"])
+	}
+	if root.has("config") {
+		_applyConfigNode(m.config, root["config"])
+	}
+	if root.has("platforms") && root["platforms"] is [String: Any] {
+		var plats = root["platforms"] as [String: Any]
+		var effectiveOS = if targetOS.count > 0: targetOS else: createPlatform().getOS()
+		if plats.has(effectiveOS) && plats[effectiveOS] is [String: Any] {
+			var ov = plats[effectiveOS] as [String: Any]
+			if ov.has("sources") {
+				var platSources = _readStringList(ov["sources"])
+				if hasExplicitSources {
+					for ps in platSources { m.sources.append(ps) }
+				} else {
+					m.sources = platSources
+				}
+			}
+			if ov.has("dependencies") {
+				for d in _readStringList(ov["dependencies"]) { m.dependencies.append(d) }
+			}
+			if ov.has("c") {
+				_applyCConfigNode(m.c, ov["c"])
+			}
+			if ov.has("config") {
+				_applyConfigNode(m.config, ov["config"])
+			}
+		}
+	}
+	return m
+}
+
+func _splitPathSegments(p String) [String] {
+	var out [String] = []
+	var start = 0
+	var i = 0
+	while i <= p.count {
+		if i == p.count || p[i] == '/' || p[i] == '\\' {
+			if i > start {
+				var seg = p.slice(start, i - start)
+				if seg != "." {
+					out.append(seg)
+				}
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _sortStrings(items [String]) [String] {
+	var out = items
+	var n = out.count
+	var i = 0
+	while i < n {
+		var j = i + 1
+		while j < n {
+			if out[j].compare(out[i]) < 0 {
+				var tmp = out[i]
+				out[i] = out[j]
+				out[j] = tmp
+			}
+			j += 1
+		}
+		i += 1
+	}
+	return out
+}
+
+func _hasGlobChars(s String) Bool {
+	var i = 0
+	while i < s.count {
+		if s[i] == '*' || s[i] == '?' { return true }
+		i += 1
+	}
+	return false
+}
+
+func _matchWildcard(pattern String, text String) Bool {
+	var pi = 0
+	var ti = 0
+	var starIdx = -1
+	var matchIdx = 0
+	while ti < text.count {
+		if pi < pattern.count && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
+			pi += 1
+			ti += 1
+		} else if pi < pattern.count && pattern[pi] == '*' {
+			starIdx = pi
+			matchIdx = ti
+			pi += 1
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx += 1
+			ti = matchIdx
+		} else {
+			return false
+		}
+	}
+	while pi < pattern.count && pattern[pi] == '*' {
+		pi += 1
+	}
+	return pi == pattern.count
+}
+
+func _matchGlobSegments(patSegs [String], patIdx Int, pathSegs [String], pathIdx Int) Bool {
+	if patIdx == patSegs.count && pathIdx == pathSegs.count { return true }
+	if patIdx == patSegs.count { return false }
+	if patSegs[patIdx] == "**" {
+		if _matchGlobSegments(patSegs, patIdx + 1, pathSegs, pathIdx) { return true }
+		if pathIdx < pathSegs.count {
+			return _matchGlobSegments(patSegs, patIdx, pathSegs, pathIdx + 1)
+		}
+		return false
+	}
+	if pathIdx == pathSegs.count { return false }
+	if _matchWildcard(patSegs[patIdx], pathSegs[pathIdx]) {
+		return _matchGlobSegments(patSegs, patIdx + 1, pathSegs, pathIdx + 1)
+	}
+	return false
+}
+
+func _relDirsFromFileSegs(fileSegs [String]) [String] {
+	var relDirs [String] = []
+	if fileSegs.count > 1 {
+		var startIdx = 0
+		if fileSegs[0] == "source" || fileSegs[0] == "src" {
+			startIdx = 1
+		}
+		var k = startIdx
+		while k + 1 < fileSegs.count {
+			relDirs.append(fileSegs[k])
+			k += 1
+		}
+	}
+	return relDirs
+}
+
+func _splitDotSegments(id String) [String] {
+	var out [String] = []
+	var start = 0
+	var i = 0
+	while i <= id.count {
+		if i == id.count || id[i] == '.' {
+			if i > start {
+				out.append(id.slice(start, i - start))
+			}
+			start = i + 1
+		}
+		i += 1
+	}
+	return out
+}
+
+class _PackageSourceCollector {
+	var pkgId String
+	var isExec Bool
+	var seen [String: Bool]
+	var files [PackageSourceFile]
+
+	create(pkgId String, isExec Bool) {
+		self.pkgId = pkgId
+		self.isExec = isExec
+		self.seen = [:]
+		self.files = []
+	}
+
+	func _makeModulePath(relDirs [String]) (modPath [String], isRoot Bool) {
+		if isExec {
+			if relDirs.count == 0 {
+				return (modPath: [], isRoot: true)
+			}
+			return (modPath: relDirs, isRoot: false)
+		}
+		var mp = _splitDotSegments(pkgId)
+		for d in relDirs { mp.append(d) }
+		return (modPath: mp, isRoot: false)
+	}
+
+	func addFile(fullPath String, relDirs [String]) {
+		if seen.has(fullPath) { return }
+		seen[fullPath] = true
+		var info = _makeModulePath(relDirs)
+		files.append(PackageSourceFile(fullPath, info.modPath, info.isRoot))
+	}
+
+	func walkGlob(curDir String, curSegs [String], patSegs [String], hasDoubleStar Bool) {
+		if !Disk.Sync.isDirectory(curDir) { return }
+		var entries = _sortStrings(Disk.Sync.listDirectory(curDir))
+		for name in entries {
+			if name == "." || name == ".." { continue }
+			var full = joinPackagePath(curDir, name)
+			var nextSegs [String] = []
+			for s in curSegs { nextSegs.append(s) }
+			nextSegs.append(name)
+			if Disk.Sync.isDirectory(full) {
+				if hasDoubleStar || nextSegs.count < patSegs.count {
+					if hasDoubleStar || _matchWildcard(patSegs[nextSegs.count - 1], name) {
+						walkGlob(full, nextSegs, patSegs, hasDoubleStar)
+					}
+				}
+			} else if name.endsWith(".nira") {
+				if _matchGlobSegments(patSegs, 0, nextSegs, 0) {
+					addFile(full, _relDirsFromFileSegs(nextSegs))
+				}
+			}
+		}
+	}
+}
+
+func expandGlobPaths(baseDir String, pattern String) [String] {
+	var patSegs = _splitPathSegments(pattern)
+	if patSegs.count == 0 { return [] }
+	var hasDoubleStar = false
+	var staticCount = 0
+	var seenGlob = false
+	for seg in patSegs {
+		if seg == "**" { hasDoubleStar = true }
+		if !seenGlob && !_hasGlobChars(seg) {
+			staticCount += 1
+		} else {
+			seenGlob = true
+		}
+	}
+	var startDir = baseDir
+	var startSegs [String] = []
+	var i = 0
+	while i < staticCount {
+		startDir = joinPackagePath(startDir, patSegs[i])
+		startSegs.append(patSegs[i])
+		i += 1
+	}
+	var collector = _PackageSourceCollector("", true)
+	collector.walkGlob(startDir, startSegs, patSegs, hasDoubleStar)
+	var out [String] = []
+	for f in collector.files { out.append(f.filePath) }
+	return out
+}
+
+func collectPackageSourceFiles(manifest PackageManifest) [PackageSourceFile] {
+	if manifest.pkgType == "c" { return [] }
+	var isExec = manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static"
+	var collector = _PackageSourceCollector(manifest.id, isExec)
+
+	for srcEntry in manifest.sources {
+		if _hasGlobChars(srcEntry) {
+			var patSegs = _splitPathSegments(srcEntry)
+			var hasDoubleStar = false
+			var staticCount = 0
+			var seenGlob = false
+			for seg in patSegs {
+				if seg == "**" { hasDoubleStar = true }
+				if !seenGlob && !_hasGlobChars(seg) {
+					staticCount += 1
+				} else {
+					seenGlob = true
+				}
+			}
+			var startDir = manifest.packageDir
+			var startSegs [String] = []
+			var i = 0
+			while i < staticCount {
+				startDir = joinPackagePath(startDir, patSegs[i])
+				startSegs.append(patSegs[i])
+				i += 1
+			}
+			collector.walkGlob(startDir, startSegs, patSegs, hasDoubleStar)
+			continue
+		}
+		var fullPath = joinPackagePath(manifest.packageDir, srcEntry)
+		if Disk.Sync.isDirectory(fullPath) {
+			var errMsg = "error: package '\{manifest.id}' source entry '\{srcEntry}' is a directory; specify explicit .nira files or a glob pattern (e.g. '\{srcEntry}/**/*.nira')\n"
+			IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
+			continue
+		}
+		if fullPath.endsWith(".nira") {
+			var segs = _splitPathSegments(srcEntry)
+			collector.addFile(fullPath, _relDirsFromFileSegs(segs))
+		}
+	}
+	return collector.files
+}
+
+func loadVendorCache(cachePath String) [String: String] {
+	var out [String: String] = [:]
+	var rawBytes = Disk.Sync.readFile(cachePath)
+	var text = if rawBytes.count > 0: C.pointerToString(C.bytesToPointer(rawBytes), rawBytes.count) else: ""
+	if text.count == 0 { return out }
+	var doc = Marshall.Wk.parse(text) or {
+		return out
+	}
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		for k in m.keys {
+			var v = m[k]
+			if v is String {
+				out[k] = v as String
+			}
+		}
+	}
+	return out
+}
+
+func saveVendorCache(cachePath String, cache [String: String]) {
+	var m [String: Any] = [:]
+	for k in cache.keys {
+		m[k] = cache[k]
+	}
+	var text = Marshall.Wk.compose(m, true) or {
+		return
+	}
+	Disk.Sync.writeFile(cachePath, C.pointerToBytes(C.stringToPointer(text), text.count))
+}
+
+func scanRepositoriesForVendors(repoDirs [String], vendorCache [String: String]) [String: String] {
+	var out = vendorCache
+	var scanned [String: Bool] = [:]
+	for repo in repoDirs {
+		if !Disk.Sync.isDirectory(repo) { continue }
+		var directWk = joinPackagePath(repo, "package.wk")
+		if Disk.Sync.isFile(directWk) {
+			var dm = parsePackageWkFile(directWk, repo) or { continue }
+			if !scanned.has(dm.id) {
+				scanned[dm.id] = true
+				out[dm.id] = repo
+			}
+		}
+		var entries = Disk.Sync.listDirectory(repo)
+		for name in entries {
+			var subDir = joinPackagePath(repo, name)
+			if !Disk.Sync.isDirectory(subDir) { continue }
+			var wkFile = joinPackagePath(subDir, "package.wk")
+			if !Disk.Sync.isFile(wkFile) { continue }
+			var m = parsePackageWkFile(wkFile, subDir) or { continue }
+			if !scanned.has(m.id) {
+				scanned[m.id] = true
+				out[m.id] = subDir
+			}
+		}
+	}
+	return out
+}

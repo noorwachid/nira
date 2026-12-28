@@ -1,0 +1,31 @@
+open class Base {
+	var x Int
+	create() {
+		self.x = 1
+	}
+	func foo() Int { return self.x }
+}
+
+class Derived: Base {
+	var y Int
+	create() {
+		self.y = 2
+	}
+	func derivedMethod() Int { return self.y }
+}
+
+class OtherDerived: Base {
+	var z Int
+	create() {
+		self.z = 3
+	}
+	func otherMethod() Int { return self.z }
+}
+
+func main() {
+	var b Base = Derived()
+	if b is Derived {
+		b = OtherDerived()
+		var e = b.derivedMethod()
+	}
+}

@@ -1,0 +1,13 @@
+foreign C {
+	func nira_crypto_last_error() C.Pointer<Byte>
+
+	func nira_crypto_hmac(
+		alg C.Pointer<Byte>,
+		key C.Pointer<Byte>,
+		keyLen Int64,
+		data C.Pointer<Byte>,
+		dataLen Int64,
+		out C.Pointer<Byte>,
+		outLen C.Pointer<Int64>
+	) Int32
+}

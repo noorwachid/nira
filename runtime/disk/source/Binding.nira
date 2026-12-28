@@ -1,0 +1,4 @@
+foreign C {
+	func nira_disk_open_file(path C.Pointer<Byte>, flags Int32) Int64
+	func nira_disk_close_file(handle Int64)
+}

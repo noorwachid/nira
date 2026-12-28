@@ -1,0 +1,42 @@
+# Math is a built-in typealias to Math64 (Float / Float64)
+var pi = Math.pi
+var c = Math.cos(pi)
+var s = Math.sin(pi / 2.0)
+var t = Math.tan(0.0)
+var a = Math.atan2(1.0, 1.0)
+
+var root = Math.sqrt(16.0)
+var cubeRoot = Math.cbrt(27.0)
+var power = Math.pow(2.0, 10.0)
+var hyp = Math.hypot(3.0, 4.0)
+
+var ex = Math.exp(1.0)
+var ln = Math.log(Math.e)
+var lg10 = Math.log10(1000.0)
+var lg2 = Math.log2(256.0)
+
+var up = Math.ceil(2.3)
+var down = Math.floor(2.7)
+var nearest = Math.round(2.6)
+var truncated = Math.trunc(-2.9)
+var rem = Math.fmod(5.5, 2.0)
+
+var absVal = Math.abs(-42.5)
+var smallest = Math.min(3.0, 5.0)
+var largest = Math.max(3.0, 5.0)
+
+var rad = Math.toRadians(180.0)
+var deg = Math.toDegrees(Math.pi)
+
+var nanCheck = Math.isNaN(Math.nan)
+var infCheck = Math.isInf(Math.inf)
+var finCheck = Math.isFinite(1.0)
+
+# Math64 can be used explicitly or aliased
+typealias MyMath = Math64
+var cos64 = MyMath.cos(0.0)
+
+# Math32 provides Float32 variants
+var x32 Float32 = 16.0 as Float32
+var root32 = Math32.sqrt(x32)
+var cos32 = Math32.cos(0.0 as Float32)

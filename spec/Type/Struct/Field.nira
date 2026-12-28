@@ -1,0 +1,9 @@
+struct Person {
+	# create method is required
+	create (name String) {
+		self.name = name
+	}
+
+	# field
+	var name String
+}

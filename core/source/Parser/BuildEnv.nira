@@ -1,0 +1,153 @@
+import Conv
+import Platform
+
+enum BuildConfigKind {
+	bool,
+	int,
+	float,
+	string,
+}
+
+class BuildConfigValue {
+	var kind BuildConfigKind
+	var boolVal Bool
+	var intVal Int
+	var floatVal Float
+	var strVal String
+
+	create() {
+		self.kind = BuildConfigKind.bool
+		self.boolVal = false
+		self.intVal = 0
+		self.floatVal = 0.0
+		self.strVal = ""
+	}
+}
+
+func makeBuildConfigBool(v Bool) BuildConfigValue {
+	var out = BuildConfigValue()
+	out.kind = BuildConfigKind.bool
+	out.boolVal = v
+	return out
+}
+
+func makeBuildConfigInt(v Int) BuildConfigValue {
+	var out = BuildConfigValue()
+	out.kind = BuildConfigKind.int
+	out.intVal = v
+	return out
+}
+
+func makeBuildConfigFloat(v Float) BuildConfigValue {
+	var out = BuildConfigValue()
+	out.kind = BuildConfigKind.float
+	out.floatVal = v
+	return out
+}
+
+func makeBuildConfigString(v String) BuildConfigValue {
+	var out = BuildConfigValue()
+	out.kind = BuildConfigKind.string
+	out.strVal = v
+	return out
+}
+
+func _isIntLiteralString(s String) Bool {
+	if s.count == 0 { return false }
+	var i = 0
+	if s[0] == '-' || s[0] == '+' {
+		if s.count == 1 { return false }
+		i = 1
+	}
+	while i < s.count {
+		var c = s[i]
+		if c < '0' || c > '9' { return false }
+		i += 1
+	}
+	return true
+}
+
+func _isFloatLiteralString(s String) Bool {
+	if s.count == 0 { return false }
+	var i = 0
+	if s[0] == '-' || s[0] == '+' {
+		if s.count == 1 { return false }
+		i = 1
+	}
+	var sawDot = false
+	var sawDigit = false
+	while i < s.count {
+		var c = s[i]
+		if c >= '0' && c <= '9' {
+			sawDigit = true
+		} else if c == '.' && !sawDot {
+			sawDot = true
+		} else {
+			return false
+		}
+		i += 1
+	}
+	return sawDot && sawDigit
+}
+
+func parseCliBuildConfigValue(raw String) BuildConfigValue {
+	if raw == "true" { return makeBuildConfigBool(true) }
+	if raw == "false" { return makeBuildConfigBool(false) }
+	if _isIntLiteralString(raw) {
+		return makeBuildConfigInt(Conv.parseInt(raw))
+	}
+	if _isFloatLiteralString(raw) {
+		return makeBuildConfigFloat(Conv.parseFloat(raw))
+	}
+	if raw.count >= 2 && raw[0] == '"' && raw[raw.count - 1] == '"' {
+		return makeBuildConfigString(raw.slice(1, raw.count - 2))
+	}
+	return makeBuildConfigString(raw)
+}
+
+class BuildEnvironment {
+	var targetOS String
+	var targetArch String
+	var targetEndian String
+	var pointerSize Int
+	var compilerVersion String
+	var isDebug Bool
+	var isRelease Bool
+	var isUnity Bool
+	var config [String: BuildConfigValue]
+
+	create() {
+		var plat = createPlatform()
+		self.targetOS = plat.getOS()
+		self.targetArch = plat.getArch()
+		self.targetEndian = "little"
+		self.pointerSize = 8
+		self.compilerVersion = "0.1.0"
+		self.isDebug = false
+		self.isRelease = false
+		self.isUnity = false
+		self.config = [:]
+	}
+}
+
+func parseTargetSpec(spec String) (ok Bool, os String, arch String) {
+	if spec == "linux" || spec == "linux-x86_64" || spec == "linux-amd64" {
+		return (ok: true, os: "linux", arch: "x86_64")
+	}
+	if spec == "linux-arm64" || spec == "linux-aarch64" {
+		return (ok: true, os: "linux", arch: "arm64")
+	}
+	if spec == "macos" || spec == "darwin" || spec == "macos-arm64" || spec == "macos-aarch64" || spec == "macos-arm" || spec == "darwin-arm64" {
+		return (ok: true, os: "macos", arch: "arm64")
+	}
+	if spec == "macos-x86_64" || spec == "macos-intel" || spec == "macos-amd64" || spec == "darwin-x86_64" {
+		return (ok: true, os: "macos", arch: "x86_64")
+	}
+	if spec == "windows" || spec == "win64" || spec == "windows-x86_64" || spec == "windows-amd64" || spec == "win64-x86_64" {
+		return (ok: true, os: "windows", arch: "x86_64")
+	}
+	if spec == "windows-arm64" {
+		return (ok: true, os: "windows", arch: "arm64")
+	}
+	return (ok: false, os: "", arch: "")
+}

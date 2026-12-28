@@ -1,0 +1,46 @@
+import TestSuite
+
+func main() {
+	# resolvePath: extensionless names get platform prefix/extension
+	prec if BuildTarget.os == .linux {
+		assertEqString(C.DynamicLibrary.resolvePath("something"), "libsomething.so", "linux resolvePath bare")
+		assertEqString(C.DynamicLibrary.resolvePath("./plugins/audio"), "./plugins/libaudio.so", "linux resolvePath dir")
+		assertEqString(C.DynamicLibrary.resolvePath("libalready"), "libalready.so", "linux resolvePath lib prefix")
+	} else if BuildTarget.os == .macos {
+		assertEqString(C.DynamicLibrary.resolvePath("something"), "libsomething.dylib", "macos resolvePath bare")
+		assertEqString(C.DynamicLibrary.resolvePath("./plugins/audio"), "./plugins/libaudio.dylib", "macos resolvePath dir")
+		assertEqString(C.DynamicLibrary.resolvePath("libalready"), "libalready.dylib", "macos resolvePath lib prefix")
+	} else if BuildTarget.os == .windows {
+		assertEqString(C.DynamicLibrary.resolvePath("something"), "something.dll", "windows resolvePath bare")
+		assertEqString(C.DynamicLibrary.resolvePath("./plugins/audio"), "./plugins/audio.dll", "windows resolvePath dir")
+	}
+
+	# resolvePath: explicit extensions are preserved as-is
+	assertEqString(C.DynamicLibrary.resolvePath("something.so"), "something.so", "explicit .so")
+	assertEqString(C.DynamicLibrary.resolvePath("./plugins/audio.dll"), "./plugins/audio.dll", "explicit .dll")
+	assertEqString(C.DynamicLibrary.resolvePath("/tmp/custom.ext"), "/tmp/custom.ext", "explicit custom ext")
+
+	# Flags<C.DynamicLibraryFlag>
+	var flags Flags<C.DynamicLibraryFlag>
+	flags.add(.now)
+	flags.add(.global)
+	assertTrue(flags.contains(.now), "flags contains .now")
+	assertTrue(flags.contains(.global), "flags contains .global")
+
+	# Current process handle
+	var selfLib = C.DynamicLibrary.current() or {
+		assertTrue(false, "C.DynamicLibrary.current() should succeed")
+		return
+	}
+	assertTrue(selfLib.isLoaded, "selfLib isLoaded")
+	var mallocPtr = selfLib.query("malloc")
+	assertTrue(mallocPtr != null, "malloc found in current process")
+	var missingPtr = selfLib.query("__nira_nonexistent_symbol_12345__")
+	assertTrue(missingPtr == null, "missing symbol returns null")
+	selfLib.close()
+	assertTrue(!selfLib.isLoaded, "selfLib closed")
+
+	# Query after close must return null
+	var closedPtr = selfLib.query("malloc")
+	assertTrue(closedPtr == null, "query after close returns null")
+}

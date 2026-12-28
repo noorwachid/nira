@@ -1,0 +1,33 @@
+import Marshall.Wk
+import Marshall.Json
+import TestSuite
+
+func checkWkErr(e Wk.WkError?) Bool {
+	return e == null
+}
+
+func checkJsonErr(e Json.JsonError?) Bool {
+	return e == null
+}
+
+func main() {
+	var r1 = Wk.parse("(a: 42)") or { null }
+	var r2 = Json.parse("{\"a\": 99}") or { null }
+	assertTrue(r1 != null, "Wk.parse succeeded")
+	assertTrue(r2 != null, "Json.parse succeeded")
+
+	var r3 = Marshall.Wk.parse("(b: 7)") or { null }
+	var r4 = Marshall.Json.parse("{\"b\": 8}") or { null }
+	assertTrue(r3 != null, "Marshall.Wk.parse succeeded")
+	assertTrue(r4 != null, "Marshall.Json.parse succeeded")
+
+	assertTrue(checkWkErr(null), "Wk.WkError type resolution")
+	assertTrue(checkJsonErr(null), "Json.JsonError type resolution")
+
+	var we = Wk.WkError("bad wk")
+	var je = Json.JsonError("bad json")
+	assertEqString(we.message, "bad wk", "Wk.WkError constructor")
+	assertEqString(je.message, "bad json", "Json.JsonError constructor")
+}
+
+main()

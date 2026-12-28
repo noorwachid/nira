@@ -1,0 +1,1069 @@
+import Parser
+
+func _addBuiltinTypeHelper(ctx AnalyzerContext, name String, t Type) SymbolInfo {
+	var r = Range()
+	var sym = SymbolInfo(name, SymbolKind.builtinType, r)
+	sym.type = t
+	sym.memberScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	ctx.builtinScope.define(sym)
+	ctx.globalTypes[name] = sym
+	return sym
+}
+
+func _addTypeFieldHelper(ctx AnalyzerContext, owner SymbolInfo, fieldName String, fieldType Type, readOnly Bool = false) {
+	var f = SymbolInfo(fieldName, SymbolKind.property, Range())
+	f.type = fieldType
+	f.ownerTypeName = owner.name
+	if readOnly {
+		f.declNode = PropertyDecl(Range(), fieldName, TypeLiteral(Range(), fieldType), true, false, Block(Range(), []), false, false, null)
+	}
+	if owner.memberScope != null {
+		owner.memberScope.define(f)
+	}
+}
+
+func _addTypeMethodHelper(ctx AnalyzerContext, owner SymbolInfo, methodName String, params [Type], retType Type) {
+	var m = SymbolInfo(methodName, SymbolKind.func, Range())
+	m.type = ClosureType(params, retType)
+	m.ownerTypeName = owner.name
+	if owner.memberScope != null {
+		owner.memberScope.define(m)
+	}
+}
+
+func initBuiltinSymbols(ctx AnalyzerContext) {
+	var br = Range()
+	_addBuiltinTypeHelper(ctx, "Void", ctx.typeVoid)
+	_addBuiltinTypeHelper(ctx, "Null", ctx.typeNull)
+	_addBuiltinTypeHelper(ctx, "Bool", ctx.typeBool)
+	_addBuiltinTypeHelper(ctx, "Byte", ctx.typeByte)
+
+	var intSym = _addBuiltinTypeHelper(ctx, "Int", ctx.typeInt)
+	_addTypeFieldHelper(ctx, intSym, "minValue", ctx.typeInt)
+	_addTypeFieldHelper(ctx, intSym, "maxValue", ctx.typeInt)
+
+	var extraInts = ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"]
+	for etName in extraInts {
+		_addBuiltinTypeHelper(ctx, etName, UnitType(etName))
+	}
+
+	var floatSym = _addBuiltinTypeHelper(ctx, "Float", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "infinity", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "nan", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "epsilon", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "minValue", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "maxValue", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "minSafeIntValue", ctx.typeFloat)
+	_addTypeFieldHelper(ctx, floatSym, "maxSafeIntValue", ctx.typeFloat)
+	_addBuiltinTypeHelper(ctx, "Float32", UnitType("Float32"))
+	_addBuiltinTypeHelper(ctx, "Float64", UnitType("Float64"))
+
+	var math64Sym = _registerMathType(ctx, "Math64", ctx.typeFloat)
+	_registerMathType(ctx, "Math32", UnitType("Float32"))
+	var mathAlias = SymbolInfo("Math", SymbolKind.typeAlias, br)
+	mathAlias.type = UnitType("Math64")
+	mathAlias.memberScope = math64Sym.memberScope
+	ctx.builtinScope.define(mathAlias)
+	ctx.globalTypes["Math"] = mathAlias
+
+	_addBuiltinTypeHelper(ctx, "String", ctx.typeString)
+	_addBuiltinTypeHelper(ctx, "Any", ctx.typeAny)
+	var strSym = ctx.builtinScope.lookupLocal("String")
+	if strSym != null {
+		_addTypeFieldHelper(ctx, strSym, "count", ctx.typeInt, true)
+		_addTypeMethodHelper(ctx, strSym, "append", [ctx.typeString], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "insert", [ctx.typeInt, ctx.typeString], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "remove", [ctx.typeInt, ctx.typeInt], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "clear", [], ctx.typeVoid)
+		_addTypeMethodHelper(ctx, strSym, "slice", [ctx.typeInt, ctx.typeInt], ctx.typeString)
+		_addTypeMethodHelper(ctx, strSym, "startsWith", [ctx.typeString], ctx.typeBool)
+		_addTypeMethodHelper(ctx, strSym, "endsWith", [ctx.typeString], ctx.typeBool)
+		_addTypeMethodHelper(ctx, strSym, "contains", [ctx.typeString], ctx.typeBool)
+		_addTypeMethodHelper(ctx, strSym, "find", [ctx.typeString], ctx.typeInt)
+		_addTypeMethodHelper(ctx, strSym, "findAll", [ctx.typeString], GenericType(UnitType("Array"), [ctx.typeInt]))
+		_addTypeMethodHelper(ctx, strSym, "replace", [ctx.typeString, ctx.typeString], ctx.typeString)
+		_addTypeMethodHelper(ctx, strSym, "replaceAll", [ctx.typeString, ctx.typeString], ctx.typeString)
+		_addTypeMethodHelper(ctx, strSym, "compare", [ctx.typeString], ctx.typeInt)
+		_addTypeMethodHelper(ctx, strSym, "toBytes", [], GenericType(UnitType("Array"), [ctx.typeByte]))
+	}
+
+	var errSym = _addBuiltinTypeHelper(ctx, "Error", ctx.typeError)
+	errSym.kind = SymbolKind.class
+	errSym.isOpen = true
+	_addTypeFieldHelper(ctx, errSym, "message", ctx.typeString)
+
+	# ByteBuffer
+	var bbType = UnitType("ByteBuffer")
+	var bbSym = _addBuiltinTypeHelper(ctx, "ByteBuffer", bbType)
+	bbSym.kind = SymbolKind.class
+	var bbCtor = CreateDecl(br, [FuncParam(br, "size", TypeLiteral(br, ctx.typeInt), null)], false, Block(br, []))
+	bbSym.declNode = ClassDecl(br, "ByteBuffer", [], false, null, [bbCtor])
+	_addTypeFieldHelper(ctx, bbSym, "count", ctx.typeInt)
+
+	# TaskStatus, Task<T>, Thread, Atomic<T>
+	_registerTaskAndConcurrencyBuiltins(ctx, br)
+
+	# BuildTarget, BuildCompiler, BuildConfig
+	_registerPrecompileBuiltins(ctx, br)
+
+	# Attribute & Reflection (Mirror, MirrorTypeInfo, MirrorValue, etc.)
+	_registerReflectionBuiltins(ctx, br)
+
+	# Box<T>
+	var boxT = UnitType("T")
+	var boxTLit = TypeLiteral(br, boxT)
+	var boxValDecl = Decl(br, "value", boxTLit, null)
+	var boxAssign = Assign(br, MemberAccess(br, ID(br, "self"), "value"), ID(br, "value"))
+	var boxCtor = CreateDecl(br, [FuncParam(br, "value", boxTLit, null)], false, Block(br, [boxAssign]))
+	var boxClass = ClassDecl(br, "Box", ["T"], false, null, [boxValDecl, boxCtor])
+	var boxSym = SymbolInfo("Box", SymbolKind.class, br)
+	boxSym.type = UnitType("Box")
+	boxSym.declNode = boxClass
+	boxSym.setDeclScope(ctx.builtinScope)
+	var boxMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	boxMScope.setOwnerType(boxSym)
+	boxSym.memberScope = boxMScope
+	_addTypeFieldHelper(ctx, boxSym, "value", boxT)
+	ctx.builtinScope.define(boxSym)
+	ctx.globalTypes["Box"] = boxSym
+
+	# WeakRef<T>
+	var weakT = UnitType("T")
+	var weakOptT = OptionalType(weakT)
+	var weakOptLit = TypeLiteral(br, weakOptT)
+	var weakProp = PropertyDecl(br, "value", weakOptLit, true, false, Block(br, [Return(br, NullLiteral(br))]), false, false, null)
+	var weakCtor = CreateDecl(br, [FuncParam(br, "target", weakOptLit, NullLiteral(br))], false, Block(br, []))
+	var weakStruct = StructDecl(br, "WeakRef", ["T"], [weakProp, weakCtor])
+	var weakSym = SymbolInfo("WeakRef", SymbolKind.struct, br)
+	weakSym.type = UnitType("WeakRef")
+	weakSym.declNode = weakStruct
+	weakSym.setDeclScope(ctx.builtinScope)
+	var weakMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	weakMScope.setOwnerType(weakSym)
+	weakSym.memberScope = weakMScope
+	_addTypeFieldHelper(ctx, weakSym, "value", weakOptT)
+	ctx.builtinScope.define(weakSym)
+	ctx.globalTypes["WeakRef"] = weakSym
+
+	# Array<T>
+	var arrT = UnitType("T")
+	var arrTLit = TypeLiteral(br, arrT)
+	var arrOptT = OptionalType(arrT)
+	var arrOptTLit = TypeLiteral(br, arrOptT)
+	var intLit = TypeLiteral(br, ctx.typeInt)
+	var boolLit = TypeLiteral(br, ctx.typeBool)
+	var voidLit = TypeLiteral(br, ctx.typeVoid)
+	var selfArrType = GenericType(UnitType("Array"), [arrT])
+	var selfArrLit = TypeLiteral(br, selfArrType)
+	var cmpFnType = OptionalType(ClosureType([arrT, arrT], ctx.typeBool))
+	var cmpFnLit = TypeLiteral(br, cmpFnType)
+	var predFnType = ClosureType([arrT], ctx.typeBool)
+	var predFnLit = TypeLiteral(br, predFnType)
+	var arrU = UnitType("U")
+	var arrULit = TypeLiteral(br, arrU)
+	var mapFnType = ClosureType([arrT], arrU)
+	var mapFnLit = TypeLiteral(br, mapFnType)
+	var uArrType = GenericType(UnitType("Array"), [arrU])
+	var uArrLit = TypeLiteral(br, uArrType)
+	var reduceFnType = ClosureType([arrU, arrT], arrU)
+	var reduceFnLit = TypeLiteral(br, reduceFnType)
+
+	var arrM0 = PropertyDecl(br, "count", intLit, true, false, Block(br, []), false, false, null)
+	var arrM1 = PropertyDecl(br, "first", arrOptTLit, true, false, Block(br, []), false, false, null)
+	var arrM2 = PropertyDecl(br, "last", arrOptTLit, true, false, Block(br, []), false, false, null)
+	var arrM3 = FuncDecl(br, "append", [], [FuncParam(br, "item", arrTLit, null)], voidLit, false, false, false, Block(br, []))
+	var arrM4 = FuncDecl(br, "insert", [], [FuncParam(br, "index", intLit, null), FuncParam(br, "item", arrTLit, null)], voidLit, false, false, false, Block(br, []))
+	var arrM5 = FuncDecl(br, "remove", [], [FuncParam(br, "index", intLit, null)], voidLit, false, false, false, Block(br, []))
+	var arrM6 = FuncDecl(br, "slice", [], [FuncParam(br, "start", intLit, null), FuncParam(br, "length", intLit, null)], selfArrLit, false, false, false, Block(br, []))
+	var arrM7 = FuncDecl(br, "sort", [], [FuncParam(br, "by", cmpFnLit, NullLiteral(br))], voidLit, false, false, false, Block(br, []))
+	var arrM8 = FuncDecl(br, "sorted", [], [FuncParam(br, "by", cmpFnLit, NullLiteral(br))], selfArrLit, false, false, false, Block(br, []))
+	var arrM9 = FuncDecl(br, "reverse", [], [], voidLit, false, false, false, Block(br, []))
+	var arrM10 = FuncDecl(br, "reversed", [], [], selfArrLit, false, false, false, Block(br, []))
+	var arrM11 = FuncDecl(br, "map", ["U"], [FuncParam(br, "transform", mapFnLit, null)], uArrLit, false, false, false, Block(br, []))
+	var arrM12 = FuncDecl(br, "filter", [], [FuncParam(br, "predicate", predFnLit, null)], selfArrLit, false, false, false, Block(br, []))
+	var arrM13 = FuncDecl(br, "reduce", ["U"], [FuncParam(br, "initial", arrULit, null), FuncParam(br, "combine", reduceFnLit, null)], arrULit, false, false, false, Block(br, []))
+	var intArrLit = TypeLiteral(br, GenericType(UnitType("Array"), [ctx.typeInt]))
+	var arrM14 = FuncDecl(br, "clear", [], [], voidLit, false, false, false, Block(br, []))
+	var arrM15 = FuncDecl(br, "find", [], [FuncParam(br, "item", arrTLit, null)], intLit, false, false, false, Block(br, []))
+	var arrM16 = FuncDecl(br, "findAll", [], [FuncParam(br, "item", arrTLit, null)], intArrLit, false, false, false, Block(br, []))
+	var arrCtor = CreateDecl(br, [], false, Block(br, []))
+	var arrStruct = StructDecl(br, "Array", ["T"], [arrM0, arrM1, arrM2, arrM3, arrM4, arrM5, arrM6, arrM7, arrM8, arrM9, arrM10, arrM11, arrM12, arrM13, arrM14, arrM15, arrM16, arrCtor])
+
+	var arrSym = SymbolInfo("Array", SymbolKind.struct, br)
+	arrSym.type = UnitType("Array")
+	arrSym.declNode = arrStruct
+	arrSym.setDeclScope(ctx.builtinScope)
+	var arrMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	arrMScope.setOwnerType(arrSym)
+	arrSym.memberScope = arrMScope
+	_addTypeFieldHelper(ctx, arrSym, "count", ctx.typeInt, true)
+	_addTypeFieldHelper(ctx, arrSym, "first", arrOptT, true)
+	_addTypeFieldHelper(ctx, arrSym, "last", arrOptT, true)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM3, [arrT], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM4, [ctx.typeInt, arrT], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM5, [ctx.typeInt], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM6, [ctx.typeInt, ctx.typeInt], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM7, [cmpFnType], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM8, [cmpFnType], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM9, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM10, [], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM11, [mapFnType], uArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM12, [predFnType], selfArrType)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM13, [arrU, reduceFnType], arrU)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM14, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM15, [arrT], ctx.typeInt)
+	_registerStructMethodSym(ctx, arrSym, arrMScope, arrM16, [arrT], GenericType(UnitType("Array"), [ctx.typeInt]))
+	ctx.builtinScope.define(arrSym)
+	ctx.globalTypes["Array"] = arrSym
+
+	# HashTable<K, V>
+	var htK = UnitType("K")
+	var htV = UnitType("V")
+	var htKLit = TypeLiteral(br, htK)
+	var keysArrType = GenericType(UnitType("Array"), [htK])
+	var keysArrLit = TypeLiteral(br, keysArrType)
+	var valsArrType = GenericType(UnitType("Array"), [htV])
+	var valsArrLit = TypeLiteral(br, valsArrType)
+	var htM0 = PropertyDecl(br, "count", intLit, true, false, Block(br, []), false, false, null)
+	var htM1 = FuncDecl(br, "has", [], [FuncParam(br, "key", htKLit, null)], boolLit, false, false, false, Block(br, []))
+	var htM2 = FuncDecl(br, "remove", [], [FuncParam(br, "key", htKLit, null)], voidLit, false, false, false, Block(br, []))
+	var htM3 = PropertyDecl(br, "keys", keysArrLit, true, false, Block(br, []), false, false, null)
+	var htM4 = PropertyDecl(br, "values", valsArrLit, true, false, Block(br, []), false, false, null)
+	var htM5 = CreateDecl(br, [], false, Block(br, []))
+	var htM6 = FuncDecl(br, "clear", [], [], voidLit, false, false, false, Block(br, []))
+	var htStruct = StructDecl(br, "HashTable", ["K", "V"], [htM0, htM1, htM2, htM3, htM4, htM5, htM6])
+
+	var htSym = SymbolInfo("HashTable", SymbolKind.struct, br)
+	htSym.type = UnitType("HashTable")
+	htSym.declNode = htStruct
+	htSym.setDeclScope(ctx.builtinScope)
+	var htMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	htMScope.setOwnerType(htSym)
+	htSym.memberScope = htMScope
+	_addTypeFieldHelper(ctx, htSym, "count", ctx.typeInt, true)
+	_addTypeFieldHelper(ctx, htSym, "keys", keysArrType, true)
+	_addTypeFieldHelper(ctx, htSym, "values", valsArrType, true)
+	_registerStructMethodSym(ctx, htSym, htMScope, htM1, [htK], ctx.typeBool)
+	_registerStructMethodSym(ctx, htSym, htMScope, htM2, [htK], ctx.typeVoid)
+	_registerStructMethodSym(ctx, htSym, htMScope, htM6, [], ctx.typeVoid)
+	ctx.builtinScope.define(htSym)
+	ctx.globalTypes["HashTable"] = htSym
+
+	# Flags<T, U>
+	var flagsT = UnitType("T")
+	var flagsTLit = TypeLiteral(br, flagsT)
+	var flagsU = UnitType("U")
+	var flagsULit = TypeLiteral(br, flagsU)
+	var flagsM0 = PropertyDecl(br, "count", intLit, true, false, Block(br, []), false, false, null)
+	var flagsM0v = PropertyDecl(br, "value", flagsULit, true, false, Block(br, []), false, false, null)
+	var flagsM1 = FuncDecl(br, "add", [], [FuncParam(br, "flag", flagsTLit, null)], voidLit, false, false, false, Block(br, []))
+	var flagsM2 = FuncDecl(br, "remove", [], [FuncParam(br, "flag", flagsTLit, null)], voidLit, false, false, false, Block(br, []))
+	var flagsM3 = FuncDecl(br, "contains", [], [FuncParam(br, "flag", flagsTLit, null)], boolLit, false, false, false, Block(br, []))
+	var flagsM3e = FuncDecl(br, "isEmpty", [], [], boolLit, false, false, false, Block(br, []))
+	var flagsM4 = CreateDecl(br, [], false, Block(br, []))
+	var flagsStruct = StructDecl(br, "Flags", ["T", "U"], [flagsM0, flagsM0v, flagsM1, flagsM2, flagsM3, flagsM3e, flagsM4])
+
+	var flagsSym = SymbolInfo("Flags", SymbolKind.struct, br)
+	flagsSym.type = UnitType("Flags")
+	flagsSym.declNode = flagsStruct
+	flagsSym.setDeclScope(ctx.builtinScope)
+	var flagsMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	flagsMScope.setOwnerType(flagsSym)
+	flagsSym.memberScope = flagsMScope
+	_addTypeFieldHelper(ctx, flagsSym, "count", ctx.typeInt)
+	_addTypeFieldHelper(ctx, flagsSym, "value", flagsU)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM1, [flagsT], ctx.typeVoid)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM2, [flagsT], ctx.typeVoid)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM3, [flagsT], ctx.typeBool)
+	_registerStructMethodSym(ctx, flagsSym, flagsMScope, flagsM3e, [], ctx.typeBool)
+	ctx.builtinScope.define(flagsSym)
+	ctx.globalTypes["Flags"] = flagsSym
+
+	# print(...)
+	var printSym = SymbolInfo("print", SymbolKind.builtinFunc, br)
+	printSym.type = ClosureType([ctx.typeString], ctx.typeVoid)
+	ctx.builtinScope.define(printSym)
+
+	# C module
+	var cPath = ["C"]
+	var cScope = ctx.getOrCreateModuleScope(cPath)
+	var cNames = [
+		"Bool", "Char", "Short", "Int", "Long", "LongLong",
+		"UChar", "UShort", "UInt", "ULong", "ULongLong",
+		"Float", "Double", "LongDouble",
+		"AnyPointer", "String", "Size", "PointerDiff",
+		"Pointer", "Array", "FuncPointer"
+	]
+	for cn in cNames {
+		var cs = SymbolInfo(cn, SymbolKind.builtinType, br)
+		cs.type = MemberType(UnitType("C"), cn)
+		cs.memberScope = Scope(ScopeKind.typeBody, cScope)
+		cs.modulePath = cPath
+		cScope.define(cs)
+	}
+	var cAddrOf = SymbolInfo("addressOf", SymbolKind.builtinFunc, br)
+	cAddrOf.type = ClosureType([ctx.typeUnknown], ctx.typeUnknown)
+	cAddrOf.modulePath = cPath
+	cScope.define(cAddrOf)
+
+	var cBytePtrT = GenericType(MemberType(UnitType("C"), "Pointer"), [ctx.typeByte])
+	var byteArrT = GenericType(UnitType("Array"), [ctx.typeByte])
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "stringToZPointer", [ctx.typeString], cBytePtrT)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "stringToPointer", [ctx.typeString], cBytePtrT)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "bytesToPointer", [byteArrT], cBytePtrT)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "byteBufferToPointer", [bbType], cBytePtrT)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "zPointerToString", [cBytePtrT], ctx.typeString)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "pointerToString", [cBytePtrT, ctx.typeInt], ctx.typeString)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "pointerToBytes", [cBytePtrT, ctx.typeInt], byteArrT)
+	_addModuleBuiltinFunc(ctx, cScope, cPath, "pointerToByteBuffer", [cBytePtrT, ctx.typeInt], bbType)
+
+	# enum C.DynamicLibraryFlag
+	var dlFlagType = MemberType(UnitType("C"), "DynamicLibraryFlag")
+	var dlFlagCases = ["lazy", "now", "local", "global"]
+	var dlFlagMembers [EnumMember] = []
+	for fc in dlFlagCases {
+		dlFlagMembers.append(EnumMember(br, fc, null))
+	}
+	var dlFlagSym = SymbolInfo("DynamicLibraryFlag", SymbolKind.enum, br)
+	dlFlagSym.type = dlFlagType
+	dlFlagSym.declNode = EnumDecl(br, "DynamicLibraryFlag", dlFlagMembers)
+	dlFlagSym.modulePath = cPath
+	dlFlagSym.setDeclScope(cScope)
+	var dlFlagMScope = Scope(ScopeKind.typeBody, cScope)
+	dlFlagMScope.setOwnerType(dlFlagSym)
+	dlFlagSym.memberScope = dlFlagMScope
+	for fc in dlFlagCases {
+		var cs = SymbolInfo(fc, SymbolKind.enumMember, br)
+		cs.type = dlFlagType
+		cs.ownerTypeName = "DynamicLibraryFlag"
+		dlFlagMScope.define(cs)
+	}
+	cScope.define(dlFlagSym)
+
+	# class C.DynamicLibrary
+	var dlFlagsType = GenericType(UnitType("Flags"), [dlFlagType])
+	var dlType = MemberType(UnitType("C"), "DynamicLibrary")
+	var cAnyPtrT = MemberType(UnitType("C"), "AnyPointer")
+	var dlCtor = CreateDecl(br, [
+		FuncParam(br, "path", TypeLiteral(br, ctx.typeString), null),
+		FuncParam(br, "flags", TypeLiteral(br, dlFlagsType), IntLiteral(br, 0))
+	], true, Block(br, []))
+	var dlSym = SymbolInfo("DynamicLibrary", SymbolKind.class, br)
+	dlSym.type = dlType
+	dlSym.declNode = ClassDecl(br, "DynamicLibrary", [], false, null, [dlCtor])
+	dlSym.modulePath = cPath
+	dlSym.setDeclScope(cScope)
+	var dlMScope = Scope(ScopeKind.typeBody, cScope)
+	dlMScope.setOwnerType(dlSym)
+	dlSym.memberScope = dlMScope
+	_addTypeFieldHelper(ctx, dlSym, "path", ctx.typeString, true)
+	_addTypeFieldHelper(ctx, dlSym, "isLoaded", ctx.typeBool, true)
+	_addTypeFieldHelper(ctx, dlSym, "handle", cAnyPtrT, true)
+	_addTypeMethodHelper(ctx, dlSym, "query", [ctx.typeString], OptionalType(cAnyPtrT))
+	_addTypeMethodHelper(ctx, dlSym, "close", [], ctx.typeVoid)
+	_addThrowingTypeMethodHelper(ctx, dlSym, "current", [], dlType)
+	_addTypeMethodHelper(ctx, dlSym, "resolvePath", [ctx.typeString], ctx.typeString)
+	cScope.define(dlSym)
+
+	ctx.getOrCreateModuleScope(["C", "StandardLibrary"])
+	ctx.getOrCreateModuleScope(["Nira", "Packaging"])
+
+	# Built-in TaskScheduler module (coroutine, event loop, & thread pool runtime)
+	var tsPath = ["TaskScheduler"]
+	var tsScope = ctx.getOrCreateModuleScope(tsPath)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_notifySettled", [ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_setWaiter", [ctx.typeAny, ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_runBlocking", [ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_lock", [], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_unlock", [], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "_isSettled", [ctx.typeAny], ctx.typeBool)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "submitRead", [ctx.typeInt, bbType, ctx.typeInt, ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "submitWrite", [ctx.typeInt, bbType, ctx.typeInt, ctx.typeInt, ctx.typeInt, ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "cancel", [ctx.typeAny], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "sleep", [ctx.typeInt], ctx.typeVoid)
+	_addModuleBuiltinFunc(ctx, tsScope, tsPath, "step", [], ctx.typeVoid)
+
+	# Built-in AsyncIO module
+	var aioPath = ["AsyncIO"]
+	var aioScope = ctx.getOrCreateModuleScope(aioPath)
+	var taskIntType = GenericType(UnitType("Task"), [ctx.typeInt])
+	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "read", [ctx.typeInt, ctx.typeInt, bbType], taskIntType)
+	_addModuleBuiltinFunc(ctx, aioScope, aioPath, "write", [ctx.typeInt, ctx.typeInt, bbType, ctx.typeInt], taskIntType)
+	var aioMaxConcSym = SymbolInfo("maxConcurrency", SymbolKind.var, br)
+	aioMaxConcSym.type = ctx.typeInt
+	aioMaxConcSym.modulePath = aioPath
+	aioMaxConcSym.setDeclScope(aioScope)
+	aioScope.define(aioMaxConcSym)
+}
+
+func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
+	# enum TaskStatus
+	var tsNames = ["created", "started", "running", "failed", "canceled", "completed"]
+	var tsMembers [EnumMember] = []
+	for tsn in tsNames {
+		tsMembers.append(EnumMember(br, tsn, null))
+	}
+	var tsEnum = EnumDecl(br, "TaskStatus", tsMembers)
+	var tsType = UnitType("TaskStatus")
+	var tsSym = SymbolInfo("TaskStatus", SymbolKind.enum, br)
+	tsSym.type = tsType
+	tsSym.declNode = tsEnum
+	tsSym.setDeclScope(ctx.builtinScope)
+	var tsMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	tsMScope.setOwnerType(tsSym)
+	tsSym.memberScope = tsMScope
+	for tsn in tsNames {
+		var ms = SymbolInfo(tsn, SymbolKind.enumMember, br)
+		ms.type = tsType
+		ms.ownerTypeName = "TaskStatus"
+		tsMScope.define(ms)
+	}
+	ctx.builtinScope.define(tsSym)
+	ctx.globalTypes["TaskStatus"] = tsSym
+
+	var tParam = UnitType("T")
+	var tLit = TypeLiteral(br, tParam)
+	var tOpt = OptionalType(tParam)
+	var tOptLit = TypeLiteral(br, tOpt)
+	var tErrLit = TypeLiteral(br, ErrorType(tParam))
+	var boolLit = TypeLiteral(br, ctx.typeBool)
+	var voidLit = TypeLiteral(br, ctx.typeVoid)
+	var strLit = TypeLiteral(br, ctx.typeString)
+	var errLit = TypeLiteral(br, ctx.typeError)
+	var errOptLit = TypeLiteral(br, OptionalType(ctx.typeError))
+	var tsLit = TypeLiteral(br, tsType)
+
+	var fStatus = Decl(br, "status", tsLit, null)
+	var fSettled = Decl(br, "isSettled", boolLit, null)
+	var fIsErr = Decl(br, "isError", boolLit, null)
+	var fHasVal = Decl(br, "hasValue", boolLit, null)
+	var fVal = Decl(br, "resultValue", tOptLit, null)
+	var fErr = Decl(br, "resultError", errOptLit, null)
+
+	var ctorBody = Block(br, [
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "created")),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, false)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, false)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "hasValue"), BoolLiteral(br, false)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultValue"), NullLiteral(br)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), NullLiteral(br)),
+	])
+	var ctor = CreateDecl(br, [], false, ctorBody)
+
+	var mOnReady = FuncDecl(br, "onReady", [], [], voidLit, false, true, false, Block(br, []))
+	var intLit = TypeLiteral(br, ctx.typeInt)
+	var bbType = UnitType("ByteBuffer")
+	var bbLit = TypeLiteral(br, bbType)
+	var mOnComplete = FuncDecl(br, "onComplete", [], [FuncParam(br, "result", intLit, null)], voidLit, false, true, false, Block(br, []))
+	var mCancel = FuncDecl(br, "cancel", [], [], voidLit, false, true, false, Block(br, [
+		Decl(br, "_cancelErr", null, Call(br, ID(br, "Error"), [StringLiteral(br, "task canceled")])),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "canceled")),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "_cancelErr")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "cancel"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+	]))
+	var mSubmitRead = FuncDecl(br, "submitRead", [], [
+		FuncParam(br, "handle", intLit, null),
+		FuncParam(br, "buffer", bbLit, null),
+		FuncParam(br, "offset", intLit, null),
+	], voidLit, false, false, false, Block(br, [
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "running")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "submitRead"), [
+			ID(br, "handle"),
+			ID(br, "buffer"),
+			ID(br, "offset"),
+			TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny)),
+		]),
+	]))
+	var mSubmitWrite = FuncDecl(br, "submitWrite", [], [
+		FuncParam(br, "handle", intLit, null),
+		FuncParam(br, "buffer", bbLit, null),
+		FuncParam(br, "count", intLit, null),
+		FuncParam(br, "offset", intLit, null),
+		FuncParam(br, "bufOffset", intLit, IntLiteral(br, 0)),
+	], voidLit, false, false, false, Block(br, [
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "running")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "submitWrite"), [
+			ID(br, "handle"),
+			ID(br, "buffer"),
+			ID(br, "bufOffset"),
+			ID(br, "count"),
+			ID(br, "offset"),
+			TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny)),
+		]),
+	]))
+
+	var mResolveBody = Block(br, [
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "completed")),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, false)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "hasValue"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultValue"), ID(br, "val")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+	])
+	var mResolve = FuncDecl(br, "resolve", [], [FuncParam(br, "val", tLit, null)], voidLit, false, false, false, mResolveBody)
+
+	var mRejectBody = Block(br, [
+		Decl(br, "_rejErr", null, Call(br, ID(br, "Error"), [ID(br, "msg")])),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "failed")),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "_rejErr")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+	])
+	var mReject = FuncDecl(br, "reject", [], [FuncParam(br, "msg", strLit, null)], voidLit, false, false, false, mRejectBody)
+
+	var mRejectErrBody = Block(br, [
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_lock"), []),
+		If(br, MemberAccess(br, ID(br, "self"), "isSettled"), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+			Return(br, null),
+		]), null),
+		Assign(br, MemberAccess(br, ID(br, "self"), "status"), MemberAccess(br, ID(br, "TaskStatus"), "failed")),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isSettled"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "isError"), BoolLiteral(br, true)),
+		Assign(br, MemberAccess(br, ID(br, "self"), "resultError"), ID(br, "err")),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_unlock"), []),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_notifySettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+	])
+	var mRejectErr = FuncDecl(br, "rejectError", [], [FuncParam(br, "err", errLit, null)], voidLit, false, false, false, mRejectErrBody)
+
+	var errCheck = If(br, BinOp(br, Op.notEqual, MemberAccess(br, ID(br, "self"), "resultError"), NullLiteral(br)),
+		Block(br, [Return(br, MemberAccess(br, ID(br, "self"), "resultError"))]), null)
+	var valCheck = If(br, BinOp(br, Op.notEqual, MemberAccess(br, ID(br, "self"), "resultValue"), NullLiteral(br)),
+		Block(br, [Return(br, MemberAccess(br, ID(br, "self"), "resultValue"))]), null)
+	var mAwaitBody = Block(br, [
+		If(br, MemberAccess(br, ID(br, "self"), "isError"), Block(br, [
+			errCheck,
+			Return(br, Call(br, ID(br, "Error"), [StringLiteral(br, "task failed")])),
+		]), null),
+		valCheck,
+		Return(br, Call(br, ID(br, "Error"), [StringLiteral(br, "task resolved without value")])),
+	])
+	var mAwait = FuncDecl(br, "_awaitResult", [], [], tErrLit, true, false, false, mAwaitBody)
+
+	var mRunBlockingBody = Block(br, [
+		If(br, UnOp(br, Op.logicNot, Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_isSettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))])), Block(br, [
+			Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_runBlocking"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]),
+		]), null),
+		Return(br, ErrorPropagate(br, Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), []))),
+	])
+	var mRunBlocking = FuncDecl(br, "_runBlocking", [], [], tErrLit, true, false, false, mRunBlockingBody)
+
+	var pValueBody = Block(br, [
+		Return(br, Call(br, MemberAccess(br, ID(br, "self"), "_runBlocking"), [])),
+	])
+	var pValue = PropertyDecl(br, "value", tErrLit, true, false, pValueBody, false, false, null)
+
+	var thenCbType = ClosureType([ErrorType(tParam)], ctx.typeVoid)
+	var thenCbLit = TypeLiteral(br, thenCbType)
+	var twRunType = ClosureType([], ctx.typeVoid)
+	var twRunLit = TypeLiteral(br, twRunType)
+	var twCall = Call(br, ID(br, "completeCallback"), [Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), [])])
+	var twClos = ClosureLiteral(br, [], null, Block(br, [twCall]))
+	var waiterCtorCall = Call(br, GenericArgs(br, ID(br, "_TaskWaiter"), [tLit]), [twClos])
+	var mThenBody = Block(br, [
+		If(br, Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_isSettled"), [TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny))]), Block(br, [
+			Call(br, ID(br, "completeCallback"), [Call(br, MemberAccess(br, ID(br, "self"), "_awaitResult"), [])]),
+			Return(br, null),
+		]), null),
+		Decl(br, "_w", null, waiterCtorCall),
+		Call(br, MemberAccess(br, ID(br, "TaskScheduler"), "_setWaiter"), [
+			TypeCast(br, ID(br, "self"), TypeLiteral(br, ctx.typeAny)),
+			TypeCast(br, ID(br, "_w"), TypeLiteral(br, ctx.typeAny)),
+		]),
+	])
+	var mThen = FuncDecl(br, "then", [], [FuncParam(br, "completeCallback", thenCbLit, null)], voidLit, false, false, false, mThenBody)
+
+	var taskClass = ClassDecl(br, "Task", ["T"], true, null, [
+		fStatus, fSettled, fIsErr, fHasVal, fVal, fErr, ctor, mOnReady, mOnComplete, mCancel, mSubmitRead, mSubmitWrite, mResolve, mReject, mRejectErr, mAwait, mRunBlocking, pValue, mThen
+	])
+	var taskSym = SymbolInfo("Task", SymbolKind.class, br)
+	taskSym.type = UnitType("Task")
+	taskSym.declNode = taskClass
+	taskSym.isOpen = true
+	taskSym.setDeclScope(ctx.builtinScope)
+	var mScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	mScope.setOwnerType(taskSym)
+	taskSym.memberScope = mScope
+	_addTypeFieldHelper(ctx, taskSym, "status", tsType)
+	_addTypeFieldHelper(ctx, taskSym, "isSettled", ctx.typeBool)
+	_addTypeFieldHelper(ctx, taskSym, "isError", ctx.typeBool)
+	_addTypeFieldHelper(ctx, taskSym, "hasValue", ctx.typeBool)
+	_addTypeFieldHelper(ctx, taskSym, "resultValue", tOpt)
+	_addTypeFieldHelper(ctx, taskSym, "resultError", OptionalType(ctx.typeError))
+	_addTypeFieldHelper(ctx, taskSym, "value", ErrorType(tParam), true)
+	_registerStructMethodSym(ctx, taskSym, mScope, mOnReady, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mOnComplete, [ctx.typeInt], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mCancel, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mSubmitRead, [ctx.typeInt, bbType, ctx.typeInt], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mSubmitWrite, [ctx.typeInt, bbType, ctx.typeInt, ctx.typeInt, ctx.typeInt], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mResolve, [tParam], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mReject, [ctx.typeString], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mRejectErr, [ctx.typeError], ctx.typeVoid)
+	_registerStructMethodSym(ctx, taskSym, mScope, mAwait, [], ErrorType(tParam))
+	_registerStructMethodSym(ctx, taskSym, mScope, mRunBlocking, [], ErrorType(tParam))
+	_registerStructMethodSym(ctx, taskSym, mScope, mThen, [thenCbType], ctx.typeVoid)
+	ctx.builtinScope.define(taskSym)
+	ctx.globalTypes["Task"] = taskSym
+
+	# _TaskWaiter<T>
+	var twBaseLit = TypeLiteral(br, GenericType(UnitType("Task"), [tParam]))
+	var twFRun = Decl(br, "run", twRunLit, null)
+	var twCtor = CreateDecl(br, [FuncParam(br, "run", twRunLit, null)], false, Block(br, [
+		Assign(br, MemberAccess(br, ID(br, "self"), "run"), ID(br, "run")),
+	]))
+	var twOnReady = FuncDecl(br, "onReady", [], [], voidLit, false, false, true, Block(br, [
+		Call(br, MemberAccess(br, ID(br, "self"), "run"), []),
+	]))
+	var twClass = ClassDecl(br, "_TaskWaiter", ["T"], false, twBaseLit, [twFRun, twCtor, twOnReady])
+	var twSym = SymbolInfo("_TaskWaiter", SymbolKind.class, br)
+	twSym.type = UnitType("_TaskWaiter")
+	twSym.declNode = twClass
+	twSym.setDeclScope(ctx.builtinScope)
+	var twMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	twMScope.setOwnerType(twSym)
+	twSym.memberScope = twMScope
+	_addTypeFieldHelper(ctx, twSym, "run", twRunType)
+	_registerStructMethodSym(ctx, twSym, twMScope, twOnReady, [], ctx.typeVoid)
+	ctx.builtinScope.define(twSym)
+	ctx.globalTypes["_TaskWaiter"] = twSym
+
+	# Thread
+	var thFnType = ClosureType([], ctx.typeVoid)
+	var thCtor = CreateDecl(br, [FuncParam(br, "fn", TypeLiteral(br, thFnType), null)], false, Block(br, []))
+	var thJoin = FuncDecl(br, "join", [], [], voidLit, false, false, false, Block(br, []))
+	var thDetach = FuncDecl(br, "detach", [], [], voidLit, false, false, false, Block(br, []))
+	var thClass = ClassDecl(br, "Thread", [], false, null, [thCtor, thJoin, thDetach])
+	var thSym = SymbolInfo("Thread", SymbolKind.class, br)
+	thSym.type = UnitType("Thread")
+	thSym.declNode = thClass
+	thSym.setDeclScope(ctx.builtinScope)
+	var thMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	thMScope.setOwnerType(thSym)
+	thSym.memberScope = thMScope
+	_registerStructMethodSym(ctx, thSym, thMScope, thJoin, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, thSym, thMScope, thDetach, [], ctx.typeVoid)
+	ctx.builtinScope.define(thSym)
+	ctx.globalTypes["Thread"] = thSym
+
+	# Atomic<T>
+	var atValDecl = Decl(br, "value", tLit, null)
+	var atCtor = CreateDecl(br, [FuncParam(br, "initial", tLit, null)], false, Block(br, []))
+	var atAdd = FuncDecl(br, "add", [], [FuncParam(br, "delta", tLit, null)], tLit, false, false, false, Block(br, []))
+	var atSub = FuncDecl(br, "sub", [], [FuncParam(br, "delta", tLit, null)], tLit, false, false, false, Block(br, []))
+	var atLoad = FuncDecl(br, "load", [], [], tLit, false, false, false, Block(br, []))
+	var atStore = FuncDecl(br, "store", [], [FuncParam(br, "val", tLit, null)], voidLit, false, false, false, Block(br, []))
+	var atSwap = FuncDecl(br, "swap", [], [FuncParam(br, "val", tLit, null)], tLit, false, false, false, Block(br, []))
+	var atCas = FuncDecl(br, "compareExchange", [], [FuncParam(br, "expected", tLit, null), FuncParam(br, "desired", tLit, null)], boolLit, false, false, false, Block(br, []))
+	var atClass = ClassDecl(br, "Atomic", ["T"], false, null, [atValDecl, atCtor, atAdd, atSub, atLoad, atStore, atSwap, atCas])
+	var atSym = SymbolInfo("Atomic", SymbolKind.class, br)
+	atSym.type = UnitType("Atomic")
+	atSym.declNode = atClass
+	atSym.setDeclScope(ctx.builtinScope)
+	var atMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	atMScope.setOwnerType(atSym)
+	atSym.memberScope = atMScope
+	_addTypeFieldHelper(ctx, atSym, "value", tParam)
+	_registerStructMethodSym(ctx, atSym, atMScope, atAdd, [tParam], tParam)
+	_registerStructMethodSym(ctx, atSym, atMScope, atSub, [tParam], tParam)
+	_registerStructMethodSym(ctx, atSym, atMScope, atLoad, [], tParam)
+	_registerStructMethodSym(ctx, atSym, atMScope, atStore, [tParam], ctx.typeVoid)
+	_registerStructMethodSym(ctx, atSym, atMScope, atSwap, [tParam], tParam)
+	_registerStructMethodSym(ctx, atSym, atMScope, atCas, [tParam, tParam], ctx.typeBool)
+	ctx.builtinScope.define(atSym)
+	ctx.globalTypes["Atomic"] = atSym
+
+	# Mutex
+	var muCtor = CreateDecl(br, [], false, Block(br, []))
+	var muLock = FuncDecl(br, "lock", [], [], voidLit, false, false, false, Block(br, []))
+	var muTryLock = FuncDecl(br, "tryLock", [], [], boolLit, false, false, false, Block(br, []))
+	var muUnlock = FuncDecl(br, "unlock", [], [], voidLit, false, false, false, Block(br, []))
+	var muWithLock = FuncDecl(br, "withLock", [], [FuncParam(br, "fn", TypeLiteral(br, thFnType), null)], voidLit, false, false, false, Block(br, []))
+	var muPair = _registerBuiltinClass(ctx, "Mutex", [muCtor, muLock, muTryLock, muUnlock, muWithLock])
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muLock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muTryLock, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muUnlock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, muPair.sym, muPair.scope, muWithLock, [thFnType], ctx.typeVoid)
+
+	# ConditionVariable
+	var muLit = TypeLiteral(br, UnitType("Mutex"))
+	var cvCtor = CreateDecl(br, [], false, Block(br, []))
+	var cvWait = FuncDecl(br, "wait", [], [FuncParam(br, "mutex", muLit, null)], voidLit, false, false, false, Block(br, []))
+	var cvWaitTimeout = FuncDecl(br, "waitTimeout", [], [FuncParam(br, "mutex", muLit, null), FuncParam(br, "timeoutMs", intLit, null)], boolLit, false, false, false, Block(br, []))
+	var cvSignal = FuncDecl(br, "signal", [], [], voidLit, false, false, false, Block(br, []))
+	var cvBroadcast = FuncDecl(br, "broadcast", [], [], voidLit, false, false, false, Block(br, []))
+	var cvPair = _registerBuiltinClass(ctx, "ConditionVariable", [cvCtor, cvWait, cvWaitTimeout, cvSignal, cvBroadcast])
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvWait, [UnitType("Mutex")], ctx.typeVoid)
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvWaitTimeout, [UnitType("Mutex"), ctx.typeInt], ctx.typeBool)
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvSignal, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, cvPair.sym, cvPair.scope, cvBroadcast, [], ctx.typeVoid)
+
+	# RwLock
+	var rwCtor = CreateDecl(br, [], false, Block(br, []))
+	var rwRLock = FuncDecl(br, "readLock", [], [], voidLit, false, false, false, Block(br, []))
+	var rwTryRLock = FuncDecl(br, "tryReadLock", [], [], boolLit, false, false, false, Block(br, []))
+	var rwWLock = FuncDecl(br, "writeLock", [], [], voidLit, false, false, false, Block(br, []))
+	var rwTryWLock = FuncDecl(br, "tryWriteLock", [], [], boolLit, false, false, false, Block(br, []))
+	var rwUnlock = FuncDecl(br, "unlock", [], [], voidLit, false, false, false, Block(br, []))
+	var rwPair = _registerBuiltinClass(ctx, "RwLock", [rwCtor, rwRLock, rwTryRLock, rwWLock, rwTryWLock, rwUnlock])
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwRLock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwTryRLock, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwWLock, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwTryWLock, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, rwPair.sym, rwPair.scope, rwUnlock, [], ctx.typeVoid)
+
+	# Semaphore
+	var semCtor = CreateDecl(br, [FuncParam(br, "initial", intLit, null)], false, Block(br, []))
+	var semAcq = FuncDecl(br, "acquire", [], [], voidLit, false, false, false, Block(br, []))
+	var semTryAcq = FuncDecl(br, "tryAcquire", [], [], boolLit, false, false, false, Block(br, []))
+	var semRel = FuncDecl(br, "release", [], [], voidLit, false, false, false, Block(br, []))
+	var semPair = _registerBuiltinClass(ctx, "Semaphore", [semCtor, semAcq, semTryAcq, semRel])
+	_registerStructMethodSym(ctx, semPair.sym, semPair.scope, semAcq, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, semPair.sym, semPair.scope, semTryAcq, [], ctx.typeBool)
+	_registerStructMethodSym(ctx, semPair.sym, semPair.scope, semRel, [], ctx.typeVoid)
+
+	# WaitGroup
+	var wgCtor = CreateDecl(br, [], false, Block(br, []))
+	var wgAdd = FuncDecl(br, "add", [], [FuncParam(br, "delta", intLit, null)], voidLit, false, false, false, Block(br, []))
+	var wgDone = FuncDecl(br, "done", [], [], voidLit, false, false, false, Block(br, []))
+	var wgWait = FuncDecl(br, "wait", [], [], voidLit, false, false, false, Block(br, []))
+	var wgPair = _registerBuiltinClass(ctx, "WaitGroup", [wgCtor, wgAdd, wgDone, wgWait])
+	_registerStructMethodSym(ctx, wgPair.sym, wgPair.scope, wgAdd, [ctx.typeInt], ctx.typeVoid)
+	_registerStructMethodSym(ctx, wgPair.sym, wgPair.scope, wgDone, [], ctx.typeVoid)
+	_registerStructMethodSym(ctx, wgPair.sym, wgPair.scope, wgWait, [], ctx.typeVoid)
+
+	# Barrier
+	var barCtor = CreateDecl(br, [FuncParam(br, "count", intLit, null)], false, Block(br, []))
+	var barWait = FuncDecl(br, "wait", [], [], boolLit, false, false, false, Block(br, []))
+	var barPair = _registerBuiltinClass(ctx, "Barrier", [barCtor, barWait])
+	_registerStructMethodSym(ctx, barPair.sym, barPair.scope, barWait, [], ctx.typeBool)
+
+	# Actor<T>
+	var actWithLockFnT = ClosureType([tParam], ctx.typeVoid)
+	var actCtor = CreateDecl(br, [FuncParam(br, "initial", tLit, null)], false, Block(br, []))
+	var actWithLock = FuncDecl(br, "withLock", [], [FuncParam(br, "fn", TypeLiteral(br, actWithLockFnT), null)], voidLit, false, false, false, Block(br, []))
+	var actClass = ClassDecl(br, "Actor", ["T"], false, null, [actCtor, actWithLock])
+	var actSym = SymbolInfo("Actor", SymbolKind.class, br)
+	actSym.type = UnitType("Actor")
+	actSym.declNode = actClass
+	actSym.setDeclScope(ctx.builtinScope)
+	var actMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	actMScope.setOwnerType(actSym)
+	actSym.memberScope = actMScope
+	_registerStructMethodSym(ctx, actSym, actMScope, actWithLock, [actWithLockFnT], ctx.typeVoid)
+	ctx.builtinScope.define(actSym)
+	ctx.globalTypes["Actor"] = actSym
+
+	# Channel<T>
+	var chOpt = OptionalType(tParam)
+	var chOptLit = TypeLiteral(br, chOpt)
+	var chCtor = CreateDecl(br, [FuncParam(br, "capacity", intLit, IntLiteral(br, 0))], false, Block(br, []))
+	var chSend = FuncDecl(br, "send", [], [FuncParam(br, "value", tLit, null)], boolLit, false, false, false, Block(br, []))
+	var chTrySend = FuncDecl(br, "trySend", [], [FuncParam(br, "value", tLit, null)], boolLit, false, false, false, Block(br, []))
+	var chRecv = FuncDecl(br, "receive", [], [], chOptLit, false, false, false, Block(br, []))
+	var chTryRecv = FuncDecl(br, "tryReceive", [], [], chOptLit, false, false, false, Block(br, []))
+	var chClose = FuncDecl(br, "close", [], [], voidLit, false, false, false, Block(br, []))
+	var chIsClosed = Decl(br, "isClosed", boolLit, null)
+	var chCount = Decl(br, "count", intLit, null)
+	var chClass = ClassDecl(br, "Channel", ["T"], false, null, [chCtor, chSend, chTrySend, chRecv, chTryRecv, chClose, chIsClosed, chCount])
+	var chSym = SymbolInfo("Channel", SymbolKind.class, br)
+	chSym.type = UnitType("Channel")
+	chSym.declNode = chClass
+	chSym.setDeclScope(ctx.builtinScope)
+	var chMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	chMScope.setOwnerType(chSym)
+	chSym.memberScope = chMScope
+	_addTypeFieldHelper(ctx, chSym, "isClosed", ctx.typeBool)
+	_addTypeFieldHelper(ctx, chSym, "count", ctx.typeInt)
+	_registerStructMethodSym(ctx, chSym, chMScope, chSend, [tParam], ctx.typeBool)
+	_registerStructMethodSym(ctx, chSym, chMScope, chTrySend, [tParam], ctx.typeBool)
+	_registerStructMethodSym(ctx, chSym, chMScope, chRecv, [], chOpt)
+	_registerStructMethodSym(ctx, chSym, chMScope, chTryRecv, [], chOpt)
+	_registerStructMethodSym(ctx, chSym, chMScope, chClose, [], ctx.typeVoid)
+	ctx.builtinScope.define(chSym)
+	ctx.globalTypes["Channel"] = chSym
+}
+
+func _registerBuiltinClass(ctx AnalyzerContext, name String, members [Node]) (sym SymbolInfo, scope Scope) {
+	var br = Range()
+	var cls = ClassDecl(br, name, [], false, null, members)
+	var sym = SymbolInfo(name, SymbolKind.class, br)
+	sym.type = UnitType(name)
+	sym.declNode = cls
+	sym.setDeclScope(ctx.builtinScope)
+	var mScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	mScope.setOwnerType(sym)
+	sym.memberScope = mScope
+	ctx.builtinScope.define(sym)
+	ctx.globalTypes[name] = sym
+	return (sym: sym, scope: mScope)
+}
+
+func _registerStructMethodSym(ctx AnalyzerContext, owner SymbolInfo, mScope Scope, fn FuncDecl, ps [Type], retT Type) {
+	var m = SymbolInfo(fn.name, SymbolKind.func, Range())
+	m.type = ClosureType(ps, retT)
+	m.declNode = fn
+	m.setDeclScope(mScope)
+	m.ownerTypeName = owner.name
+	m.isOpen = fn.isOpen
+	mScope.define(m)
+}
+
+func _addModuleBuiltinFunc(ctx AnalyzerContext, mScope Scope, modPath [String], name String, ps [Type], ret Type) {
+	var sym = SymbolInfo(name, SymbolKind.builtinFunc, Range())
+	sym.type = ClosureType(ps, ret)
+	sym.modulePath = modPath
+	mScope.define(sym)
+}
+
+func _registerMathType(ctx AnalyzerContext, name String, ft Type) SymbolInfo {
+	var sym = _addBuiltinTypeHelper(ctx, name, UnitType(name))
+	var props = ["pi", "tau", "e", "ln2", "ln10", "sqrt2", "inf", "nan"]
+	for p in props {
+		_addTypeFieldHelper(ctx, sym, p, ft, true)
+	}
+	var unaryFns = [
+		"sin", "cos", "tan", "asin", "acos", "atan",
+		"sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+		"exp", "exp2", "expm1", "log", "log10", "log2", "log1p",
+		"sqrt", "cbrt", "ceil", "floor", "round", "trunc",
+		"abs", "toRadians", "toDegrees"
+	]
+	for fn in unaryFns {
+		_addTypeMethodHelper(ctx, sym, fn, [ft], ft)
+	}
+	var binaryFns = ["atan2", "pow", "hypot", "fmod", "remainder", "copysign", "min", "max"]
+	for fn in binaryFns {
+		_addTypeMethodHelper(ctx, sym, fn, [ft, ft], ft)
+	}
+	_addTypeMethodHelper(ctx, sym, "fma", [ft, ft, ft], ft)
+	var predFns = ["isNaN", "isInf", "isFinite"]
+	for fn in predFns {
+		_addTypeMethodHelper(ctx, sym, fn, [ft], ctx.typeBool)
+	}
+	return sym
+}
+
+func _registerBuiltinEnum(ctx AnalyzerContext, br Range, name String, members [String]) Type {
+	var enumMembers [EnumMember] = []
+	for mn in members {
+		enumMembers.append(EnumMember(br, mn, null))
+	}
+	var decl = EnumDecl(br, name, enumMembers)
+	var t = UnitType(name)
+	var sym = SymbolInfo(name, SymbolKind.enum, br)
+	sym.type = t
+	sym.declNode = decl
+	sym.setDeclScope(ctx.builtinScope)
+	var mScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
+	mScope.setOwnerType(sym)
+	sym.memberScope = mScope
+	for mn in members {
+		var ms = SymbolInfo(mn, SymbolKind.enumMember, br)
+		ms.type = t
+		ms.ownerTypeName = name
+		mScope.define(ms)
+	}
+	ctx.builtinScope.define(sym)
+	ctx.globalTypes[name] = sym
+	return t
+}
+
+func _registerPrecompileBuiltins(ctx AnalyzerContext, br Range) {
+	var osType = _registerBuiltinEnum(ctx, br, "BuildTargetOS", ["linux", "macos", "windows", "unknown"])
+	var archType = _registerBuiltinEnum(ctx, br, "BuildTargetArch", ["x86_64", "arm64", "x86", "arm", "unknown"])
+	var endianType = _registerBuiltinEnum(ctx, br, "BuildTargetEndian", ["little", "big"])
+	var profileType = _registerBuiltinEnum(ctx, br, "BuildProfile", ["debug", "release", "releaseWithDebugSymbol"])
+
+	var targetSym = _addBuiltinTypeHelper(ctx, "BuildTarget", UnitType("BuildTarget"))
+	_addTypeFieldHelper(ctx, targetSym, "os", osType, true)
+	_addTypeFieldHelper(ctx, targetSym, "arch", archType, true)
+	_addTypeFieldHelper(ctx, targetSym, "endian", endianType, true)
+	_addTypeFieldHelper(ctx, targetSym, "pointerSize", ctx.typeInt, true)
+
+	var compilerSym = _addBuiltinTypeHelper(ctx, "BuildCompiler", UnitType("BuildCompiler"))
+	_addTypeFieldHelper(ctx, compilerSym, "version", ctx.typeString, true)
+	_addTypeFieldHelper(ctx, compilerSym, "profile", profileType, true)
+	_addTypeFieldHelper(ctx, compilerSym, "isDebug", ctx.typeBool, true)
+	_addTypeFieldHelper(ctx, compilerSym, "isRelease", ctx.typeBool, true)
+	_addTypeFieldHelper(ctx, compilerSym, "unity", ctx.typeBool, true)
+
+	var cfgSym = _addBuiltinTypeHelper(ctx, "BuildConfig", UnitType("BuildConfig"))
+	_addTypeMethodHelper(ctx, cfgSym, "has", [ctx.typeString], ctx.typeBool)
+	_addTypeMethodHelper(ctx, cfgSym, "get", [ctx.typeString, ctx.typeAny], ctx.typeAny)
+	for k in ctx.buildEnv.config.keys {
+		var cv = ctx.buildEnv.config[k]
+		var ft = ctx.typeString
+		switch cv.kind {
+			case .bool { ft = ctx.typeBool }
+			case .int { ft = ctx.typeInt }
+			case .float { ft = ctx.typeFloat }
+			case .string { ft = ctx.typeString }
+		}
+		_addTypeFieldHelper(ctx, cfgSym, k, ft, true)
+	}
+}
+
+func _registerBuiltinClassWithFields(ctx AnalyzerContext, br Range, name String, fields [(name String, t Type)]) (sym SymbolInfo, scope Scope) {
+	var declMembers [Node] = []
+	for f in fields {
+		declMembers.append(Decl(br, f.name, TypeLiteral(br, f.t), null))
+	}
+	var res = _registerBuiltinClass(ctx, name, declMembers)
+	for f in fields {
+		_addTypeFieldHelper(ctx, res.sym, f.name, f.t)
+	}
+	return res
+}
+
+func _addThrowingTypeMethodHelper(ctx AnalyzerContext, owner SymbolInfo, methodName String, params [Type], retType Type) {
+	var m = SymbolInfo(methodName, SymbolKind.func, Range())
+	m.type = ClosureType(params, ErrorType(retType))
+	m.ownerTypeName = owner.name
+	if owner.memberScope != null {
+		owner.memberScope.define(m)
+	}
+}
+
+func _registerReflectionBuiltins(ctx AnalyzerContext, br Range) {
+	# Built-in @Attribute marker
+	var attrMarker = _addBuiltinTypeHelper(ctx, "Attribute", UnitType("Attribute"))
+	attrMarker.isAttribute = true
+
+	# enum MirrorTypeKind
+	var tkType = _registerBuiltinEnum(ctx, br, "MirrorTypeKind", [
+		"int", "float", "bool", "byte", "string",
+		"struct", "class", "enum", "interface", "union",
+		"array", "hashTable", "tuple", "optional", "closure",
+		"void", "null", "unknown"
+	])
+
+	var anyArrType = GenericType(UnitType("Array"), [ctx.typeAny])
+
+	# MirrorParam
+	var mpRes = _registerBuiltinClassWithFields(ctx, br, "MirrorParam", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "typeName", t: ctx.typeString),
+		(name: "hasDefault", t: ctx.typeBool),
+	])
+
+	# MirrorField
+	var mfRes = _registerBuiltinClassWithFields(ctx, br, "MirrorField", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "typeName", t: ctx.typeString),
+		(name: "kind", t: tkType),
+		(name: "isPublic", t: ctx.typeBool),
+		(name: "isProperty", t: ctx.typeBool),
+		(name: "isReadOnly", t: ctx.typeBool),
+		(name: "attributes", t: anyArrType),
+	])
+	_addThrowingTypeMethodHelper(ctx, mfRes.sym, "get", [ctx.typeAny], ctx.typeAny)
+	_addThrowingTypeMethodHelper(ctx, mfRes.sym, "set", [ctx.typeAny, ctx.typeAny], ctx.typeVoid)
+
+	# MirrorMethod
+	var mpArrType = GenericType(UnitType("Array"), [mpRes.sym.type as Type])
+	var mmRes = _registerBuiltinClassWithFields(ctx, br, "MirrorMethod", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "isPublic", t: ctx.typeBool),
+		(name: "returnTypeName", t: ctx.typeString),
+		(name: "params", t: mpArrType),
+		(name: "attributes", t: anyArrType),
+	])
+	_addThrowingTypeMethodHelper(ctx, mmRes.sym, "call", [ctx.typeAny, anyArrType], ctx.typeAny)
+
+	# MirrorCreator
+	var mcRes = _registerBuiltinClassWithFields(ctx, br, "MirrorCreator", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "isPublic", t: ctx.typeBool),
+		(name: "params", t: mpArrType),
+		(name: "attributes", t: anyArrType),
+	])
+	_addThrowingTypeMethodHelper(ctx, mcRes.sym, "create", [anyArrType], ctx.typeAny)
+
+	# MirrorEnumCase
+	_registerBuiltinClassWithFields(ctx, br, "MirrorEnumCase", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "value", t: ctx.typeAny),
+		(name: "attributes", t: anyArrType),
+	])
+
+	# MirrorTypeInfo
+	var mfArrType = GenericType(UnitType("Array"), [mfRes.sym.type as Type])
+	var mmArrType = GenericType(UnitType("Array"), [mmRes.sym.type as Type])
+	var mcArrType = GenericType(UnitType("Array"), [mcRes.sym.type as Type])
+	var mecType = UnitType("MirrorEnumCase")
+	var mecArrType = GenericType(UnitType("Array"), [mecType])
+	var mtRes = _registerBuiltinClassWithFields(ctx, br, "MirrorTypeInfo", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "fullName", t: ctx.typeString),
+		(name: "kind", t: tkType),
+		(name: "fields", t: mfArrType),
+		(name: "methods", t: mmArrType),
+		(name: "creators", t: mcArrType),
+		(name: "enumCases", t: mecArrType),
+		(name: "attributes", t: anyArrType),
+	])
+	var mtInfoType = mtRes.sym.type as Type
+	_addTypeMethodHelper(ctx, mtRes.sym, "field", [ctx.typeString], OptionalType(mfRes.sym.type as Type))
+	_addTypeMethodHelper(ctx, mtRes.sym, "method", [ctx.typeString], OptionalType(mmRes.sym.type as Type))
+	_addThrowingTypeMethodHelper(ctx, mtRes.sym, "create", [anyArrType], ctx.typeAny)
+
+	# MirrorType<T> (handled specially in PassTypeCheck & Generator to return MirrorTypeInfo)
+	var mTypeSym = SymbolInfo("MirrorType", SymbolKind.builtinType, br)
+	mTypeSym.type = mtInfoType
+	ctx.builtinScope.define(mTypeSym)
+
+	# MirrorValueField
+	var mvfRes = _registerBuiltinClassWithFields(ctx, br, "MirrorValueField", [
+		(name: "symbol", t: ctx.typeString),
+		(name: "typeName", t: ctx.typeString),
+		(name: "kind", t: tkType),
+		(name: "isPublic", t: ctx.typeBool),
+		(name: "isProperty", t: ctx.typeBool),
+		(name: "isReadOnly", t: ctx.typeBool),
+		(name: "value", t: ctx.typeAny),
+		(name: "attributes", t: anyArrType),
+	])
+	_addThrowingTypeMethodHelper(ctx, mvfRes.sym, "set", [ctx.typeAny], ctx.typeVoid)
+
+	# MirrorValue
+	var mvfArrType = GenericType(UnitType("Array"), [mvfRes.sym.type as Type])
+	var mvCtor = CreateDecl(br, [FuncParam(br, "value", TypeLiteral(br, ctx.typeAny), null)], false, Block(br, []))
+	var mvRes = _registerBuiltinClassWithFields(ctx, br, "MirrorValue", [
+		(name: "type", t: mtInfoType),
+		(name: "value", t: ctx.typeAny),
+		(name: "fields", t: mvfArrType),
+		(name: "attributes", t: anyArrType),
+	])
+	(mvRes.sym.declNode as ClassDecl).members.append(mvCtor)
+	_addThrowingTypeMethodHelper(ctx, mvRes.sym, "get", [ctx.typeString], ctx.typeAny)
+	_addThrowingTypeMethodHelper(ctx, mvRes.sym, "set", [ctx.typeString, ctx.typeAny], ctx.typeVoid)
+	_addThrowingTypeMethodHelper(ctx, mvRes.sym, "call", [ctx.typeString, anyArrType], ctx.typeAny)
+
+	# Mirror namespace
+	var mirrorSym = _addBuiltinTypeHelper(ctx, "Mirror", UnitType("Mirror"))
+	_addTypeMethodHelper(ctx, mirrorSym, "findType", [ctx.typeString], OptionalType(mtInfoType))
+	_addTypeMethodHelper(ctx, mirrorSym, "allTypes", [], GenericType(UnitType("Array"), [mtInfoType]))
+}
+

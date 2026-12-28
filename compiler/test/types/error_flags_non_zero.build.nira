@@ -1,0 +1,6 @@
+enum BadStart {
+	a = 1,
+	b = 2,
+}
+
+var f Flags<BadStart>

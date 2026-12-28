@@ -1,0 +1,45 @@
+import Crypto
+
+func _bytesPtr(b [Byte]) C.Pointer<Byte> {
+	return if b.count > 0: C.bytesToPointer(b) else: null
+}
+
+func _lastErr() String {
+	return C.zPointerToString(nira_crypto_last_error())
+}
+
+func _hmac(alg String, key [Byte], data [Byte]) [Byte]! {
+	var buf = ByteBuffer(64)
+	var outLen = 0 as Int64
+	var rc = nira_crypto_hmac(
+		C.stringToZPointer(alg),
+		_bytesPtr(key),
+		key.count as Int64,
+		_bytesPtr(data),
+		data.count as Int64,
+		C.byteBufferToPointer(buf),
+		C.addressOf(outLen)
+	)
+	if rc != (0 as Int32) {
+		return CryptoError(_lastErr())
+	}
+	return C.pointerToBytes(C.byteBufferToPointer(buf), outLen as Int)
+}
+
+func sha256(key [Byte], data [Byte]) [Byte]! {
+	return _hmac("sha256", key, data)!
+}
+
+func sha256Hex(key String, data String) String! {
+	var mac = _hmac("sha256", key.toBytes(), data.toBytes())!
+	return Crypto.toHex(mac)
+}
+
+func sha512(key [Byte], data [Byte]) [Byte]! {
+	return _hmac("sha512", key, data)!
+}
+
+func sha512Hex(key String, data String) String! {
+	var mac = _hmac("sha512", key.toBytes(), data.toBytes())!
+	return Crypto.toHex(mac)
+}

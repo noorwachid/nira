@@ -1,0 +1,89 @@
+import Disk
+import IO
+import Parser
+
+struct SourceFileSpec {
+	var filePath String
+	var modulePath [String]
+
+	create(filePath String = "", modulePath [String] = []) {
+		self.filePath = filePath
+		self.modulePath = modulePath
+	}
+}
+
+func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
+	var results [ModuleSourceInput] = []
+	var batchSize = 64
+	var idx = 0
+	while idx < specs.count {
+		var end = idx + batchSize
+		if end > specs.count { end = specs.count }
+
+		var loaders [Task<[Byte]>] = []
+		var j = idx
+		while j < end {
+			var sp = specs[j]
+			loaders.append(Disk.readFile(sp.filePath))
+			j += 1
+		}
+
+		var settled = Task.all(loaders)
+		var k = 0
+		while k < settled.count {
+			var sp = specs[idx + k]
+			var bytes = settled[k].value or {
+				var errMsg = "error: \{error.message}\n"
+				IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
+				results.append(ModuleSourceInput(sp.filePath, null, sp.modulePath))
+				k += 1
+				continue
+			}
+			if bytes.count > 0 {
+				var ast = parse(bytes, false) or {
+					print(error.message)
+					k += 1
+					continue
+				}
+				results.append(ModuleSourceInput(sp.filePath, ast, sp.modulePath))
+			}
+			k += 1
+		}
+
+		idx = end
+	}
+	return results
+}
+
+func registerPreloadedModules(ctx AnalyzerContext, moduleFiles [ModuleSourceInput]) {
+	var entryByKey [String: Int] = [:]
+	for mf in moduleFiles {
+		if mf.root == null || mf.modulePath.count == 0 { continue }
+		var key = ctx.joinModulePath(mf.modulePath)
+		if entryByKey.has(key) {
+			var entry = ctx.loadedModules[entryByKey[key]]
+			entry.astRoots.append(mf.root)
+			entry.filePaths.append(mf.filePath)
+		} else {
+			var modScope = ctx.getOrCreateModuleScope(mf.modulePath)
+			var entry = ModuleEntry(key, mf.modulePath, modScope)
+			entry.astRoots.append(mf.root)
+			entry.filePaths.append(mf.filePath)
+			entryByKey[key] = ctx.loadedModules.count
+			ctx.loadedModules.append(entry)
+		}
+	}
+}
+
+func collectImportedFiles(ctx AnalyzerContext) [ModuleSourceInput] {
+	var imported [ModuleSourceInput] = []
+	for m in ctx.loadedModules {
+		var f = 0
+		while f < m.astRoots.count {
+			var fp = if f < m.filePaths.count: m.filePaths[f] else: ""
+			imported.append(ModuleSourceInput(fp, m.astRoots[f], m.path))
+			f += 1
+		}
+	}
+	return imported
+}

@@ -1,0 +1,23 @@
+var number = 10
+switch number {
+	case 1 {
+		print("you are the one")
+	}
+	case 2, 3, 5, 7 {
+		print("you are prime")
+	}
+	case {
+		print("you are not special")
+	}
+}
+
+var name = "jack"
+switch name {
+	case "jack" {
+		print("hi jack")
+	}
+	case "ruby" {
+		print("hi ruby")
+	}
+}
+

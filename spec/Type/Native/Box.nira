@@ -1,0 +1,10 @@
+# convert value to reference type
+
+var x = Box<Int>(10)
+var y = x
+
+y.value = 20
+
+print("x: \{x.value}") # 20
+
+

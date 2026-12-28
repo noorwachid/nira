@@ -1,0 +1,83 @@
+# Precompile Conditions (`prec`)
+
+# Compile-time conditional compilation uses normal Nira expressions and types
+# (Bool, Int, Float, String, Enum) without a separate macro language.
+# Only the condition is typechecked and evaluated at compile time; untaken
+# branches are parsed for syntax but not resolved or typechecked.
+
+# ----------------------------------------------------------------------------
+# 1. Built-in Namespaces
+# ----------------------------------------------------------------------------
+# BuildTarget:
+#   BuildTarget.os          : BuildTargetOS (.linux, .macos, .windows, .unknown)
+#   BuildTarget.arch        : BuildTargetArch (.x86_64, .arm64, .x86, .arm, .unknown)
+#   BuildTarget.endian      : BuildTargetEndian (.little, .big)
+#   BuildTarget.pointerSize : Int (8 on 64-bit, 4 on 32-bit)
+#
+# BuildCompiler:
+#   BuildCompiler.version   : String
+#   BuildCompiler.profile   : BuildProfile (.debug, .release, .releaseWithDebugSymbol)
+#   BuildCompiler.isDebug   : Bool
+#   BuildCompiler.isRelease : Bool
+#   BuildCompiler.unity     : Bool
+#
+# BuildConfig:
+#   Keys declared in package.wk `config: (...)` or passed via `--config key=value`
+#   BuildConfig.<key>                   : Bool | Int | Float | String
+#   BuildConfig.get(key, defaultValue)  : returns value or defaultValue if unset
+#   BuildConfig.has(key)                : Bool
+
+# ----------------------------------------------------------------------------
+# 2. Top-level `prec if` / `prec switch`
+# ----------------------------------------------------------------------------
+
+prec if BuildTarget.os == .linux {
+	import C.Standard
+} else if BuildTarget.os == .macos {
+	import C.Standard
+} else {
+	import C.Standard
+}
+
+prec switch BuildTarget.arch {
+	case .x86_64 {
+		func archName() String { return "x86_64" }
+	}
+	case .arm64 {
+		func archName() String { return "arm64" }
+	}
+	case {
+		func archName() String { return "other" }
+	}
+}
+
+# ----------------------------------------------------------------------------
+# 3. `prec const` and Compile-Time Expressions
+# ----------------------------------------------------------------------------
+
+prec const apiVersion = 2
+prec const scaleFactor = 1.5
+prec const appTag = "alpha"
+prec const enableMetrics = true
+
+prec if apiVersion >= 2 && scaleFactor > 1.0 && appTag == "alpha" && enableMetrics {
+	func versionTag() String {
+		return appTag
+	}
+}
+
+# ----------------------------------------------------------------------------
+# 4. Inside Functions & `BuildConfig`
+# ----------------------------------------------------------------------------
+
+func logDebug(msg String) {
+	prec if BuildCompiler.isDebug && BuildConfig.get("enableLogs", false) {
+		print("[DEBUG] \{msg}")
+	}
+}
+
+# Compile-time assertions and errors:
+# prec assert(BuildTarget.pointerSize == 8, "64-bit target required")
+# prec if BuildTarget.os == .unknown {
+#     prec error("Unsupported target OS")
+# }

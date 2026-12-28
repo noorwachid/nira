@@ -1,0 +1,7 @@
+func syncFn() Int {
+	return 10
+}
+
+var x = await syncFn() or {
+	return
+}

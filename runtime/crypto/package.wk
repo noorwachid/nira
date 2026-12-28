@@ -1,0 +1,52 @@
+(
+	id: "Crypto",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/Crypto.nira",
+		"source/Hash/Binding.nira",
+		"source/Hash/Hash.nira",
+		"source/Hmac/Binding.nira",
+		"source/Hmac/Hmac.nira",
+		"source/Aes/Binding.nira",
+		"source/Aes/Aes.nira",
+		"source/Pbkdf2/Binding.nira",
+		"source/Pbkdf2/Pbkdf2.nira",
+		"source/Rsa/Binding.nira",
+		"source/Rsa/Rsa.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_crypto_shim.c",
+				],
+				libraries: [
+					"crypto",
+				],
+			),
+		),
+		macos: (
+			c: (
+				sources: [
+					"c/linux_crypto_shim.c",
+				],
+				libraries: [
+					"crypto",
+				],
+			),
+		),
+		windows: (
+			c: (
+				sources: [
+					"c/linux_crypto_shim.c",
+				],
+				libraries: [
+					"crypto",
+				],
+			),
+		),
+	),
+)

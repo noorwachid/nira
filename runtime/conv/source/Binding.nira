@@ -1,0 +1,4 @@
+foreign C {
+	func nira_conv_parse_int(s C.Pointer<Byte>) Int64
+	func nira_conv_parse_float(s C.Pointer<Byte>) Float64
+}

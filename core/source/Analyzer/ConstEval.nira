@@ -1,0 +1,538 @@
+import Parser
+
+enum ConstValKind {
+	bool,
+	int,
+	float,
+	string,
+	enumVal,
+	error,
+}
+
+class ConstVal {
+	var kind ConstValKind
+	var boolVal Bool
+	var intVal Int
+	var floatVal Float
+	var strVal String
+	var enumType String
+	var enumMember String
+	var errorMsg String
+
+	create() {
+		self.kind = ConstValKind.error
+		self.boolVal = false
+		self.intVal = 0
+		self.floatVal = 0.0
+		self.strVal = ""
+		self.enumType = ""
+		self.enumMember = ""
+		self.errorMsg = ""
+	}
+}
+
+func makeConstBool(v Bool) ConstVal {
+	var c = ConstVal()
+	c.kind = ConstValKind.bool
+	c.boolVal = v
+	return c
+}
+
+func makeConstInt(v Int) ConstVal {
+	var c = ConstVal()
+	c.kind = ConstValKind.int
+	c.intVal = v
+	return c
+}
+
+func makeConstFloat(v Float) ConstVal {
+	var c = ConstVal()
+	c.kind = ConstValKind.float
+	c.floatVal = v
+	return c
+}
+
+func makeConstString(v String) ConstVal {
+	var c = ConstVal()
+	c.kind = ConstValKind.string
+	c.strVal = v
+	return c
+}
+
+func makeConstEnum(enumType String, enumMember String) ConstVal {
+	var c = ConstVal()
+	c.kind = ConstValKind.enumVal
+	c.enumType = enumType
+	c.enumMember = enumMember
+	return c
+}
+
+func makeConstError(msg String) ConstVal {
+	var c = ConstVal()
+	c.kind = ConstValKind.error
+	c.errorMsg = msg
+	return c
+}
+
+func constValFromBuildConfig(cv BuildConfigValue) ConstVal {
+	switch cv.kind {
+		case .bool { return makeConstBool(cv.boolVal) }
+		case .int { return makeConstInt(cv.intVal) }
+		case .float { return makeConstFloat(cv.floatVal) }
+		case .string { return makeConstString(cv.strVal) }
+	}
+	return makeConstError("invalid BuildConfig value")
+}
+
+class ConstEvaluator {
+	var ctx AnalyzerContext
+	var consts [String: ConstVal]
+
+	create(ctx AnalyzerContext, consts [String: ConstVal] = [:]) {
+		self.ctx = ctx
+		self.consts = consts
+	}
+
+	func _profileName() String {
+		if ctx.buildEnv.isRelease && ctx.buildEnv.isDebug {
+			return "releaseWithDebugSymbol"
+		}
+		if ctx.buildEnv.isRelease {
+			return "release"
+		}
+		return "debug"
+	}
+
+	func _hasEnumMember(enumTypeName String, memberName String) Bool {
+		if !ctx.globalTypes.has(enumTypeName) { return false }
+		var sym = ctx.globalTypes[enumTypeName]
+		if sym.kind != SymbolKind.enum || sym.memberScope == null { return false }
+		return sym.memberScope.lookupLocal(memberName) != null
+	}
+
+	func _evalBuiltinMember(ownerName String, member String) ConstVal {
+		if ownerName == "BuildTarget" {
+			if member == "os" { return makeConstEnum("BuildTargetOS", ctx.buildEnv.targetOS) }
+			if member == "arch" { return makeConstEnum("BuildTargetArch", ctx.buildEnv.targetArch) }
+			if member == "endian" { return makeConstEnum("BuildTargetEndian", ctx.buildEnv.targetEndian) }
+			if member == "pointerSize" { return makeConstInt(ctx.buildEnv.pointerSize) }
+			return makeConstError("unknown member '\{member}' on BuildTarget")
+		}
+		if ownerName == "BuildCompiler" {
+			if member == "version" { return makeConstString(ctx.buildEnv.compilerVersion) }
+			if member == "profile" { return makeConstEnum("BuildProfile", _profileName()) }
+			if member == "isDebug" { return makeConstBool(ctx.buildEnv.isDebug) }
+			if member == "isRelease" { return makeConstBool(ctx.buildEnv.isRelease) }
+			if member == "unity" { return makeConstBool(ctx.buildEnv.isUnity) }
+			return makeConstError("unknown member '\{member}' on BuildCompiler")
+		}
+		if ownerName == "BuildConfig" {
+			if ctx.buildEnv.config.has(member) {
+				return constValFromBuildConfig(ctx.buildEnv.config[member])
+			}
+			return makeConstError("BuildConfig has no key '\{member}' (use BuildConfig.get(\"\{member}\", default) for optional keys)")
+		}
+		if ctx.globalTypes.has(ownerName) && ctx.globalTypes[ownerName].kind == SymbolKind.enum {
+			if _hasEnumMember(ownerName, member) {
+				return makeConstEnum(ownerName, member)
+			}
+			return makeConstError("enum '\{ownerName}' has no member '\{member}'")
+		}
+		return makeConstError("cannot evaluate '\{ownerName}.\{member}' at compile time")
+	}
+
+	func _evalCall(call Call) ConstVal {
+		if !(call.callee is MemberAccess) {
+			return makeConstError("function calls are not allowed in compile-time expressions")
+		}
+		var ma = call.callee as MemberAccess
+		if ma.target is ID {
+			var owner = (ma.target as ID).symbol
+			if owner == "BuildConfig" {
+				if ma.member == "has" {
+					if call.args.count != 1 {
+						return makeConstError("BuildConfig.has expects 1 argument")
+					}
+					var keyV = eval(call.args[0])
+					if keyV.kind == ConstValKind.error { return keyV }
+					if keyV.kind != ConstValKind.string {
+						return makeConstError("BuildConfig.has key must be String")
+					}
+					return makeConstBool(ctx.buildEnv.config.has(keyV.strVal))
+				}
+				if ma.member == "get" {
+					if call.args.count != 2 {
+						return makeConstError("BuildConfig.get expects 2 arguments")
+					}
+					var keyV = eval(call.args[0])
+					if keyV.kind == ConstValKind.error { return keyV }
+					if keyV.kind != ConstValKind.string {
+						return makeConstError("BuildConfig.get key must be String")
+					}
+					var defV = eval(call.args[1])
+					if defV.kind == ConstValKind.error { return defV }
+					if defV.kind == ConstValKind.enumVal {
+						return makeConstError("BuildConfig.get default value must be Bool, Int, Float, or String")
+					}
+					if ctx.buildEnv.config.has(keyV.strVal) {
+						var cfgV = constValFromBuildConfig(ctx.buildEnv.config[keyV.strVal])
+						if cfgV.kind != defV.kind {
+							return makeConstError("BuildConfig key '\{keyV.strVal}' type does not match default value type")
+						}
+						return cfgV
+					}
+					return defV
+				}
+			}
+		}
+
+		var recv = eval(ma.target)
+		if recv.kind == ConstValKind.error { return recv }
+		if recv.kind == ConstValKind.string {
+			if ma.member == "startsWith" && call.args.count == 1 {
+				var arg = eval(call.args[0])
+				if arg.kind == ConstValKind.error { return arg }
+				if arg.kind != ConstValKind.string { return makeConstError("startsWith expects String") }
+				return makeConstBool(recv.strVal.startsWith(arg.strVal))
+			}
+			if ma.member == "endsWith" && call.args.count == 1 {
+				var arg = eval(call.args[0])
+				if arg.kind == ConstValKind.error { return arg }
+				if arg.kind != ConstValKind.string { return makeConstError("endsWith expects String") }
+				return makeConstBool(recv.strVal.endsWith(arg.strVal))
+			}
+			if ma.member == "contains" && call.args.count == 1 {
+				var arg = eval(call.args[0])
+				if arg.kind == ConstValKind.error { return arg }
+				if arg.kind != ConstValKind.string { return makeConstError("contains expects String") }
+				return makeConstBool(recv.strVal.contains(arg.strVal))
+			}
+		}
+		return makeConstError("cannot evaluate call to '\{ma.member}' at compile time")
+	}
+
+	func eval(node Node, expectedEnumType String = "") ConstVal {
+		if node is ParenExpr {
+			return eval((node as ParenExpr).expr, expectedEnumType)
+		}
+		if node is BoolLiteral {
+			return makeConstBool((node as BoolLiteral).value)
+		}
+		if node is IntLiteral {
+			return makeConstInt((node as IntLiteral).value)
+		}
+		if node is FloatLiteral {
+			return makeConstFloat((node as FloatLiteral).value)
+		}
+		if node is StringLiteral {
+			return makeConstString((node as StringLiteral).value)
+		}
+		if node is ImplicitMember {
+			var mName = (node as ImplicitMember).symbol
+			if expectedEnumType.count == 0 {
+				return makeConstError("cannot infer enum type for '.\{mName}' at compile time")
+			}
+			if !_hasEnumMember(expectedEnumType, mName) {
+				return makeConstError("enum '\{expectedEnumType}' has no member '\{mName}'")
+			}
+			return makeConstEnum(expectedEnumType, mName)
+		}
+		if node is ID {
+			var name = (node as ID).symbol
+			if consts.has(name) {
+				return consts[name]
+			}
+			return makeConstError("identifier '\{name}' is not a compile-time constant")
+		}
+		if node is MemberAccess {
+			var ma = node as MemberAccess
+			if ma.target is ID {
+				var owner = (ma.target as ID).symbol
+				if owner == "BuildTarget" || owner == "BuildCompiler" || owner == "BuildConfig" || (ctx.globalTypes.has(owner) && ctx.globalTypes[owner].kind == SymbolKind.enum) {
+					return _evalBuiltinMember(owner, ma.member)
+				}
+			}
+			var recv = eval(ma.target)
+			if recv.kind == ConstValKind.error { return recv }
+			if recv.kind == ConstValKind.string && ma.member == "count" {
+				return makeConstInt(recv.strVal.count)
+			}
+			return makeConstError("cannot evaluate member '\{ma.member}' at compile time")
+		}
+		if node is Call {
+			return _evalCall(node as Call)
+		}
+		if node is UnOp {
+			var u = node as UnOp
+			var v = eval(u.expr)
+			if v.kind == ConstValKind.error { return v }
+			if u.op == Op.logicNot {
+				if v.kind != ConstValKind.bool {
+					return makeConstError("'!' requires Bool operand in compile-time expression")
+				}
+				return makeConstBool(!v.boolVal)
+			}
+			if u.op == Op.negate {
+				if v.kind == ConstValKind.int { return makeConstInt(-v.intVal) }
+				if v.kind == ConstValKind.float { return makeConstFloat(-v.floatVal) }
+				return makeConstError("unary '-' requires Int or Float operand in compile-time expression")
+			}
+			return makeConstError("unsupported unary operator in compile-time expression")
+		}
+		if node is BinOp {
+			var b = node as BinOp
+			if b.op == Op.logicAnd {
+				var lv = eval(b.left)
+				if lv.kind == ConstValKind.error { return lv }
+				if lv.kind != ConstValKind.bool { return makeConstError("'&&' requires Bool operands") }
+				if !lv.boolVal { return makeConstBool(false) }
+				var rv = eval(b.right)
+				if rv.kind == ConstValKind.error { return rv }
+				if rv.kind != ConstValKind.bool { return makeConstError("'&&' requires Bool operands") }
+				return makeConstBool(rv.boolVal)
+			}
+			if b.op == Op.logicOr {
+				var lv = eval(b.left)
+				if lv.kind == ConstValKind.error { return lv }
+				if lv.kind != ConstValKind.bool { return makeConstError("'||' requires Bool operands") }
+				if lv.boolVal { return makeConstBool(true) }
+				var rv = eval(b.right)
+				if rv.kind == ConstValKind.error { return rv }
+				if rv.kind != ConstValKind.bool { return makeConstError("'||' requires Bool operands") }
+				return makeConstBool(rv.boolVal)
+			}
+
+			var lv = if b.left is ImplicitMember: makeConstError("") else: eval(b.left)
+			if !(b.left is ImplicitMember) && lv.kind == ConstValKind.error { return lv }
+			var hint = if lv.kind == ConstValKind.enumVal: lv.enumType else: ""
+			var rv = eval(b.right, hint)
+			if rv.kind == ConstValKind.error { return rv }
+			if b.left is ImplicitMember {
+				var lHint = if rv.kind == ConstValKind.enumVal: rv.enumType else: ""
+				lv = eval(b.left, lHint)
+				if lv.kind == ConstValKind.error { return lv }
+			}
+
+			if b.op == Op.equal || b.op == Op.notEqual {
+				var eq = false
+				if lv.kind == ConstValKind.bool && rv.kind == ConstValKind.bool {
+					eq = lv.boolVal == rv.boolVal
+				} else if lv.kind == ConstValKind.int && rv.kind == ConstValKind.int {
+					eq = lv.intVal == rv.intVal
+				} else if lv.kind == ConstValKind.float && rv.kind == ConstValKind.float {
+					eq = lv.floatVal == rv.floatVal
+				} else if lv.kind == ConstValKind.int && rv.kind == ConstValKind.float {
+					eq = (lv.intVal as Float) == rv.floatVal
+				} else if lv.kind == ConstValKind.float && rv.kind == ConstValKind.int {
+					eq = lv.floatVal == (rv.intVal as Float)
+				} else if lv.kind == ConstValKind.string && rv.kind == ConstValKind.string {
+					eq = lv.strVal == rv.strVal
+				} else if lv.kind == ConstValKind.enumVal && rv.kind == ConstValKind.enumVal && lv.enumType == rv.enumType {
+					eq = lv.enumMember == rv.enumMember
+				} else {
+					return makeConstError("incompatible types for equality comparison in compile-time expression")
+				}
+				return makeConstBool(if b.op == Op.equal: eq else: !eq)
+			}
+
+			if b.op == Op.less || b.op == Op.lessEqual || b.op == Op.greater || b.op == Op.greaterEqual {
+				if lv.kind == ConstValKind.int && rv.kind == ConstValKind.int {
+					if b.op == Op.less { return makeConstBool(lv.intVal < rv.intVal) }
+					if b.op == Op.lessEqual { return makeConstBool(lv.intVal <= rv.intVal) }
+					if b.op == Op.greater { return makeConstBool(lv.intVal > rv.intVal) }
+					return makeConstBool(lv.intVal >= rv.intVal)
+				}
+				if (lv.kind == ConstValKind.float || lv.kind == ConstValKind.int) && (rv.kind == ConstValKind.float || rv.kind == ConstValKind.int) {
+					var lf = if lv.kind == ConstValKind.float: lv.floatVal else: (lv.intVal as Float)
+					var rf = if rv.kind == ConstValKind.float: rv.floatVal else: (rv.intVal as Float)
+					if b.op == Op.less { return makeConstBool(lf < rf) }
+					if b.op == Op.lessEqual { return makeConstBool(lf <= rf) }
+					if b.op == Op.greater { return makeConstBool(lf > rf) }
+					return makeConstBool(lf >= rf)
+				}
+				if lv.kind == ConstValKind.string && rv.kind == ConstValKind.string {
+					var cmp = lv.strVal.compare(rv.strVal)
+					if b.op == Op.less { return makeConstBool(cmp < 0) }
+					if b.op == Op.lessEqual { return makeConstBool(cmp <= 0) }
+					if b.op == Op.greater { return makeConstBool(cmp > 0) }
+					return makeConstBool(cmp >= 0)
+				}
+				return makeConstError("incompatible types for ordering comparison in compile-time expression")
+			}
+
+			if b.op == Op.add && lv.kind == ConstValKind.string && rv.kind == ConstValKind.string {
+				return makeConstString("\{lv.strVal}\{rv.strVal}")
+			}
+			if lv.kind == ConstValKind.int && rv.kind == ConstValKind.int {
+				if b.op == Op.add { return makeConstInt(lv.intVal + rv.intVal) }
+				if b.op == Op.substract { return makeConstInt(lv.intVal - rv.intVal) }
+				if b.op == Op.multiply { return makeConstInt(lv.intVal * rv.intVal) }
+				if b.op == Op.divide {
+					if rv.intVal == 0 { return makeConstError("division by zero in compile-time expression") }
+					return makeConstInt(lv.intVal / rv.intVal)
+				}
+				if b.op == Op.modulo {
+					if rv.intVal == 0 { return makeConstError("modulo by zero in compile-time expression") }
+					return makeConstInt(lv.intVal % rv.intVal)
+				}
+			}
+			if (lv.kind == ConstValKind.float || lv.kind == ConstValKind.int) && (rv.kind == ConstValKind.float || rv.kind == ConstValKind.int) {
+				var lf = if lv.kind == ConstValKind.float: lv.floatVal else: (lv.intVal as Float)
+				var rf = if rv.kind == ConstValKind.float: rv.floatVal else: (rv.intVal as Float)
+				if b.op == Op.add { return makeConstFloat(lf + rf) }
+				if b.op == Op.substract { return makeConstFloat(lf - rf) }
+				if b.op == Op.multiply { return makeConstFloat(lf * rf) }
+				if b.op == Op.divide {
+					if rf == 0.0 { return makeConstError("division by zero in compile-time expression") }
+					return makeConstFloat(lf / rf)
+				}
+			}
+			return makeConstError("unsupported binary operation in compile-time expression")
+		}
+		return makeConstError("expression is not a compile-time constant")
+	}
+
+	func toLiteralNode(range Range, v ConstVal) Node? {
+		switch v.kind {
+			case .bool { return BoolLiteral(range, v.boolVal) }
+			case .int { return IntLiteral(range, v.intVal) }
+			case .float { return FloatLiteral(range, v.floatVal) }
+			case .string { return StringLiteral(range, v.strVal) }
+			case .enumVal { return MemberAccess(range, ID(range, v.enumType), v.enumMember) }
+			case .error { return null }
+		}
+		return null
+	}
+}
+
+func _constValuesEqual(a ConstVal, b ConstVal) Bool {
+	if a.kind == ConstValKind.bool && b.kind == ConstValKind.bool { return a.boolVal == b.boolVal }
+	if a.kind == ConstValKind.int && b.kind == ConstValKind.int { return a.intVal == b.intVal }
+	if a.kind == ConstValKind.float && b.kind == ConstValKind.float { return a.floatVal == b.floatVal }
+	if a.kind == ConstValKind.string && b.kind == ConstValKind.string { return a.strVal == b.strVal }
+	if a.kind == ConstValKind.enumVal && b.kind == ConstValKind.enumVal {
+		return a.enumType == b.enumType && a.enumMember == b.enumMember
+	}
+	return false
+}
+
+func prunePrecStatements(ctx AnalyzerContext, stmts [Node], consts [String: ConstVal]) [Node] {
+	var ev = ConstEvaluator(ctx, consts)
+	var out [Node] = []
+	for stmt in stmts {
+		if stmt is PrecConst {
+			var pc = stmt as PrecConst
+			var val = ev.eval(pc.value)
+			if val.kind == ConstValKind.error {
+				ctx.reportError(pc.value.range, val.errorMsg)
+				continue
+			}
+			ev.consts[pc.symbol] = val
+			var lit = ev.toLiteralNode(pc.value.range, val)
+			if lit != null {
+				out.append(Decl(pc.range, pc.symbol, pc.typeLiteral, lit as Node))
+			}
+			continue
+		}
+		if stmt is PrecAssert {
+			var pa = stmt as PrecAssert
+			var cv = ev.eval(pa.condition)
+			if cv.kind == ConstValKind.error {
+				ctx.reportError(pa.condition.range, cv.errorMsg)
+				continue
+			}
+			if cv.kind != ConstValKind.bool {
+				ctx.reportError(pa.condition.range, "prec assert condition must be Bool")
+				continue
+			}
+			if !cv.boolVal {
+				var msg = "precompile assertion failed"
+				if pa.message != null {
+					var mv = ev.eval(pa.message as Node)
+					if mv.kind == ConstValKind.string {
+						msg = mv.strVal
+					}
+				}
+				ctx.reportError(pa.range, msg)
+			}
+			continue
+		}
+		if stmt is PrecError {
+			var pe = stmt as PrecError
+			var mv = ev.eval(pe.message)
+			var msg = if mv.kind == ConstValKind.string: mv.strVal else: "precompile error"
+			ctx.reportError(pe.range, msg)
+			continue
+		}
+		if stmt is PrecIf {
+			var cur Node? = stmt
+			while cur != null && cur is PrecIf {
+				var pi = cur as PrecIf
+				var cv = ev.eval(pi.condition)
+				if cv.kind == ConstValKind.error {
+					ctx.reportError(pi.condition.range, cv.errorMsg)
+					cur = null
+					break
+				}
+				if cv.kind != ConstValKind.bool {
+					ctx.reportError(pi.condition.range, "prec if condition must be Bool")
+					cur = null
+					break
+				}
+				if cv.boolVal {
+					if pi.thenBranch is Block {
+						var expanded = prunePrecStatements(ctx, (pi.thenBranch as Block).body, ev.consts)
+						for es in expanded { out.append(es) }
+					}
+					cur = null
+					break
+				}
+				cur = pi.elseBranch
+			}
+			if cur != null && cur is Block {
+				var expanded = prunePrecStatements(ctx, (cur as Block).body, ev.consts)
+				for es in expanded { out.append(es) }
+			}
+			continue
+		}
+		if stmt is PrecSwitch {
+			var ps = stmt as PrecSwitch
+			var tv = ev.eval(ps.target)
+			if tv.kind == ConstValKind.error {
+				ctx.reportError(ps.target.range, tv.errorMsg)
+				continue
+			}
+			var hint = if tv.kind == ConstValKind.enumVal: tv.enumType else: ""
+			var matchedBody Node? = null
+			for cs in ps.cases {
+				if cs.patterns.count == 0 {
+					matchedBody = cs.body
+					break
+				}
+				var hit = false
+				for pat in cs.patterns {
+					var pv = ev.eval(pat, hint)
+					if pv.kind == ConstValKind.error {
+						ctx.reportError(pat.range, pv.errorMsg)
+						continue
+					}
+					if _constValuesEqual(tv, pv) {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					matchedBody = cs.body
+					break
+				}
+			}
+			if matchedBody != null && matchedBody is Block {
+				var expanded = prunePrecStatements(ctx, (matchedBody as Block).body, ev.consts)
+				for es in expanded { out.append(es) }
+			}
+			continue
+		}
+		out.append(stmt)
+	}
+	return out
+}

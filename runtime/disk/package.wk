@@ -1,0 +1,46 @@
+(
+	id: "Disk",
+	type: "library",
+
+	dependencies: [
+		"Conv",
+	],
+
+	sources: [
+		"source/Binding.nira",
+		"source/Path.nira",
+		"source/FileInfo.nira",
+		"source/File.nira",
+		"source/Directory.nira",
+		"source/Sync/Binding.nira",
+		"source/Sync/Sync.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_disk_shim.c",
+				],
+			),
+		),
+		macos: (
+			c: (
+				sources: [
+					"c/linux_disk_shim.c",
+				],
+			),
+		),
+		windows: (
+			c: (
+				sources: [
+					"c/windows_disk_shim.c",
+				],
+			),
+		),
+	),
+
+	repositories: [
+		"..",
+	],
+)

@@ -1,0 +1,194 @@
+class _YamlComposer {
+	var _indentSize Int
+
+	create(indentSize Int = 2) {
+		_indentSize = indentSize
+	}
+
+	func _appendIndent(buf String, depth Int) String {
+		var spaces = depth * _indentSize
+		var i = 0
+		while i < spaces {
+			buf.append(" ")
+			i += 1
+		}
+		return buf
+	}
+
+	func _needsQuotes(s String) Bool {
+		if s == "" { return true }
+		if s == "null" || s == "Null" || s == "NULL" || s == "~" { return true }
+		if s == "true" || s == "True" || s == "TRUE" { return true }
+		if s == "false" || s == "False" || s == "FALSE" { return true }
+		if s == "---" || s == "..." { return true }
+
+		var first = s[0]
+		if first == '-' || first == '?' || first == ':' || first == ',' ||
+			first == '[' || first == ']' || first == '{' || first == '}' ||
+			first == '#' || first == '&' || first == '*' || first == '!' ||
+			first == '|' || first == '>' || first == '\'' || first == '"' ||
+			first == '%' || first == '@' || first == '`' ||
+			first == ' ' || first == '\t' {
+			return true
+		}
+
+		var last = s[s.count - 1]
+		if last == ' ' || last == '\t' || last == ':' {
+			return true
+		}
+
+		var i = 0
+		while i < s.count {
+			var b = s[i]
+			if (b as Int) < 32 || (b as Int) == 127 {
+				return true
+			}
+			if b == ':' && i + 1 < s.count && s[i + 1] == ' ' {
+				return true
+			}
+			if b == '#' && i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t') {
+				return true
+			}
+			i += 1
+		}
+
+		# Quote strings that look like numbers
+		var numStart = if (first == '+' || first == '-'): 1 else: 0
+		if numStart < s.count && ((s[numStart] >= '0' && s[numStart] <= '9') || s[numStart] == '.') {
+			return true
+		}
+		return false
+	}
+
+	func _escapeDoubleQuoted(s String) String {
+		var out [Byte] = ['"' as Byte]
+		var hex = "0123456789abcdef"
+		var i = 0
+		while i < s.count {
+			var b = s[i]
+			if b == '"' {
+				out.append('\\' as Byte)
+				out.append('"' as Byte)
+			} else if b == '\\' {
+				out.append('\\' as Byte)
+				out.append('\\' as Byte)
+			} else if (b as Int) == 8 {
+				out.append('\\' as Byte)
+				out.append('b' as Byte)
+			} else if (b as Int) == 12 {
+				out.append('\\' as Byte)
+				out.append('f' as Byte)
+			} else if b == '\n' {
+				out.append('\\' as Byte)
+				out.append('n' as Byte)
+			} else if b == '\r' {
+				out.append('\\' as Byte)
+				out.append('r' as Byte)
+			} else if b == '\t' {
+				out.append('\\' as Byte)
+				out.append('t' as Byte)
+			} else if (b as Int) < 32 || (b as Int) == 127 {
+				var code = b as Int
+				out.append('\\' as Byte)
+				out.append('x' as Byte)
+				out.append(hex[(code >> 4) & 15])
+				out.append(hex[code & 15])
+			} else {
+				out.append(b)
+			}
+			i += 1
+		}
+		out.append('"' as Byte)
+		return String.fromBytes(out) or { "\"\"" }
+	}
+
+	func _formatString(s String) String {
+		if _needsQuotes(s) {
+			return _escapeDoubleQuoted(s)
+		}
+		return s
+	}
+
+	func _isCollection(value Any) Bool {
+		if value is [Any] { return value.count > 0 }
+		if value is [String: Any] { return value.keys.count > 0 }
+		return false
+	}
+
+	func compose(value Any) String! {
+		return _composeValue(value, 0)!
+	}
+
+	func _composeValue(value Any, depth Int) String! {
+		if value is Null {
+			return "null"
+		}
+		if value is Bool {
+			return if value: "true" else: "false"
+		}
+		if value is Int {
+			return "\{value}"
+		}
+		if value is Float {
+			return "\{value}"
+		}
+		if value is String {
+			return _formatString(value)
+		}
+		if value is [Any] {
+			if value.count == 0 {
+				return "[]"
+			}
+			var out = ""
+			var i = 0
+			while i < value.count {
+				if i > 0 {
+					out.append("\n")
+				}
+				out = _appendIndent(out, depth)
+				var item = value[i]
+				if _isCollection(item) {
+					out.append("-\n")
+					out.append(_composeValue(item, depth + 1)!)
+				} else {
+					out.append("- ")
+					out.append(_composeValue(item, depth + 1)!)
+				}
+				i += 1
+			}
+			return out
+		}
+		if value is [String: Any] {
+			var keys = value.keys
+			if keys.count == 0 {
+				return "{}"
+			}
+			var out = ""
+			var i = 0
+			while i < keys.count {
+				if i > 0 {
+					out.append("\n")
+				}
+				out = _appendIndent(out, depth)
+				var k = keys[i]
+				out.append(_formatString(k))
+				var v = value[k]
+				if _isCollection(v) {
+					out.append(":\n")
+					out.append(_composeValue(v, depth + 1)!)
+				} else {
+					out.append(": ")
+					out.append(_composeValue(v, depth + 1)!)
+				}
+				i += 1
+			}
+			return out
+		}
+		return YamlError("cannot compose non-YAML value")
+	}
+}
+
+func compose(value Any, indentSize Int = 2) String! {
+	var composer = _YamlComposer(indentSize)
+	return composer.compose(value)!
+}

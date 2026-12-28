@@ -1,0 +1,52 @@
+import Disk
+import Disk.Sync
+import IO
+
+class MacosCompiler: Compiler {
+	create() {}
+
+	func _findExecutableInPath(name String) String {
+		var pathEnv = IO.getEnv("PATH")
+		if pathEnv.count > 0 {
+			var start = 0
+			while start <= pathEnv.count {
+				var colon = start
+				while colon < pathEnv.count && pathEnv[colon] != ':' {
+					colon += 1
+				}
+				var dir = pathEnv.slice(start, colon)
+				if dir.count == 0 {
+					dir = "."
+				}
+				var full = Disk.join(dir, name)
+				if Disk.Sync.isExecutable(full) {
+					return full
+				}
+				start = colon + 1
+			}
+		}
+		var fallbacks = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+		for fb in fallbacks {
+			var full = Disk.join(fb, name)
+			if Disk.Sync.isExecutable(full) {
+				return full
+			}
+		}
+		return ""
+	}
+
+	func findCCompiler(release Bool) String {
+		var candidates = ["clang", "gcc"]
+		for c in candidates {
+			var found = _findExecutableInPath(c)
+			if found.count > 0 {
+				return found
+			}
+		}
+		return ""
+	}
+}
+
+func createCompiler() Compiler {
+	return MacosCompiler()
+}

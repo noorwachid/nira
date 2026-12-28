@@ -1,0 +1,55 @@
+(
+	id: "Network.Tls",
+	type: "library",
+
+	dependencies: [
+		"Network",
+		"Conv",
+	],
+
+	sources: [
+		"source/Binding.nira",
+		"source/Tls.nira",
+	],
+
+	platforms: (
+		linux: (
+			c: (
+				sources: [
+					"c/linux_tls_shim.c",
+				],
+				libraries: [
+					"ssl",
+					"crypto",
+				],
+			),
+		),
+		macos: (
+			c: (
+				sources: [
+					"c/linux_tls_shim.c",
+				],
+				libraries: [
+					"ssl",
+					"crypto",
+				],
+			),
+		),
+		windows: (
+			c: (
+				sources: [
+					"c/linux_tls_shim.c",
+				],
+				libraries: [
+					"ssl",
+					"crypto",
+					"ws2_32",
+				],
+			),
+		),
+	),
+
+	repositories: [
+		"..",
+	],
+)

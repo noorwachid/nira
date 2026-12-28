@@ -1,0 +1,24 @@
+struct Model {
+	var _value String
+
+	create (newValue String) {
+		_value = newValue
+	}
+
+	var value String {
+		get {
+			print("getter")
+			return _value
+		}
+		set {
+			print("setter")
+			_value = value
+		}
+	}
+}
+
+var model = Model("john")
+model.value = "zack"
+print(model.value)
+
+

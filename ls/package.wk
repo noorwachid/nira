@@ -1,0 +1,18 @@
+(
+	id: "NiraLS",
+	symbol: "nira-ls",
+	type: "exec",
+
+	dependencies: [
+		"Nira",
+		"Marshall.Json",
+		"Disk",
+		"IO",
+		"Conv",
+	],
+
+	repositories: [
+		"../core",
+		"../runtime",
+	],
+)

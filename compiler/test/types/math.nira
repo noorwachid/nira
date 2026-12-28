@@ -1,0 +1,63 @@
+import TestSuite
+
+typealias MyMath = Math64
+
+func approxEq(a Float, b Float, eps Float = 0.000001) Bool {
+	return Math.abs(a - b) < eps
+}
+
+func approxEq32(a Float32, b Float32, eps Float32 = 0.0001 as Float32) Bool {
+	return Math32.abs(a - b) < eps
+}
+
+func testMath64AndAlias() {
+	assertTrue(approxEq(Math.sin(0.0), 0.0), "Math.sin(0)")
+	assertTrue(approxEq(Math.cos(0.0), 1.0), "Math.cos(0)")
+	assertTrue(approxEq(Math.sin(Math.pi / 2.0), 1.0), "Math.sin(pi/2)")
+	assertTrue(approxEq(Math.cos(Math.pi), -1.0), "Math.cos(pi)")
+	assertTrue(approxEq(Math.tan(0.0), 0.0), "Math.tan(0)")
+	assertTrue(approxEq(Math.sqrt(16.0), 4.0), "Math.sqrt(16)")
+	assertTrue(approxEq(Math.cbrt(27.0), 3.0), "Math.cbrt(27)")
+	assertTrue(approxEq(Math.pow(2.0, 10.0), 1024.0), "Math.pow(2, 10)")
+	assertTrue(approxEq(Math.hypot(3.0, 4.0), 5.0), "Math.hypot(3, 4)")
+	assertTrue(approxEq(Math.exp(0.0), 1.0), "Math.exp(0)")
+	assertTrue(approxEq(Math.log(Math.e), 1.0), "Math.log(e)")
+	assertTrue(approxEq(Math.log10(1000.0), 3.0), "Math.log10(1000)")
+	assertTrue(approxEq(Math.log2(256.0), 8.0), "Math.log2(256)")
+	assertTrue(approxEq(Math.ceil(2.3), 3.0), "Math.ceil(2.3)")
+	assertTrue(approxEq(Math.floor(2.7), 2.0), "Math.floor(2.7)")
+	assertTrue(approxEq(Math.round(2.6), 3.0), "Math.round(2.6)")
+	assertTrue(approxEq(Math.trunc(-2.9), -2.0), "Math.trunc(-2.9)")
+	assertTrue(approxEq(Math.abs(-42.5), 42.5), "Math.abs(-42.5)")
+	assertTrue(approxEq(Math.min(3.0, 5.0), 3.0), "Math.min")
+	assertTrue(approxEq(Math.max(3.0, 5.0), 5.0), "Math.max")
+	assertTrue(approxEq(Math.fmod(5.5, 2.0), 1.5), "Math.fmod")
+	assertTrue(approxEq(Math.toRadians(180.0), Math.pi), "Math.toRadians")
+	assertTrue(approxEq(Math.toDegrees(Math.pi), 180.0), "Math.toDegrees")
+
+	assertTrue(Math.isNaN(Math.nan), "Math.isNaN")
+	assertTrue(Math.isInf(Math.inf), "Math.isInf")
+	assertTrue(Math.isFinite(1.0), "Math.isFinite(1.0)")
+	assertFalse(Math.isFinite(Math.inf), "Math.isFinite(inf)")
+
+	assertTrue(approxEq(Math64.cos(0.0), 1.0), "Math64.cos(0)")
+	assertTrue(approxEq(MyMath.sqrt(25.0), 5.0), "typealias MyMath.sqrt(25)")
+}
+
+func testMath32() {
+	assertTrue(approxEq32(Math32.sin(0.0 as Float32), 0.0 as Float32), "Math32.sin(0)")
+	assertTrue(approxEq32(Math32.cos(0.0 as Float32), 1.0 as Float32), "Math32.cos(0)")
+	assertTrue(approxEq32(Math32.sqrt(16.0 as Float32), 4.0 as Float32), "Math32.sqrt(16)")
+	assertTrue(approxEq32(Math32.pow(2.0 as Float32, 8.0 as Float32), 256.0 as Float32), "Math32.pow")
+	assertTrue(approxEq32(Math32.abs(-7.5 as Float32), 7.5 as Float32), "Math32.abs")
+	assertTrue(Math32.isNaN(Math32.nan), "Math32.isNaN")
+	assertTrue(Math32.isInf(Math32.inf), "Math32.isInf")
+	assertTrue(Math32.isFinite(1.0 as Float32), "Math32.isFinite")
+}
+
+func main() {
+	testMath64AndAlias()
+	testMath32()
+}
+
+main()

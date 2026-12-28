@@ -1,0 +1,138 @@
+open class Type {
+	create() {
+	}
+}
+
+class UnknownType: Type {
+	create() {
+		base()
+	}
+}
+
+class UnitType: Type {
+	var symbol String
+
+	create(symbol String) {
+		base()
+		self.symbol = symbol
+	}
+}
+
+class MemberType: Type {
+	var baseType Type
+	var member String
+
+	create(baseType Type, member String) {
+		base()
+		self.baseType = baseType
+		self.member = member
+	}
+}
+
+class GenericType: Type {
+	var baseType Type
+	var args [Type]
+
+	create(baseType Type, args [Type]) {
+		base()
+		self.baseType = baseType
+		self.args = args
+	}
+}
+
+class OptionalType: Type {
+	var inner Type
+
+	create(inner Type) {
+		base()
+		self.inner = inner
+	}
+}
+
+class ErrorType: Type {
+	var inner Type?
+
+	create(inner Type?) {
+		base()
+		self.inner = inner
+	}
+}
+
+class ArrayType: Type {
+	var element Type
+
+	create(element Type) {
+		base()
+		self.element = element
+	}
+}
+
+class HashTableType: Type {
+	var key Type
+	var value Type
+
+	create(key Type, value Type) {
+		base()
+		self.key = key
+		self.value = value
+	}
+}
+
+class ParenType: Type {
+	var inner Type
+
+	create(inner Type) {
+		base()
+		self.inner = inner
+	}
+}
+
+class TupleTypeElement {
+	var name String
+	var elemType Type
+	var defaultValue Node?
+
+	create(name String, elemType Type, defaultValue Node? = null) {
+		self.name = name
+		self.elemType = elemType
+		self.defaultValue = defaultValue
+	}
+}
+
+class TupleType: Type {
+	var elements [TupleTypeElement]
+
+	create(elements [TupleTypeElement]) {
+		base()
+		self.elements = elements
+	}
+}
+
+class ClosureType: Type {
+	var params [Type]
+	var returnType Type
+
+	create(params [Type], returnType Type) {
+		base()
+		self.params = params
+		self.returnType = returnType
+	}
+}
+
+class ConstIntType: Type {
+	var value Int
+
+	create(value Int) {
+		base()
+		self.value = value
+	}
+}
+
+class UnionType: Type {
+	var members [Type]
+
+	create(members [Type]) {
+		base()
+		self.members = members
+	}
+}

@@ -1,0 +1,16 @@
+(
+	id: "Marshall.Wk",
+	type: "library",
+
+	dependencies: [
+		"Conv",
+	],
+
+	sources: [
+		"source/**/*.nira",
+	],
+
+	repositories: [
+		"..",
+	],
+)

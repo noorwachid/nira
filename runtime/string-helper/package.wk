@@ -1,0 +1,17 @@
+(
+	id: "StringHelper",
+	type: "library",
+
+	sources: [
+		"source/Binding.nira",
+		"source/StringHelper.nira",
+		"source/Insensitive/Binding.nira",
+		"source/Insensitive/Insensitive.nira",
+	],
+
+	c: (
+		sources: [
+			"c/string_helper_shim.c",
+		],
+	),
+)

@@ -1,0 +1,66 @@
+import TestSuite
+
+func main() {
+	# ASCII round-trip
+	var s = "hello world!"
+	var b = s.toBytes()
+	assertEqInt(b.count, 12, "toBytes count")
+	var bStatic = String.toBytes(s)
+	assertEqInt(bStatic.count, 12, "String.toBytes count")
+	var s2 = String.fromBytes(b) or {
+		fail("fromBytes ASCII failed: \{error.message}")
+		return
+	}
+	assertEqString(s2, s, "fromBytes ASCII round-trip")
+
+	# Empty round-trip
+	var emptyBytes = "".toBytes()
+	assertEqInt(emptyBytes.count, 0, "empty toBytes count")
+	var emptyStr = String.fromBytes(emptyBytes) or {
+		fail("fromBytes empty failed: \{error.message}")
+		return
+	}
+	assertEqString(emptyStr, "", "empty fromBytes")
+
+	# Valid multi-byte UTF-8 (e.g. "héllo 🚀")
+	var utf8 = "héllo 🚀"
+	var utf8Bytes = utf8.toBytes()
+	var utf8Back = String.fromBytes(utf8Bytes) or {
+		fail("fromBytes UTF-8 failed: \{error.message}")
+		return
+	}
+	assertEqString(utf8Back, utf8, "UTF-8 round-trip")
+
+	# Invalid UTF-8 rejected
+	var bad1 [Byte] = [0xFF as Byte, 0xFE as Byte]
+	var failed1 = false
+	var ignored1 = String.fromBytes(bad1) or {
+		failed1 = true
+		""
+	}
+	assertTrue(failed1, "invalid UTF-8 0xFF 0xFE fails")
+
+	var bad2 [Byte] = [0xC3 as Byte, 0x28 as Byte]
+	var failed2 = false
+	var ignored2 = String.fromBytes(bad2) or {
+		failed2 = true
+		""
+	}
+	assertTrue(failed2, "truncated/invalid 2-byte UTF-8 fails")
+
+	# String.fromByte valid & invalid
+	var single = String.fromByte('Z' as Byte) or {
+		fail("fromByte ASCII failed: \{error.message}")
+		return
+	}
+	assertEqString(single, "Z", "fromByte ASCII")
+
+	var badByteFailed = false
+	var ignoredByte = String.fromByte(0x80 as Byte) or {
+		badByteFailed = true
+		""
+	}
+	assertTrue(badByteFailed, "fromByte 0x80 fails")
+}
+
+main()

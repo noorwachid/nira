@@ -1,0 +1,138 @@
+func _getFileName(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	var i = end - 1
+	while i >= 0 {
+		if path[i] == '/' || path[i] == '\\' {
+			return path.slice(i + 1, end - i - 1)
+		}
+		i -= 1
+	}
+	return path.slice(0, end)
+}
+
+func _getDirectory(path String) String {
+	var end = path.count
+	while end > 1 && (path[end - 1] == '/' || path[end - 1] == '\\') {
+		end -= 1
+	}
+	var i = end - 1
+	while i >= 0 {
+		if path[i] == '/' || path[i] == '\\' {
+			if i == 0 { return "/" }
+			return path.slice(0, i)
+		}
+		i -= 1
+	}
+	return "."
+}
+
+func _hasExtension(path String) Bool {
+	var name = _getFileName(path)
+	var i = name.count - 1
+	while i > 0 {
+		if name[i] == '.' {
+			return true
+		}
+		i -= 1
+	}
+	return false
+}
+
+func create(path String) Bool {
+	if path.count == 0 { return false }
+	if path.endsWith("/") || path.endsWith("\\") || !_hasExtension(path) {
+		return createDirectory(path)
+	}
+	if exists(path) {
+		return isFile(path)
+	}
+	var parent = _getDirectory(path)
+	if parent.count > 0 && parent != "." && parent != "/" {
+		if !createDirectory(parent) { return false }
+	}
+	return writeFile(path, [])
+}
+
+func remove(path String) Bool {
+	return nira_disk_remove_dir(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func rename(oldPath String, newPath String) Bool {
+	return nira_disk_rename(C.stringToZPointer(oldPath), C.stringToZPointer(newPath)) != (0 as Int32)
+}
+
+func exists(path String) Bool {
+	return nira_disk_exists(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func isFile(path String) Bool {
+	return nira_disk_is_file(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func isDirectory(path String) Bool {
+	return nira_disk_is_dir(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func isExecutable(path String) Bool {
+	return nira_disk_is_executable(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func getSize(path String) Int {
+	return nira_disk_file_size(C.stringToZPointer(path)) as Int
+}
+
+func getModifiedTime(path String) Int {
+	return nira_disk_modified_time(C.stringToZPointer(path)) as Int
+}
+
+func readFile(path String) [Byte] {
+	var outLen Int64 = 0 as Int64
+	var ptr = nira_disk_read_file(C.stringToZPointer(path), C.addressOf(outLen))
+	if ptr == null { return [] }
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_disk_free(ptr as C.AnyPointer)
+	return out
+}
+
+func writeFile(path String, data [Byte]) Bool {
+	return nira_disk_write_file(C.stringToZPointer(path), C.bytesToPointer(data), data.count as Int64) != (0 as Int32)
+}
+
+func removeFile(path String) Bool {
+	return nira_disk_remove_file(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func createDirectory(path String) Bool {
+	return nira_disk_create_dir(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func removeDirectory(path String) Bool {
+	return nira_disk_remove_dir(C.stringToZPointer(path)) != (0 as Int32)
+}
+
+func listDirectory(path String) [String] {
+	var out [String] = []
+	var h = nira_disk_dir_open(C.stringToZPointer(path))
+	if h == null { return out }
+	var buf = ByteBuffer(1024)
+	while true {
+		var n = nira_disk_dir_next(h, C.byteBufferToPointer(buf), 1024 as Int32)
+		if n < (0 as Int32) { break }
+		out.append(C.pointerToString(C.byteBufferToPointer(buf), n as Int))
+	}
+	nira_disk_dir_close(h)
+	return out
+}
+
+func getWorkingDirectory() String {
+	var buf = ByteBuffer(4096)
+	var n = nira_disk_get_cwd(C.byteBufferToPointer(buf), 4096 as Int32)
+	return C.pointerToString(C.byteBufferToPointer(buf), n as Int)
+}
+
+func setWorkingDirectory(path String) Bool {
+	return nira_disk_set_cwd(C.stringToZPointer(path)) != (0 as Int32)
+}

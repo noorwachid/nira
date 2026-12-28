@@ -1,0 +1,7 @@
+var value Int? # the default is null
+
+value = 10
+
+if value != null {
+	print("\{value + 1}")
+}

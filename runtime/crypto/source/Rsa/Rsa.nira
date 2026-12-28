@@ -1,0 +1,122 @@
+import Crypto
+
+struct KeyPair {
+	var publicKeyPem String
+	var privateKeyPem String
+
+	create(publicKeyPem String = "", privateKeyPem String = "") {
+		self.publicKeyPem = publicKeyPem
+		self.privateKeyPem = privateKeyPem
+	}
+}
+
+func _bytesPtr(b [Byte]) C.Pointer<Byte> {
+	return if b.count > 0: C.bytesToPointer(b) else: null
+}
+
+func _strPtr(s String) C.Pointer<Byte> {
+	return if s.count > 0: C.stringToPointer(s) else: null
+}
+
+func _lastErr() String {
+	return C.zPointerToString(nira_crypto_last_error())
+}
+
+func generateKeyPair(bits Int = 2048) KeyPair! {
+	var pubPtr C.Pointer<Byte> = null
+	var privPtr C.Pointer<Byte> = null
+	var pubLen = 0 as Int64
+	var privLen = 0 as Int64
+	var rc = nira_crypto_rsa_keygen(
+		bits as Int32,
+		C.addressOf(pubPtr),
+		C.addressOf(pubLen),
+		C.addressOf(privPtr),
+		C.addressOf(privLen)
+	)
+	if rc != (0 as Int32) || pubPtr == null || privPtr == null {
+		if pubPtr != null {
+			nira_crypto_free(pubPtr as C.AnyPointer)
+		}
+		if privPtr != null {
+			nira_crypto_free(privPtr as C.AnyPointer)
+		}
+		return CryptoError(_lastErr())
+	}
+	var pubPem = C.pointerToString(pubPtr, pubLen as Int)
+	var privPem = C.pointerToString(privPtr, privLen as Int)
+	nira_crypto_free(pubPtr as C.AnyPointer)
+	nira_crypto_free(privPtr as C.AnyPointer)
+	return KeyPair(pubPem, privPem)
+}
+
+func encrypt(publicKeyPem String, plaintext [Byte]) [Byte]! {
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_rsa_encrypt(
+		_strPtr(publicKeyPem),
+		publicKeyPem.count as Int64,
+		_bytesPtr(plaintext),
+		plaintext.count as Int64,
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	return out
+}
+
+func decrypt(privateKeyPem String, ciphertext [Byte]) [Byte]! {
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_rsa_decrypt(
+		_strPtr(privateKeyPem),
+		privateKeyPem.count as Int64,
+		_bytesPtr(ciphertext),
+		ciphertext.count as Int64,
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	if outLen <= (0 as Int64) {
+		var empty [Byte] = []
+		nira_crypto_free(ptr as C.AnyPointer)
+		return empty
+	}
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	return out
+}
+
+func signSha256(privateKeyPem String, data [Byte]) [Byte]! {
+	var outLen = 0 as Int64
+	var ptr = nira_crypto_rsa_sign_sha256(
+		_strPtr(privateKeyPem),
+		privateKeyPem.count as Int64,
+		_bytesPtr(data),
+		data.count as Int64,
+		C.addressOf(outLen)
+	)
+	if ptr == null {
+		return CryptoError(_lastErr())
+	}
+	var out = C.pointerToBytes(ptr, outLen as Int)
+	nira_crypto_free(ptr as C.AnyPointer)
+	return out
+}
+
+func verifySha256(publicKeyPem String, data [Byte], signature [Byte]) Bool! {
+	var rc = nira_crypto_rsa_verify_sha256(
+		_strPtr(publicKeyPem),
+		publicKeyPem.count as Int64,
+		_bytesPtr(data),
+		data.count as Int64,
+		_bytesPtr(signature),
+		signature.count as Int64
+	)
+	if rc < (0 as Int32) {
+		return CryptoError(_lastErr())
+	}
+	return rc == (1 as Int32)
+}

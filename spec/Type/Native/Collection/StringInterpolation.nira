@@ -1,0 +1,7 @@
+var a = null
+var b = true
+var c = 1
+var d = 1.2
+var e = "hello world"
+
+print("a: \{a}, b: \{b}, c: \{c}, d: \{d}, e: \{e}")

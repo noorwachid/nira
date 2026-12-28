@@ -1,0 +1,111 @@
+import TestSuite
+
+class NodeItem {
+	var name String
+	var count Int
+	var next WeakRef<NodeItem>
+	var isReady Bool
+
+	create(name String, count Int = 0) {
+		self.name = name
+		self.count = count
+		self.isReady = true
+	}
+
+	func greet() String {
+		return "hello \{name}"
+	}
+
+	func bump(delta Int) {
+		self.count += delta
+	}
+}
+
+func makeWeakFromValue(n NodeItem) WeakRef<NodeItem> {
+	return n
+}
+
+func makeWeakNull() WeakRef<NodeItem> {
+	return null
+}
+
+func readWeakName(w WeakRef<NodeItem>) String {
+	if w == null {
+		return "dead"
+	}
+	return w.name
+}
+
+func main() {
+	# 1. Default null initialization on field and local var
+	var empty WeakRef<NodeItem>
+	assertTrue(empty == null, "default local WeakRef is null")
+	assertFalse(empty != null, "default local WeakRef is not != null")
+
+	var head = NodeItem("head", 1)
+	assertTrue(head.next == null, "default field WeakRef is null")
+
+	# 2. Implicit conversion from T, T?, and null
+	var w1 WeakRef<NodeItem> = head
+	assertTrue(w1 != null, "WeakRef initialized from T is alive")
+
+	head.next = head
+	assertTrue(head.next != null, "field WeakRef assigned from T is alive")
+
+	# 3. Calling field, property, and method inside != null guard
+	if w1 != null {
+		assertEqString(w1.name, "head", "field access inside != null")
+		assertEqString(w1.greet(), "hello head", "method call inside != null")
+		w1.bump(4)
+		assertEqInt(w1.count, 5, "mutating method inside != null")
+	}
+
+	# 4. Member access path narrowing (head.next != null)
+	if head.next != null {
+		assertEqInt(head.next.count, 5, "member WeakRef field access inside != null")
+		head.next.bump(2)
+	}
+	assertEqInt(head.count, 7, "mutation through narrowed member WeakRef persists")
+
+	# 5. Logical && narrowing
+	if w1 != null && w1.isReady {
+		assertEqString(w1.name, "head", "&& narrowing on WeakRef")
+	}
+
+	# 6. Early return narrowing & function return conversion
+	assertEqString(readWeakName(head), "head", "pass T to WeakRef param + early return")
+	assertEqString(readWeakName(null), "dead", "pass null to WeakRef param + early return")
+	assertTrue(makeWeakFromValue(head) != null, "return T as WeakRef")
+	assertTrue(makeWeakNull() == null, "return null as WeakRef")
+
+	# 7. Assign null clears WeakRef
+	w1 = null
+	assertTrue(w1 == null, "assigning null clears WeakRef")
+
+	# 8. Liveness becomes null when last strong ref is dropped
+	var observer WeakRef<NodeItem>
+	if true {
+		var temp = NodeItem("temp", 99)
+		observer = temp
+		assertTrue(observer != null, "observer alive while temp is in scope")
+		if observer != null {
+			assertEqInt(observer.count, 99, "observer reads count while alive")
+		}
+	}
+	assertTrue(observer == null, "observer becomes null after temp goes out of scope")
+
+	# 9. While loop guard
+	var loopTarget NodeItem? = NodeItem("looper", 0)
+	var loopWeak WeakRef<NodeItem> = loopTarget
+	var steps = 0
+	while loopWeak != null {
+		loopWeak.bump(1)
+		steps += 1
+		if steps >= 3 {
+			loopTarget = null
+		}
+	}
+	assertEqInt(steps, 3, "while loop exits when WeakRef becomes null")
+}
+
+main()

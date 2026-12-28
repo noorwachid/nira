@@ -1,0 +1,114 @@
+import Disk
+import Disk.Sync
+import IO
+
+class WindowsPlatform: Platform {
+	create() {}
+
+	func getOS() String {
+		return "windows"
+	}
+
+	func getArch() String {
+		return IO.hostArch()
+	}
+
+	func getMaxConcurrency() Int {
+		return IO.cpuCount()
+	}
+
+	func getExecutableExtension() String {
+		return ".exe"
+	}
+
+	func getSharedLibraryExtension() String {
+		return ".dll"
+	}
+
+	func getUserBinDir(system Bool) String {
+		if system {
+			var pf = IO.getEnv("ProgramFiles")
+			if pf.count > 0 {
+				return Disk.join(pf, "nira/bin")
+			}
+			return "C:\\Program Files\\nira\\bin"
+		}
+		var localAppData = IO.getEnv("LOCALAPPDATA")
+		if localAppData.count > 0 {
+			return Disk.join(localAppData, "nira/bin")
+		}
+		var profile = IO.getEnv("USERPROFILE")
+		if profile.count > 0 {
+			return Disk.join(profile, ".local/bin")
+		}
+		return "C:\\nira\\bin"
+	}
+
+	func getUserLibDir(system Bool) String {
+		if system {
+			var pf = IO.getEnv("ProgramFiles")
+			if pf.count > 0 {
+				return Disk.join(pf, "nira/lib")
+			}
+			return "C:\\Program Files\\nira\\lib"
+		}
+		var localAppData = IO.getEnv("LOCALAPPDATA")
+		if localAppData.count > 0 {
+			return Disk.join(localAppData, "nira/lib")
+		}
+		var profile = IO.getEnv("USERPROFILE")
+		if profile.count > 0 {
+			return Disk.join(profile, ".local/lib")
+		}
+		return "C:\\nira\\lib"
+	}
+
+	func getUserRuntimeDir() String {
+		var localAppData = IO.getEnv("LOCALAPPDATA")
+		if localAppData.count > 0 {
+			return Disk.join(localAppData, "nira/runtime")
+		}
+		var profile = IO.getEnv("USERPROFILE")
+		if profile.count > 0 {
+			return Disk.join(profile, ".local/share/nira/runtime")
+		}
+		return "C:\\nira\\runtime"
+	}
+
+	func getDefaultRuntimeRepositories() [String] {
+		var repos [String] = []
+		var localAppData = IO.getEnv("LOCALAPPDATA")
+		if localAppData.count > 0 {
+			var r = Disk.join(localAppData, "nira/runtime")
+			if Disk.Sync.isDirectory(r) {
+				repos.append(r)
+			}
+		}
+		var appData = IO.getEnv("APPDATA")
+		if appData.count > 0 {
+			var r = Disk.join(appData, "nira/runtime")
+			if Disk.Sync.isDirectory(r) {
+				repos.append(r)
+			}
+		}
+		var profile = IO.getEnv("USERPROFILE")
+		if profile.count > 0 {
+			var r = Disk.join(profile, ".local/share/nira/runtime")
+			if Disk.Sync.isDirectory(r) {
+				repos.append(r)
+			}
+		}
+		var pf = IO.getEnv("ProgramFiles")
+		if pf.count > 0 {
+			var r = Disk.join(pf, "nira/runtime")
+			if Disk.Sync.isDirectory(r) {
+				repos.append(r)
+			}
+		}
+		return repos
+	}
+}
+
+func createPlatform() Platform {
+	return WindowsPlatform()
+}

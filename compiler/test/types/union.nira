@@ -1,0 +1,104 @@
+import TestSuite
+
+open class UnionBase {
+	var x Int
+	create(x Int) {
+		self.x = x
+	}
+}
+
+class UnionDerived: UnionBase {
+	var y Int
+	create(x Int, y Int) {
+		base(x)
+		self.y = y
+	}
+}
+
+struct UnionPair {
+	var a Int
+	var b Int
+	var c Int
+	create(a Int, b Int, c Int) {
+		self.a = a
+		self.b = b
+		self.c = c
+	}
+}
+
+func formatUnion(v Int|String|Float) String {
+	if v is Int {
+		return "int:\{v + 1}"
+	}
+	if v is Float {
+		return "float"
+	}
+	return "str:\{v}"
+}
+
+func makeUnion(flag Bool) String|Int {
+	if flag {
+		return "ok"
+	}
+	return 99
+}
+
+func main() {
+	var v Int|String = 0
+	assertTrue(v is Int, "v is Int")
+	if v is Int {
+		assertEqInt(v + 1, 1, "narrowed Int arithmetic")
+	}
+
+	v = "hello"
+	assertTrue(v is String, "v is String")
+	assertFalse(v is Int, "v is not Int")
+
+	# Order-independent equivalence
+	var v2 String|Int = v
+	assertTrue(v2 is String, "v2 is String")
+	if v2 is String {
+		assertEqString(v2, "hello", "v2 value")
+	}
+
+	# Function param & return + early-return narrowing
+	assertEqString(formatUnion(10), "int:11", "formatUnion Int")
+	assertEqString(formatUnion(2.5), "float", "formatUnion Float")
+	assertEqString(formatUnion("abc"), "str:abc", "formatUnion String")
+
+	var r Int|String = makeUnion(true)
+	assertTrue(r is String, "r is String")
+	if r is String {
+		assertEqString(r, "ok", "r value")
+	}
+
+	# Struct in union
+	var sp Int|UnionPair = UnionPair(1, 2, 3)
+	assertTrue(sp is UnionPair, "sp is UnionPair")
+	if sp is UnionPair {
+		assertEqInt(sp.a + sp.b + sp.c, 6, "sp sum")
+	}
+
+	# Class & subclass narrowing in union
+	var bc UnionBase|Int = UnionDerived(10, 20)
+	assertTrue(bc is UnionDerived, "bc is UnionDerived")
+	if bc is UnionDerived {
+		assertEqInt(bc.x + bc.y, 30, "bc derived sum")
+	}
+
+	# Widening sub-union
+	var wide Int|String|Float = v2
+	assertEqString(formatUnion(wide), "str:hello", "widened union")
+
+	# Array of unions
+	var arr [Int|String] = [1, "two", 3]
+	assertTrue(arr[1] is String, "arr[1] is String")
+	assertEqString(arr[1] as String, "two", "arr[1] cast")
+
+	# Equality
+	var eqv Int|String = 42
+	assertTrue(eqv == 42, "eqv == 42")
+	assertTrue(eqv != "42", "eqv != '42'")
+}
+
+main()

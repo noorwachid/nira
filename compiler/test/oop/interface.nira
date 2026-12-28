@@ -1,0 +1,42 @@
+import TestSuite
+
+interface Readable {
+	func read() String
+}
+
+interface Writeable {
+	func write(msg String) Int
+}
+
+class Console: Readable, Writeable {
+	var last String
+
+	create() {
+		self.last = ""
+	}
+
+	func read() String {
+		return "read:\{self.last}"
+	}
+
+	func write(msg String) Int {
+		self.last = msg
+		return msg.count
+	}
+}
+
+func doRead(readable Readable) String {
+	return readable.read()
+}
+
+func doWrite(writeable Writeable, msg String) Int {
+	return writeable.write(msg)
+}
+
+func main() {
+	var console = Console()
+	assertEqInt(doWrite(console, "ok"), 2, "interface write")
+	assertEqString(doRead(console), "read:ok", "interface read")
+}
+
+main()

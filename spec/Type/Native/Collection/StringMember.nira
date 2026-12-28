@@ -1,0 +1,62 @@
+# Read-only property
+"hello world".count
+# 11
+
+var x = "hello world"
+
+x.count
+# 11
+
+x.append("!")
+# "hello world!"
+
+x.insert(5, ",")
+# "hello, world!"
+
+x.remove(5, 4)
+# "hellorld!"
+
+x.clear()
+# "" (keeps heap capacity for reuse if unique)
+
+"hello world".slice(1, 4)
+# "ello"
+
+"hello world".startsWith("hello")
+# true
+
+"hello world".endsWith("world")
+# true
+
+"hello world".contains("lo wo")
+# true
+
+"hello world".find("lo")
+# 3
+
+"hello world".find("xyz")
+# -1
+
+"hello world".findAll("l")
+# [2, 3, 9]
+
+"hello world".replace("l", "L")
+# "heLlo world"
+
+"hello world".replaceAll("l", "L")
+# "heLLo worLd"
+
+"abc".compare("abd")
+# -1
+
+# Byte conversion (UTF-8)
+var bytes = "hello".toBytes()
+var bytes2 = String.toBytes("hello")
+var text = String.fromBytes(bytes) or {
+	print("invalid UTF-8: \{error.message}")
+	return
+}
+var single = String.fromByte('A' as Byte) or {
+	print("invalid UTF-8 byte: \{error.message}")
+	return
+}

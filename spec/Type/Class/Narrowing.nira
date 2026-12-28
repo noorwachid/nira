@@ -1,0 +1,38 @@
+open class Animal {
+	var name String
+	create (name String) {
+		self.name = name
+		print("creating animal \{name}")
+	}
+}
+
+class Dog: Animal {
+	var isDomesticated Bool
+	create (name String, isDomesticated Bool) {
+		base(name)
+		self.isDomesticated = isDomesticated
+	}
+}
+
+class Wrapper {
+	var animal Animal
+	create (animal Animal) {
+		self.animal = animal
+	}
+}
+
+class Container {
+	var wrapper Wrapper
+	create (wrapper Wrapper) {
+		self.wrapper = wrapper
+	}
+}
+
+func pass(container Container) {
+	if container.wrapper.animal is Dog {
+		print("isDomesticated: \{container.wrapper.animal.isDomesticated}")
+	}
+	container.wrapper.animal
+}
+
+pass(Container(Wrapper(Dog("Moly", true))))

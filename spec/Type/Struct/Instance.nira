@@ -1,0 +1,11 @@
+struct Person {
+	var name String
+	create (name String) {
+		self.name = name
+	}
+}
+
+var a = Person("1")
+var b = a
+a = Person("2")
+a = b

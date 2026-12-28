@@ -1,0 +1,32 @@
+import TestSuite
+
+struct Model {
+	var _value String
+
+	create(newValue String) {
+		self._value = newValue
+	}
+
+	var value String {
+		get {
+			return self._value
+		}
+		set {
+			self._value = value
+		}
+	}
+
+	func greet() String {
+		return "hello \{self._value}"
+	}
+}
+
+func main() {
+	var m = Model("john")
+	assertEqString(m.value, "john", "initial property get")
+	m.value = "zack"
+	assertEqString(m.value, "zack", "updated property get")
+	assertEqString(m.greet(), "hello zack", "struct method")
+}
+
+main()

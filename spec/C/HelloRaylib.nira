@@ -1,0 +1,37 @@
+# nira -l raylib -o window HelloRaylib.nira && ./window
+
+foreign C {
+	struct Color {
+		var r C.UChar
+		var g C.UChar
+		var b C.UChar
+		var a C.UChar
+	}
+
+	func InitWindow(width C.Int, height C.Int, title C.String)
+	func CloseWindow()
+	func WindowShouldClose() C.Bool
+	func IsWindowReady() C.Bool
+	func SetTargetFPS(fps C.Int)
+	func BeginDrawing()
+	func EndDrawing()
+	func ClearBackground(color Color)
+	func DrawText(text C.String, posX C.Int, posY C.Int, fontSize C.Int, color Color)
+}
+
+var raywhite = Color(245, 245, 245, 255)
+var gray = Color(128, 128, 128, 255)
+
+InitWindow(800, 450, "raylib window") 
+
+if IsWindowReady() {
+	SetTargetFPS(60)
+	while !WindowShouldClose() {
+		BeginDrawing() 
+		ClearBackground(raywhite) 
+		DrawText("Congrats! You created your first window!", 190, 200, 20, gray)
+		EndDrawing()
+	}
+	CloseWindow()
+}
+

@@ -1,0 +1,22 @@
+while true {
+	break
+}
+
+for i in 0 ..< 10 {
+	if i % 2 == 0 {
+		continue
+	}
+	print("\{i}")
+}
+
+for i in 0 ..< 10 {
+	var x = "x"
+	for j in 0 ..< 10 {
+		var y = "y"
+		for k in 0 ..< 10 {
+			var z = "z"
+			break +2
+		}
+	}
+}
+
