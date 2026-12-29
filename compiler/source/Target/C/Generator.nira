@@ -2852,23 +2852,20 @@ class _CGen {
 		}
 
 		if classNeedsVTable(m) {
-			var root = findRootBaseClass(m)
 			var vt = collectVTableMethods(m)
 			var vtMethods = vt.methods
 			var vtOwners = vt.owners
-			if m == root {
-				outDecls.append("typedef struct NryVt_\{root} {\n")
-				for vfn in vtMethods {
-					outDecls.append("    \{buildFuncReturnCType(vfn)} (*\{vfn.name})(void*")
-					for p in vfn.params {
-						outDecls.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
-					}
-					outDecls.append(");\n")
+			outDecls.append("typedef struct NryVt_\{m} {\n")
+			for vfn in vtMethods {
+				outDecls.append("    \{buildFuncReturnCType(vfn)} (*\{vfn.name})(void*")
+				for p in vfn.params {
+					outDecls.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
 				}
-				if vtMethods.count == 0 { outDecls.append("    char _dummy;\n") }
-				outDecls.append("} NryVt_\{root};\n\n")
+				outDecls.append(");\n")
 			}
-			outDecls.append("static const NryVt_\{root} NryVtable_\{m} = {\n")
+			if vtMethods.count == 0 { outDecls.append("    char _dummy;\n") }
+			outDecls.append("} NryVt_\{m};\n\n")
+			outDecls.append("static const NryVt_\{m} NryVtable_\{m} = {\n")
 			var k = 0
 			while k < vtMethods.count {
 				var vfn = vtMethods[k]
@@ -6517,7 +6514,7 @@ class _CGen {
 					var hasFd = funcDeclMap.has(defFn)
 					var ps [FuncParam] = if hasFd: funcDeclMap[defFn].params else: []
 					var recv = emitExpr(baseCallee.target)
-					return "((const NryVt_\{root}*)(((\{root}*)\{recv})->_vtable))->\{baseCallee.member}((void*)\{recv}\{emitCallArgsList(c.args, true, ps, hasFd)})"
+					return "((const NryVt_\{ownerM}*)(((\{root}*)\{recv})->_vtable))->\{baseCallee.member}((void*)\{recv}\{emitCallArgsList(c.args, true, ps, hasFd)})"
 				}
 				var defM = findMethodOwnerInChain(ownerM, baseCallee.member)
 				if defM.count == 0 { defM = ownerM }
