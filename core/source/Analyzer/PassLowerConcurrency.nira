@@ -1,6 +1,6 @@
 import Parser
 
-class PassLowerCoroutine {
+class PassLowerConcurrency {
 	var ctx AnalyzerContext
 	var _smCounter Int
 	var generatedClasses [Node]

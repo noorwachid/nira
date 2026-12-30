@@ -316,6 +316,8 @@ class _PkgResolveCtx {
 	var prevDepGraph [String: [String]]
 	var nextDepGraph [String: [String]]
 	var pkgLatestCache [String: Int]
+	var pkgApiHashes [String: String]
+	var fileBytesCache [String: [Byte]]
 	var targetOS String
 
 	create(
@@ -346,6 +348,8 @@ class _PkgResolveCtx {
 		self.prevDepGraph = [:]
 		self.nextDepGraph = [:]
 		self.pkgLatestCache = [:]
+		self.pkgApiHashes = [:]
+		self.fileBytesCache = [:]
 		self.targetOS = ""
 	}
 
@@ -618,6 +622,232 @@ func _savePackageLatestCache(path String, cache [String: Int]) {
 func _updatePackageLatestEntry(cache [String: Int], pkgId String, info _FolderGroupInfo) [String: Int] {
 	var out = cache
 	out[pkgId] = info.latestTimestamp
+	return out
+}
+
+class _PkgCheckedEntry {
+	var valid Bool
+	var apiHash String
+	var depApiHashes [String: String]
+
+	create(valid Bool = false, apiHash String = "", depApiHashes [String: String] = [:]) {
+		self.valid = valid
+		self.apiHash = apiHash
+		self.depApiHashes = depApiHashes
+	}
+}
+
+func _loadPackageCheckedCache(cacheDir String, pkgId String) _PkgCheckedEntry {
+	var entry = _PkgCheckedEntry()
+	if cacheDir.count == 0 { return entry }
+	var cachePath = "\{cacheDir}/checked/\{_sanitizeCacheName(pkgId)}.wk"
+	var text = _readTextFile(cachePath)
+	if text.count == 0 { return entry }
+	var doc = Marshall.Wk.parse(text) or { return entry }
+	if doc is [String: Any] {
+		var m = doc as [String: Any]
+		if m.has("apiHash") && m["apiHash"] is String {
+			entry.apiHash = m["apiHash"] as String
+		}
+		if m.has("deps") && m["deps"] is [String: Any] {
+			var dm = m["deps"] as [String: Any]
+			for k in dm.keys {
+				if dm[k] is String {
+					entry.depApiHashes[k] = dm[k] as String
+				}
+			}
+		}
+		entry.valid = entry.apiHash.count > 0
+	}
+	return entry
+}
+
+func _savePackageCheckedCache(cacheDir String, pkgId String, apiHash String, depApiHashes [String: String]) {
+	if cacheDir.count == 0 { return }
+	var checkedDir = "\{cacheDir}/checked"
+	_ensureDirRecursive(checkedDir)
+	var m [String: Any] = [:]
+	m["apiHash"] = apiHash
+	var dm [String: Any] = [:]
+	for k in depApiHashes.keys {
+		dm[k] = depApiHashes[k]
+	}
+	m["deps"] = dm
+	var text = Marshall.Wk.compose(m, true) or { return }
+	_writeTextFile("\{checkedDir}/\{_sanitizeCacheName(pkgId)}.wk", text)
+}
+
+func _fnvMixStr(h UInt64, s String) UInt64 {
+	var out = h
+	var prime UInt64 = 1099511628211 as UInt64
+	var i = 0
+	while i < s.count {
+		out = (out ^ (s[i] as UInt64)) * prime
+		i += 1
+	}
+	out = (out ^ (255 as UInt64)) * prime
+	return out
+}
+
+func _hashTypeLit(h UInt64, tl TypeLiteral?) UInt64 {
+	if tl == null { return _fnvMixStr(h, "<none>") }
+	if tl.type != null {
+		return _fnvMixStr(h, typeToString(tl.type))
+	}
+	return _fnvMixStr(h, "<tl>")
+}
+
+func _hashParams(h UInt64, params [FuncParam]) UInt64 {
+	var out = _fnvMixStr(h, "(\{params.count})")
+	for p in params {
+		out = _fnvMixStr(out, p.name)
+		out = _hashTypeLit(out, p.typeLiteral)
+	}
+	return out
+}
+
+func _hashDeclNodeApi(h UInt64, stmt Node?, fileBytes [Byte]) UInt64 {
+	if stmt == null { return h }
+	var out = h
+	if stmt is ForeignDecl {
+		out = _fnvMixStr(out, "foreign:\{stmt.abi}")
+		for item in stmt.body {
+			out = _hashDeclNodeApi(out, item, fileBytes)
+		}
+		return out
+	}
+	if stmt is FuncDecl {
+		if stmt.name.startsWith("_") && stmt.typeParams.count == 0 { return out }
+		out = _fnvMixStr(out, "fn:\{stmt.name}:\{stmt.canThrow}:\{stmt.isOpen}:\{stmt.isOverride}:\{stmt.typeParams.count}")
+		for tp in stmt.typeParams { out = _fnvMixStr(out, tp) }
+		out = _hashParams(out, stmt.params)
+		out = _hashTypeLit(out, stmt.returnType)
+		if stmt.typeParams.count > 0 && fileBytes.count > 0 {
+			out = _fnvMixStr(out, "gen:\{stmt.range.start.line}:\{stmt.range.end.line}:\{fileBytes.count}")
+			var bi = 0
+			var step = if fileBytes.count > 4096: fileBytes.count / 1024 else: 1
+			while bi < fileBytes.count {
+				out = (out ^ (fileBytes[bi] as UInt64)) * (1099511628211 as UInt64)
+				bi += step
+			}
+		}
+		return out
+	}
+	if stmt is CreateDecl {
+		out = _fnvMixStr(out, "ctor:\{stmt.name}:\{stmt.canThrow}")
+		out = _hashParams(out, stmt.params)
+		return out
+	}
+	if stmt is Decl {
+		if stmt.symbol.startsWith("_") { return out }
+		out = _fnvMixStr(out, "var:\{stmt.symbol}")
+		out = _hashTypeLit(out, stmt.typeLiteral)
+		return out
+	}
+	if stmt is PropertyDecl {
+		if stmt.symbol.startsWith("_") { return out }
+		out = _fnvMixStr(out, "prop:\{stmt.symbol}:\{stmt.hasGetter}:\{stmt.getterCanThrow}:\{stmt.hasSetter}:\{stmt.setterCanThrow}")
+		out = _hashTypeLit(out, stmt.typeLiteral)
+		return out
+	}
+	if stmt is ClassDecl {
+		if stmt.name.startsWith("_") && stmt.typeParams.count == 0 { return out }
+		out = _fnvMixStr(out, "class:\{stmt.name}:\{stmt.isOpen}:\{stmt.typeParams.count}")
+		for tp in stmt.typeParams { out = _fnvMixStr(out, tp) }
+		out = _hashTypeLit(out, stmt.baseType)
+		for it in stmt.interfaces { out = _hashTypeLit(out, it) }
+		for m in stmt.members { out = _hashDeclNodeApi(out, m, fileBytes) }
+		return out
+	}
+	if stmt is StructDecl {
+		if stmt.name.startsWith("_") && stmt.typeParams.count == 0 { return out }
+		out = _fnvMixStr(out, "struct:\{stmt.name}:\{stmt.typeParams.count}")
+		for tp in stmt.typeParams { out = _fnvMixStr(out, tp) }
+		for m in stmt.members { out = _hashDeclNodeApi(out, m, fileBytes) }
+		return out
+	}
+	if stmt is InterfaceDecl {
+		out = _fnvMixStr(out, "iface:\{stmt.name}:\{stmt.typeParams.count}")
+		for tp in stmt.typeParams { out = _fnvMixStr(out, tp) }
+		for m in stmt.members { out = _hashDeclNodeApi(out, m, fileBytes) }
+		return out
+	}
+	if stmt is UnionDecl {
+		out = _fnvMixStr(out, "union:\{stmt.name}")
+		for m in stmt.members { out = _hashDeclNodeApi(out, m, fileBytes) }
+		return out
+	}
+	if stmt is EnumDecl {
+		out = _fnvMixStr(out, "enum:\{stmt.name}")
+		for em in stmt.members { out = _fnvMixStr(out, em.name) }
+		return out
+	}
+	if stmt is TypeAliasDecl {
+		out = _fnvMixStr(out, "alias:\{stmt.name}:\{stmt.typeParams.count}")
+		for tp in stmt.typeParams { out = _fnvMixStr(out, tp) }
+		out = _hashTypeLit(out, stmt.typeLiteral)
+		return out
+	}
+	return out
+}
+
+func _computePackageApiHash(
+	importedFiles [ModuleSourceInput],
+	ownFileSet [String: Bool],
+	cCfg PackageCConfig,
+	bytesCache [String: [Byte]]
+) String {
+	var h UInt64 = 14695981039346656037 as UInt64
+	for mf in importedFiles {
+		if !ownFileSet.has(mf.filePath) { continue }
+		h = _fnvMixStr(h, mf.filePath)
+		var fBytes [Byte] = if bytesCache.has(mf.filePath): bytesCache[mf.filePath] else: []
+		if mf.root != null && mf.root is Source {
+			var src = mf.root as Source
+			for st in src.body {
+				h = _hashDeclNodeApi(h, st, fBytes)
+			}
+		}
+	}
+	for lib in cCfg.libraries { h = _fnvMixStr(h, "clib:\{lib}") }
+	for inc in cCfg.includeDirectories { h = _fnvMixStr(h, "cinc:\{inc}") }
+	for fl in cCfg.flags { h = _fnvMixStr(h, "cflg:\{fl}") }
+	return "\{h}"
+}
+
+func _preloadSourceBytes(specs [SourceFileSpec], existing [String: [Byte]]) [String: [Byte]] {
+	var out = existing
+	var missing [String] = []
+	for sp in specs {
+		if !out.has(sp.filePath) {
+			out[sp.filePath] = []
+			missing.append(sp.filePath)
+		}
+	}
+	var batchSize = 64
+	var idx = 0
+	while idx < missing.count {
+		var end = idx + batchSize
+		if end > missing.count { end = missing.count }
+		var loaders [Task<[Byte]>] = []
+		var j = idx
+		while j < end {
+			loaders.append(Disk.readFile(missing[j]))
+			j += 1
+		}
+		var settled = Task.all(loaders)
+		var k = 0
+		while k < settled.count {
+			var fp = missing[idx + k]
+			var bytes = settled[k].value or {
+				k += 1
+				continue
+			}
+			out[fp] = bytes
+			k += 1
+		}
+		idx = end
+	}
 	return out
 }
 
@@ -968,6 +1198,7 @@ class _PendingCBuild {
 	var nextCache [String: Int]
 	var needArchive Bool
 	var archiveExists Bool
+	var depApiHashes [String: String]
 
 	create(
 		depId String,
@@ -977,7 +1208,8 @@ class _PendingCBuild {
 		latestTs Int,
 		nextCache [String: Int],
 		needArchive Bool,
-		archiveExists Bool
+		archiveExists Bool,
+		depApiHashes [String: String] = [:]
 	) {
 		self.depId = depId
 		self.depManifestId = depManifestId
@@ -987,6 +1219,7 @@ class _PendingCBuild {
 		self.nextCache = nextCache
 		self.needArchive = needArchive
 		self.archiveExists = archiveExists
+		self.depApiHashes = depApiHashes
 	}
 }
 
@@ -998,6 +1231,8 @@ class _PendingSharedBuild {
 	var cCfg PackageCConfig
 	var needRelink Bool
 	var info _FolderGroupInfo
+	var apiHash String
+	var depApiHashes [String: String]
 
 	create(
 		depId String,
@@ -1006,7 +1241,9 @@ class _PendingSharedBuild {
 		objPaths [String],
 		cCfg PackageCConfig,
 		needRelink Bool,
-		info _FolderGroupInfo
+		info _FolderGroupInfo,
+		apiHash String = "",
+		depApiHashes [String: String] = [:]
 	) {
 		self.depId = depId
 		self.depManifest = depManifest
@@ -1015,6 +1252,8 @@ class _PendingSharedBuild {
 		self.cCfg = cCfg
 		self.needRelink = needRelink
 		self.info = info
+		self.apiHash = apiHash
+		self.depApiHashes = depApiHashes
 	}
 }
 
@@ -1094,7 +1333,11 @@ func _prepareSharedLibraryPackageIncremental(
 	cCfg PackageCConfig,
 	release Bool,
 	debug Bool,
-	depRebuilt Bool
+	depRebuilt Bool,
+	bytesCache [String: [Byte]] = [:],
+	depApiHashes [String: String] = [:],
+	cachedApiHash String = "",
+	logMu Mutex? = null
 ) (ok Bool, pending _PendingSharedBuild?, jobs [_CCompileJob]) {
 	var compileJobs [_CCompileJob] = []
 	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
@@ -1117,11 +1360,22 @@ func _prepareSharedLibraryPackageIncremental(
 
 	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
 	if needRelink {
+		if logMu != null { logMu.lock() }
 		print("Building dependency library: \{soOut}")
+		if logMu != null { logMu.unlock() }
 	}
-	if anyDirty {
+	var outApiHash = cachedApiHash
+	if anyDirty || outApiHash.count == 0 {
 		_ensureDirRecursive(objDir)
-		var parsed = loadAndParseSourcesAsync(allSpecs)
+		var ownFileSet [String: Bool] = [:]
+		for sp in ownSpecs { ownFileSet[sp.filePath] = true }
+		var extSet [String: Bool] = [:]
+		for sp in allSpecs {
+			if !ownFileSet.has(sp.filePath) {
+				extSet[sp.filePath] = true
+			}
+		}
+		var parsed = parseSourcesFromBytesCache(allSpecs, bytesCache, extSet)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed for library\n")
 			return (ok: false, pending: null, jobs: compileJobs)
@@ -1130,42 +1384,47 @@ func _prepareSharedLibraryPackageIncremental(
 		for p in parsed { withRoot.append(p) }
 		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [])
 		if res.errors.count > 0 {
+			if logMu != null { logMu.lock() }
 			_printSemanticErrors(res.errors)
+			if logMu != null { logMu.unlock() }
 			return (ok: false, pending: null, jobs: compileJobs)
 		}
+		outApiHash = _computePackageApiHash(res.importedFiles, ownFileSet, cCfg, bytesCache)
 		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
 
-		var fIdx = 0
-		while fIdx < info.folders.count {
-			var folder = info.folders[fIdx]
-			if dirtyFolders[folder] {
-				var folderExtRoots [String] = []
-				for er in externalRoots { folderExtRoots.append(er) }
-				for otherFolder in info.folders {
-					if otherFolder == folder { continue }
-					for sp in info.folderSpecs[otherFolder] {
-						folderExtRoots.append(sp.filePath)
+		if anyDirty {
+			var fIdx = 0
+			while fIdx < info.folders.count {
+				var folder = info.folders[fIdx]
+				if dirtyFolders[folder] {
+					var folderExtRoots [String] = []
+					for er in externalRoots { folderExtRoots.append(er) }
+					for otherFolder in info.folders {
+						if otherFolder == folder { continue }
+						for sp in info.folderSpecs[otherFolder] {
+							folderExtRoots.append(sp.filePath)
+						}
 					}
+					if fIdx > 0 {
+						folderExtRoots.append("__pkg_root__")
+					}
+					var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
+					var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
+					if !_writeOutputTextFile(cPaths[fIdx], cCode) {
+						return (ok: false, pending: null, jobs: compileJobs)
+					}
+					var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+					if job == null {
+						return (ok: false, pending: null, jobs: compileJobs)
+					}
+					compileJobs.append(job)
 				}
-				if fIdx > 0 {
-					folderExtRoots.append("__pkg_root__")
-				}
-				var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
-				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
-				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
-					return (ok: false, pending: null, jobs: compileJobs)
-				}
-				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
-				if job == null {
-					return (ok: false, pending: null, jobs: compileJobs)
-				}
-				compileJobs.append(job)
+				fIdx += 1
 			}
-			fIdx += 1
 		}
 	}
 
-	return (ok: true, pending: _PendingSharedBuild(depId, manifest, soOut, objPaths, cCfg, needRelink, info), jobs: compileJobs)
+	return (ok: true, pending: _PendingSharedBuild(depId, manifest, soOut, objPaths, cCfg, needRelink, info, outApiHash, depApiHashes), jobs: compileJobs)
 }
 
 class _DepBuildGraph {
@@ -1358,6 +1617,20 @@ func _buildNodeScopedCCfg(
 	return out
 }
 
+class _WaveTask {
+	var node _DepBuildNode
+	var anyChildApiChanged Bool
+	var depApiHashes [String: String]
+	var cachedApiHash String
+
+	create(node _DepBuildNode, anyChildApiChanged Bool, depApiHashes [String: String], cachedApiHash String) {
+		self.node = node
+		self.anyChildApiChanged = anyChildApiChanged
+		self.depApiHashes = depApiHashes
+		self.cachedApiHash = cachedApiHash
+	}
+}
+
 func _resolvePackageDeps(
 	manifest PackageManifest,
 	searchRepos [String],
@@ -1372,10 +1645,49 @@ func _resolvePackageDeps(
 	var nodeById = graph.nodeById
 	for node in nodes {
 		node.cCfgSnapshot = _buildNodeScopedCCfg(rootCCfg, node, nodeById, nodes, rctx)
+		var col = _DepIndexCollector()
+		_collectTransitiveDepIndices(node, nodeById, nodes, col)
+		var scopedSpecs [SourceFileSpec] = []
+		var scopedExtRoots [String] = []
+		var seenSpec [String: Bool] = [:]
+		for cIdx in col.out {
+			var depNode = nodes[cIdx]
+			var isSharedExt = rctx.allowPrebuilt && depNode.depSpecs.count > 0 && (depNode.depManifest.pkgType == "library" || depNode.depManifest.pkgType == "shared")
+			for sp in depNode.depSpecs {
+				var norm = _normalizeAbsPath(sp.filePath)
+				if !seenSpec.has(norm) {
+					seenSpec[norm] = true
+					scopedSpecs.append(sp)
+				}
+				if isSharedExt {
+					scopedExtRoots.append(sp.filePath)
+				}
+			}
+		}
+		for sp in node.depSpecs {
+			var norm = _normalizeAbsPath(sp.filePath)
+			if !seenSpec.has(norm) {
+				seenSpec[norm] = true
+				scopedSpecs.append(sp)
+			}
+		}
+		node.allSpecsSnapshot = scopedSpecs
+		node.externalRootsSnapshot = scopedExtRoots
+	}
+
+	if rctx.allowPrebuilt && nodes.count > 0 {
+		var preloadSpecs [SourceFileSpec] = []
+		for node in nodes {
+			for sp in node.allSpecsSnapshot {
+				preloadSpecs.append(sp)
+			}
+		}
+		rctx.fileBytesCache = _preloadSourceBytes(preloadSpecs, rctx.fileBytesCache)
 	}
 
 	var built [String: Bool] = [:]
 	var builtCount = 0
+	var logMu = Mutex()
 	while builtCount < nodes.count {
 		var wave [_DepBuildNode] = []
 		for node in nodes {
@@ -1400,22 +1712,50 @@ func _resolvePackageDeps(
 			}
 		}
 
-		var waveCompileJobs [_CCompileJob] = []
-		var pendingCBuilds [_PendingCBuild] = []
-		var pendingSharedBuilds [_PendingSharedBuild] = []
-
+		var waveTasks [_WaveTask] = []
 		for node in wave {
 			var depId = node.depId
 			var depManifest = node.depManifest
-			var anyChildRebuilt = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies)
-			if !anyChildRebuilt {
+			var curDepApiHashes [String: String] = [:]
+			for childDep in depManifest.dependencies {
+				if rctx.pkgApiHashes.has(childDep) {
+					curDepApiHashes[childDep] = rctx.pkgApiHashes[childDep]
+				}
+			}
+			var checkedCache = _loadPackageCheckedCache(rctx.cacheDir, depManifest.id)
+			var anyChildApiChanged = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies) || !checkedCache.valid
+			if !anyChildApiChanged {
 				for childDep in depManifest.dependencies {
-					if rctx.rebuiltPackages.has(childDep) && rctx.rebuiltPackages[childDep] {
-						anyChildRebuilt = true
+					var curH = if curDepApiHashes.has(childDep): curDepApiHashes[childDep] else: ""
+					if !checkedCache.depApiHashes.has(childDep) || checkedCache.depApiHashes[childDep] != curH {
+						anyChildApiChanged = true
 						break
 					}
 				}
 			}
+			waveTasks.append(_WaveTask(node, anyChildApiChanged, curDepApiHashes, checkedCache.apiHash))
+		}
+
+		var waveCompileJobs [_CCompileJob] = []
+		var pendingCBuilds [_PendingCBuild] = []
+		var pendingSharedBuilds [_PendingSharedBuild] = []
+		var headerOnlyHashes [String: String] = [:]
+		var headerOnlyLatest [String: Int] = [:]
+		var prepFailed = false
+
+		var maxWorkers = createPlatform().getMaxConcurrency()
+		if maxWorkers < 1 { maxWorkers = 1 }
+		if maxWorkers > waveTasks.count { maxWorkers = waveTasks.count }
+
+		var taskMu = Mutex()
+		var nextTaskIdx = 0
+		var threads [Thread] = []
+
+		var runTask = (task _WaveTask) -> {
+			var node = task.node
+			var depId = node.depId
+			var depManifest = node.depManifest
+			var anyChildRebuilt = task.anyChildApiChanged
 
 			if depManifest.pkgType == "c" {
 				if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
@@ -1424,18 +1764,23 @@ func _resolvePackageDeps(
 						return false
 					}
 					if prepC.pending.needArchive {
+						logMu.lock()
 						print("Building C library: \{prepC.pending.cArchiveOut}")
+						logMu.unlock()
 					}
+					prepC.pending.depApiHashes = task.depApiHashes
+					taskMu.lock()
 					for j in prepC.jobs { waveCompileJobs.append(j) }
 					pendingCBuilds.append(prepC.pending)
+					taskMu.unlock()
 				} else {
 					var manifestTs = Disk.Sync.getModifiedTime(node.depWk)
 					var headerTs = _collectLatestCHeaderTimestamp(node.depDir, depManifest)
 					var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
-					if anyChildRebuilt || (rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != latestTs) {
-						rctx.rebuiltPackages[depId] = true
-					}
-					rctx.pkgLatestCache[depManifest.id] = latestTs
+					taskMu.lock()
+					headerOnlyLatest[depId] = latestTs
+					headerOnlyHashes[depId] = "\{latestTs}"
+					taskMu.unlock()
 				}
 			}
 
@@ -1454,14 +1799,61 @@ func _resolvePackageDeps(
 					node.cCfgSnapshot,
 					rctx.release,
 					rctx.debug,
-					anyChildRebuilt
+					anyChildRebuilt,
+					rctx.fileBytesCache,
+					task.depApiHashes,
+					task.cachedApiHash,
+					logMu
 				)
 				if !prepShared.ok || prepShared.pending == null {
 					return false
 				}
+				taskMu.lock()
 				for j in prepShared.jobs { waveCompileJobs.append(j) }
 				pendingSharedBuilds.append(prepShared.pending)
+				taskMu.unlock()
 			}
+			return true
+		}
+
+		if maxWorkers <= 1 {
+			for task in waveTasks {
+				if !runTask(task) {
+					prepFailed = true
+					break
+				}
+			}
+		} else {
+			var w = 0
+			while w < maxWorkers {
+				var th = Thread(() -> {
+					while true {
+						var idx = -1
+						taskMu.lock()
+						if !prepFailed && nextTaskIdx < waveTasks.count {
+							idx = nextTaskIdx
+							nextTaskIdx += 1
+						}
+						taskMu.unlock()
+						if idx < 0 { break }
+						if !runTask(waveTasks[idx]) {
+							taskMu.lock()
+							prepFailed = true
+							taskMu.unlock()
+							break
+						}
+					}
+				})
+				threads.append(th)
+				w += 1
+			}
+			for th in threads {
+				th.join()
+			}
+		}
+
+		if prepFailed {
+			return false
 		}
 
 		if !_runCCompileJobsParallel(waveCompileJobs) {
@@ -1500,11 +1892,25 @@ func _resolvePackageDeps(
 			return false
 		}
 
+		for node in wave {
+			if headerOnlyLatest.has(node.depId) {
+				var lTs = headerOnlyLatest[node.depId]
+				if rctx.pkgLatestCache.has(node.depManifest.id) && rctx.pkgLatestCache[node.depManifest.id] != lTs {
+					rctx.rebuiltPackages[node.depId] = true
+				}
+				rctx.pkgLatestCache[node.depManifest.id] = lTs
+				rctx.pkgApiHashes[node.depId] = headerOnlyHashes[node.depId]
+			}
+		}
+
 		for pc in pendingCBuilds {
 			if rctx.cacheDir.count > 0 {
 				_saveModuleCache(rctx.cacheDir, pc.depManifestId, pc.nextCache)
 			}
 			rctx.pkgLatestCache[pc.depManifestId] = pc.latestTs
+			var cApiHash = "\{pc.latestTs}:\{pc.cObjs.count}"
+			rctx.pkgApiHashes[pc.depId] = cApiHash
+			_savePackageCheckedCache(rctx.cacheDir, pc.depManifestId, cApiHash, pc.depApiHashes)
 			if pc.needArchive {
 				rctx.rebuiltPackages[pc.depId] = true
 			}
@@ -1512,6 +1918,8 @@ func _resolvePackageDeps(
 		for ps in pendingSharedBuilds {
 			_saveModuleCache(rctx.cacheDir, ps.depManifest.id, ps.info.folderTimestamps)
 			rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, ps.depManifest.id, ps.info)
+			rctx.pkgApiHashes[ps.depId] = ps.apiHash
+			_savePackageCheckedCache(rctx.cacheDir, ps.depManifest.id, ps.apiHash, ps.depApiHashes)
 			if ps.needRelink {
 				rctx.rebuiltPackages[ps.depId] = true
 			}
@@ -2036,9 +2444,11 @@ func _compilePackageExecutable(
 	debug Bool,
 	externalRoots [String] = [],
 	unity Bool = false,
-	buildEnv BuildEnvironment? = null
+	buildEnv BuildEnvironment? = null,
+	bytesCache [String: [Byte]] = [:],
+	extSet [String: Bool] = [:]
 ) Bool {
-	var parsed = loadAndParseSourcesAsync(allSpecs)
+	var parsed = if bytesCache.count > 0: parseSourcesFromBytesCache(allSpecs, bytesCache, extSet) else: loadAndParseSourcesAsync(allSpecs)
 	if parsed.count == 0 {
 		_writeErr("error: no source files parsed\n")
 		return false
@@ -2566,7 +2976,24 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	var binOut = if opts.outPath.count > 0: opts.outPath else: _withExeExt("\{binDir}/\{outName}")
 	var ownInfo = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
 	var cachedOwnTs = _loadModuleCache(cacheDir, manifest.id)
-	var ownDirty = anyDepRebuilt || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity) || opts.config.count > 0
+	var curExecDepApiHashes [String: String] = [:]
+	for depId in manifest.dependencies {
+		if rctx.pkgApiHashes.has(depId) {
+			curExecDepApiHashes[depId] = rctx.pkgApiHashes[depId]
+		}
+	}
+	var execChecked = _loadPackageCheckedCache(cacheDir, manifest.id)
+	var anyDepApiChanged = !rctx.prevDepGraph.has(manifest.id) || !_stringListsEqual(rctx.prevDepGraph[manifest.id], manifest.dependencies) || !execChecked.valid
+	if !anyDepApiChanged {
+		for depId in manifest.dependencies {
+			var curH = if curExecDepApiHashes.has(depId): curExecDepApiHashes[depId] else: ""
+			if !execChecked.depApiHashes.has(depId) || execChecked.depApiHashes[depId] != curH {
+				anyDepApiChanged = true
+				break
+			}
+		}
+	}
+	var ownDirty = anyDepApiChanged || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity) || opts.config.count > 0
 	if !ownDirty {
 		for folder in ownInfo.folders {
 			if !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder] {
@@ -2579,10 +3006,18 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		if opts.command != "run" {
 			print("Building executable: \{binOut}")
 		}
-		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), buildEnv) {
+		rctx.fileBytesCache = _preloadSourceBytes(allSpecs, rctx.fileBytesCache)
+		var execExtSet [String: Bool] = [:]
+		if rctx.allowPrebuilt {
+			for sp in rctx.depSourceSpecs {
+				execExtSet[sp.filePath] = true
+			}
+		}
+		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), buildEnv, rctx.fileBytesCache, execExtSet) {
 			return 1
 		}
 		_saveModuleCache(cacheDir, manifest.id, ownInfo.folderTimestamps)
+		_savePackageCheckedCache(cacheDir, manifest.id, "exec", curExecDepApiHashes)
 	}
 	rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, manifest.id, ownInfo)
 	_saveDependencyGraph("\{cacheDir}/dependency.wk", rctx.nextDepGraph)

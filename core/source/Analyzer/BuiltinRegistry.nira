@@ -759,22 +759,6 @@ func _registerTaskAndConcurrencyBuiltins(ctx AnalyzerContext, br Range) {
 	var barPair = _registerBuiltinClass(ctx, "Barrier", [barCtor, barWait])
 	_registerStructMethodSym(ctx, barPair.sym, barPair.scope, barWait, [], ctx.typeBool)
 
-	# Actor<T>
-	var actWithLockFnT = ClosureType([tParam], ctx.typeVoid)
-	var actCtor = CreateDecl(br, [FuncParam(br, "initial", tLit, null)], false, Block(br, []))
-	var actWithLock = FuncDecl(br, "withLock", [], [FuncParam(br, "fn", TypeLiteral(br, actWithLockFnT), null)], voidLit, false, false, false, Block(br, []))
-	var actClass = ClassDecl(br, "Actor", ["T"], false, null, [actCtor, actWithLock])
-	var actSym = SymbolInfo("Actor", SymbolKind.class, br)
-	actSym.type = UnitType("Actor")
-	actSym.declNode = actClass
-	actSym.setDeclScope(ctx.builtinScope)
-	var actMScope = Scope(ScopeKind.typeBody, ctx.builtinScope)
-	actMScope.setOwnerType(actSym)
-	actSym.memberScope = actMScope
-	_registerStructMethodSym(ctx, actSym, actMScope, actWithLock, [actWithLockFnT], ctx.typeVoid)
-	ctx.builtinScope.define(actSym)
-	ctx.globalTypes["Actor"] = actSym
-
 	# Channel<T>
 	var chOpt = OptionalType(tParam)
 	var chOptLit = TypeLiteral(br, chOpt)

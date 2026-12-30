@@ -124,12 +124,13 @@ func analyzeModuleWithDiagnostics(
 	if ctx.errors.count == 0 {
 		var closurePass = PassLowerClosure(ctx)
 		for m in ctx.loadedModules {
+			if m.ownAstRoots.count == 0 { continue }
 			var prefix = ""
 			for seg in m.path {
 				if prefix.count > 0 { prefix.append("_") }
 				prefix.append(seg)
 			}
-			closurePass.runFiles(m.astRoots, prefix)
+			closurePass.runFiles(m.ownAstRoots, prefix)
 		}
 		closurePass.runFiles(rootAsts, "_root_")
 		if stopStage == AstStage.closure || stopStage == AstStage.all {
@@ -144,9 +145,10 @@ func analyzeModuleWithDiagnostics(
 			}
 		}
 
-		var coroutinePass = PassLowerCoroutine(ctx)
+		var coroutinePass = PassLowerConcurrency(ctx)
 		for m in ctx.loadedModules {
-			coroutinePass.runFiles(m.astRoots)
+			if m.ownAstRoots.count == 0 { continue }
+			coroutinePass.runFiles(m.ownAstRoots)
 		}
 		coroutinePass.runFiles(rootAsts)
 		if coroutinePass.generatedClasses.count > 0 {
@@ -165,13 +167,15 @@ func analyzeModuleWithDiagnostics(
 
 		var rcPass = PassRefCount(ctx)
 		for m in ctx.loadedModules {
-			rcPass.runFiles(m.astRoots)
+			if m.ownAstRoots.count == 0 { continue }
+			rcPass.runFiles(m.ownAstRoots)
 		}
 		rcPass.runFiles(rootAsts)
 
 		var escapePass = PassEscape(ctx)
 		for m in ctx.loadedModules {
-			escapePass.runFiles(m.astRoots)
+			if m.ownAstRoots.count == 0 { continue }
+			escapePass.runFiles(m.ownAstRoots)
 		}
 		escapePass.runFiles(rootAsts)
 

@@ -55,6 +55,21 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 	return results
 }
 
+func parseSourcesFromBytesCache(specs [SourceFileSpec], bytesCache [String: [Byte]], extSet [String: Bool] = [:]) [ModuleSourceInput] {
+	var results [ModuleSourceInput] = []
+	for sp in specs {
+		var bytes [Byte] = if bytesCache.has(sp.filePath): bytesCache[sp.filePath] else: Disk.Sync.readFile(sp.filePath)
+		if bytes.count > 0 {
+			var ast = parse(bytes, false) or {
+				print(error.message)
+				continue
+			}
+			results.append(ModuleSourceInput(sp.filePath, ast, sp.modulePath, extSet.has(sp.filePath)))
+		}
+	}
+	return results
+}
+
 func registerPreloadedModules(ctx AnalyzerContext, moduleFiles [ModuleSourceInput]) {
 	var entryByKey [String: Int] = [:]
 	for mf in moduleFiles {
@@ -64,11 +79,25 @@ func registerPreloadedModules(ctx AnalyzerContext, moduleFiles [ModuleSourceInpu
 			var entry = ctx.loadedModules[entryByKey[key]]
 			entry.astRoots.append(mf.root)
 			entry.filePaths.append(mf.filePath)
+			if mf.isExternal {
+				entry.extAstRoots.append(mf.root)
+				entry.extFilePaths.append(mf.filePath)
+			} else {
+				entry.ownAstRoots.append(mf.root)
+				entry.ownFilePaths.append(mf.filePath)
+			}
 		} else {
 			var modScope = ctx.getOrCreateModuleScope(mf.modulePath)
 			var entry = ModuleEntry(key, mf.modulePath, modScope)
 			entry.astRoots.append(mf.root)
 			entry.filePaths.append(mf.filePath)
+			if mf.isExternal {
+				entry.extAstRoots.append(mf.root)
+				entry.extFilePaths.append(mf.filePath)
+			} else {
+				entry.ownAstRoots.append(mf.root)
+				entry.ownFilePaths.append(mf.filePath)
+			}
 			entryByKey[key] = ctx.loadedModules.count
 			ctx.loadedModules.append(entry)
 		}

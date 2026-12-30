@@ -66,6 +66,29 @@ class PassTypeCheck {
 		checkFiles(scope, roots, filePaths)
 	}
 
+	func checkExternalTopDecls(scope Scope, roots [Node], filePaths [String]) {
+		var savedPath = ctx.currentFilePath
+		var f = 0
+		while f < roots.count {
+			var root = roots[f]
+			if root is Source {
+				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
+				var src = root
+				var i = 0
+				while i < src.body.count {
+					var s = src.body[i]
+					if s is TypeAliasDecl || s is EnumDecl || s is ForeignDecl || s is Decl {
+						var checked = checkStmt(scope, s)
+						if checked != null { src.body[i] = checked }
+					}
+					i += 1
+				}
+			}
+			f += 1
+		}
+		ctx.currentFilePath = savedPath
+	}
+
 	func getMaterializedTopDecls() [Node] {
 		return materializedTopDecls
 	}
@@ -610,12 +633,6 @@ class PassTypeCheck {
 		var ma = node as MemberAccess
 		var checkedTarget = checkExpr(scope, ma.target, null)
 		var targetT = checkedTarget.type
-		if targetT != null && targetT is GenericType {
-			var gt = targetT as GenericType
-			if gt.baseType is UnitType && gt.baseType.symbol == "Actor" && gt.args.count == 1 && ma.member != "withLock" {
-				targetT = gt.args[0]
-			}
-		}
 		var typeSym = ctx.resolveTypeSymbol(targetT, scope)
 		if typeSym != null {
 			return ctx.lookupMemberInType(typeSym, ma.member)
@@ -1885,11 +1902,6 @@ class PassTypeCheck {
 			}
 		}
 
-		# Actor<T> forwards member access to T (except Actor's own withLock)
-		if tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Actor" && tt.args.count == 1 && ma.member != "withLock" {
-			tt = tt.args[0]
-		}
-
 		# User-defined Class / Struct / Union / BuiltinType
 		var foundMem = lookupMemberInTypeWithSubstitution(scope, tt, ma.member, ma.range)
 		if foundMem.found && foundMem.memSym != null {
@@ -2388,7 +2400,7 @@ class PassTypeCheck {
 				var baseType Type = if typeSym.type != null: typeSym.type else: UnitType(typeSym.name)
 				constructedType = GenericType(baseType, argTypes)
 				ga.type = constructedType
-			} else if (typeSym.name == "Box" || typeSym.name == "WeakRef" || typeSym.name == "Actor" || typeSym.name == "Channel") && typeSym.modulePath.count == 0 {
+			} else if (typeSym.name == "Box" || typeSym.name == "WeakRef" || typeSym.name == "Channel") && typeSym.modulePath.count == 0 {
 				var inferredT Type? = null
 				if expectedType != null {
 					var expCan = ctx.canonicalizeType(expectedType, scope)
@@ -2750,12 +2762,6 @@ class PassTypeCheck {
 				}
 			}
 			var targetT = target.target.type
-			if targetT != null && targetT is GenericType {
-				var gt = targetT as GenericType
-				if gt.baseType is UnitType && gt.baseType.symbol == "Actor" && gt.args.count == 1 && target.member != "withLock" {
-					targetT = gt.args[0]
-				}
-			}
 			var typeSym = ctx.resolveTypeSymbol(targetT, scope)
 			if typeSym != null {
 				var mem = ctx.lookupMemberInType(typeSym, target.member)

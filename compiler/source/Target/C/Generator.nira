@@ -553,7 +553,7 @@ class _CGen {
 		if t is GenericType {
 			var m = "Nr\{encodeTypeInner(t)}"
 			if classTable.has(m) { return true }
-			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic" || t.baseType.symbol == "Actor" || t.baseType.symbol == "Channel") {
+			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic" || t.baseType.symbol == "Channel") {
 				return true
 			}
 			return false
@@ -804,7 +804,7 @@ class _CGen {
 			if isWeakRefType(t) || isArrayType(t) || isHashTableType(t) { return true }
 			var m = "Nr\{encodeTypeInner(t)}"
 			if classTable.has(m) { return true }
-			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic" || t.baseType.symbol == "Actor" || t.baseType.symbol == "Channel") {
+			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic" || t.baseType.symbol == "Channel") {
 				return true
 			}
 			if structTable.has(m) { return isManagedStructImpl(m, visited) }
@@ -913,11 +913,6 @@ class _CGen {
 			if t.baseType is UnitType && t.baseType.symbol == "Atomic" && t.args.count == 1 {
 				var m = "Nr\{encodeTypeInner(t)}"
 				ensureAtomicType(m, t.args[0])
-				return "\{m}*"
-			}
-			if t.baseType is UnitType && t.baseType.symbol == "Actor" && t.args.count == 1 {
-				var m = "Nr\{encodeTypeInner(t)}"
-				ensureActorType(m, t.args[0])
 				return "\{m}*"
 			}
 			if t.baseType is UnitType && t.baseType.symbol == "Channel" && t.args.count == 1 {
@@ -1237,23 +1232,6 @@ class _CGen {
 		extraHelpers.append("static \{m}* Nrn\{innerDeclName(m)}(\{ec} init) {\n    \{m}* a = (\{m}*)calloc(1, sizeof(\{m}));\n    a->_base.strong_count = 1;\n    a->_base.weak_count = 1;\n    a->Nr_value = init;\n    return a;\n}\n\n")
 	}
 
-	func ensureActorType(m String, elemT Type) {
-		if emittedFlagsHelpers.has("act_\{m}") { return }
-		emittedFlagsHelpers["act_\{m}"] = true
-		var ec = cType(elemT)
-		var inner = innerDeclName(m)
-		outTypes.append("typedef struct \{m} \{m};\n")
-		extraProtos.append("struct \{m} { NrxObject _base; pthread_mutex_t mu; \{ec} Nr_value; };\n")
-		extraProtos.append("static void Nrd\{inner}(NrxObject* o);\n")
-		extraProtos.append("static \{m}* Nrn\{inner}(\{ec} init);\n")
-		var relVal = emitReleaseStmt(elemT, "a->Nr_value")
-		var retInit = emitRetainExpr(elemT, "init")
-		extraHelpers.append("static void Nrd\{inner}(NrxObject* o) {\n    \{m}* a = (\{m}*)o;\n    if (!a) return;\n")
-		if relVal.count > 0 { extraHelpers.append("    \{relVal}\n") }
-		extraHelpers.append("    pthread_mutex_destroy(&a->mu);\n}\n")
-		extraHelpers.append("static \{m}* Nrn\{inner}(\{ec} init) {\n    \{m}* a = (\{m}*)calloc(1, sizeof(\{m}));\n    a->_base.strong_count = 1;\n    a->_base.weak_count = 1;\n    a->_base.destroy_fn = Nrd\{inner};\n    pthread_mutex_init(&a->mu, NULL);\n    a->Nr_value = \{retInit};\n    return a;\n}\n\n")
-	}
-
 	func ensureChannelType(m String, elemT Type) {
 		if emittedFlagsHelpers.has("ch_\{m}") { return }
 		emittedFlagsHelpers["ch_\{m}"] = true
@@ -1440,7 +1418,7 @@ class _CGen {
 			}
 		} else if stmt is ClassDecl {
 			if stmt.typeParams.count > 0 { return }
-			if stmt.name == "Thread" || stmt.name == "Atomic" || stmt.name == "Mutex" || stmt.name == "ConditionVariable" || stmt.name == "RwLock" || stmt.name == "Semaphore" || stmt.name == "WaitGroup" || stmt.name == "Barrier" || stmt.name == "Actor" || stmt.name == "Channel" { return }
+			if stmt.name == "Thread" || stmt.name == "Atomic" || stmt.name == "Mutex" || stmt.name == "ConditionVariable" || stmt.name == "RwLock" || stmt.name == "Semaphore" || stmt.name == "WaitGroup" || stmt.name == "Barrier" || stmt.name == "Channel" { return }
 			var actualMp [String] = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
 			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: actualMp
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
@@ -3588,96 +3566,6 @@ class _CGen {
 		} else if stmt is Assign {
 			if stmt.target is MemberAccess {
 				var ma = stmt.target
-				if ma.target.type != null && ma.target.type is GenericType &&
-					(ma.target.type as GenericType).baseType is UnitType &&
-					((ma.target.type as GenericType).baseType as UnitType).symbol == "Actor" &&
-					(ma.target.type as GenericType).args.count == 1 {
-					var gt = ma.target.type as GenericType
-					var innerT = gt.args[0]
-					var actC = cType(ma.target.type)
-					var ownerM = resolveOwnerMangled(innerT)
-					var resolvedProp = resolvePropertyOwner(ownerM, ma.member)
-					var propOwnerM = resolvedProp.ownerMangled
-					var propNode = resolvedProp.prop
-					var isStructOwner = structTable.has(propOwnerM)
-					var valNode = stmt.value
-					var isPropagate = false
-					var orHandler Node? = null
-					if propNode != null && propNode.setterCanThrow {
-						if valNode is ErrorPropagate {
-							isPropagate = true
-							valNode = (valNode as ErrorPropagate).expr
-						} else if valNode is ErrorOr {
-							var eo = valNode as ErrorOr
-							orHandler = eo.handler
-							valNode = eo.expr
-						}
-					}
-					var actVal = emitExprWithPreStmts(ma.target, buf, indent)
-					var actTmp = nextTmp()
-					appendIndent(buf, indent)
-					buf.append("\{actC} \{actTmp} = \{actVal};\n")
-					var rhs = emitExprWithPreStmts(valNode, buf, indent)
-					appendIndent(buf, indent)
-					buf.append("pthread_mutex_lock(&\{actTmp}->mu);\n")
-					if propNode != null {
-						var pt Type? = if propNode.type != null: propNode.type else: (if propNode.typeLiteral != null: propNode.typeLiteral.type else: ma.type)
-						rhs = wrapAssignValue(pt, valNode, rhs)
-						var recv = if isStructOwner: "&(\{actTmp}->Nr_value)" else: "((\{propOwnerM}*)(\{actTmp}->Nr_value))"
-						var setCall = "Nrps\{innerDeclName(propOwnerM)}_\{ma.member}(\{recv}, \{rhs})"
-						if propNode.setterCanThrow {
-							var eTmp = nextTmp()
-							var eCType = cType(ErrorType(null))
-							appendIndent(buf, indent)
-							buf.append("\{eCType} \{eTmp} = \{setCall};\n")
-							appendIndent(buf, indent)
-							buf.append("pthread_mutex_unlock(&\{actTmp}->mu);\n")
-							appendIndent(buf, indent)
-							buf.append("if (\{eTmp}.is_error) {\n")
-							if isPropagate {
-								appendIndent(buf, indent + 1)
-								if inTopLevelMain {
-									buf.append("fprintf(stderr, \"Uncaught error: %s\\n\", \{eTmp}.error ? NrxStringCstr(\{eTmp}.error->Nr_message, (char[16]){0}) : \"\");\n")
-									appendIndent(buf, indent + 1)
-									buf.append("NrxRelease(\{eTmp}.error);\n")
-									appendIndent(buf, indent + 1)
-									buf.append("return 1;\n")
-								} else {
-									buf.append("return (\{cType(curFuncRetType)}){ .is_error = 1, .error = \{eTmp}.error };\n")
-								}
-							} else if orHandler != null {
-								appendIndent(buf, indent + 1)
-								buf.append("Nr_Error* Nr_error = (Nr_Error*)NrxRetain(\{eTmp}.error);\n")
-								emitBlockContents(orHandler, buf, indent + 1)
-							}
-							appendIndent(buf, indent)
-							buf.append("}\n")
-						} else {
-							appendIndent(buf, indent)
-							buf.append("\{setCall};\n")
-							appendIndent(buf, indent)
-							buf.append("pthread_mutex_unlock(&\{actTmp}->mu);\n")
-						}
-					} else {
-						var fieldAcc = if isStrongRefType(innerT): "(\{actTmp}->Nr_value)->Nr_\{ma.member}" else: "(\{actTmp}->Nr_value).Nr_\{ma.member}"
-						if isManagedType(ma.type) {
-							var relOld = emitReleaseStmt(ma.type, fieldAcc)
-							if relOld.count > 0 {
-								appendIndent(buf, indent)
-								buf.append("\{relOld}\n")
-							}
-							var retRhs = emitRetainExpr(ma.type, rhs)
-							appendIndent(buf, indent)
-							buf.append("\{fieldAcc} = \{wrapAssignValue(ma.type, valNode, retRhs)};\n")
-						} else {
-							appendIndent(buf, indent)
-							buf.append("\{fieldAcc} = \{wrapAssignValue(ma.type, valNode, rhs)};\n")
-						}
-						appendIndent(buf, indent)
-						buf.append("pthread_mutex_unlock(&\{actTmp}->mu);\n")
-					}
-					return
-				}
 				if ma.target.type != null {
 					var ownerM = resolveOwnerMangled(ma.target.type)
 					var resolvedProp = resolvePropertyOwner(ownerM, ma.member)
@@ -4886,28 +4774,6 @@ class _CGen {
 					return "Nrm\{innerDeclName(chM)}_count(\{emitExpr(expr.target)})"
 				}
 			}
-			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Actor" && tt.args.count == 1 && expr.member != "withLock" {
-				var actC = cType(tt)
-				var innerT = (tt as GenericType).args[0]
-				var actTmp = nextTmp()
-				var valExpr = "(\{actTmp}->Nr_value)"
-				rawCTemps[valExpr] = true
-				var innerId = ID(expr.range, valExpr)
-				innerId.type = innerT
-				var innerMa = MemberAccess(expr.range, innerId, expr.member)
-				innerMa.type = expr.type
-				var readExpr = emitExpr(innerMa)
-				var ownerM = resolveOwnerMangled(innerT)
-				var resolvedProp = resolvePropertyOwner(ownerM, expr.member)
-				var isPropGetter = resolvedProp.prop != null ||
-					(isHashTableType(innerT) && (expr.member == "keys" || expr.member == "values"))
-				if !isPropGetter && isManagedType(expr.type) {
-					readExpr = emitRetainExpr(expr.type, readExpr)
-				}
-				var resC = cType(expr.type)
-				var resTmp = nextTmp()
-				return "({ \{actC} \{actTmp} = \{emitExpr(expr.target)}; pthread_mutex_lock(&\{actTmp}->mu); \{resC} \{resTmp} = \{readExpr}; pthread_mutex_unlock(&\{actTmp}->mu); \{resTmp}; })"
-			}
 			if tt != null && tt is GenericType {
 				var gt = tt as GenericType
 				if gt.baseType is MemberType {
@@ -5403,11 +5269,6 @@ class _CGen {
 				var atC = cType(c.type)
 				var atM = if atC.endsWith("*"): atC.slice(0, atC.count - 1) else: atC
 				return "Nrn\{innerDeclName(atM)}(\{emitExpr(c.args[0])})"
-			}
-			if sym == "Actor" && c.args.count == 1 {
-				var actC = cType(c.type)
-				var actM = if actC.endsWith("*"): actC.slice(0, actC.count - 1) else: actC
-				return "Nrn\{innerDeclName(actM)}(\{emitExpr(c.args[0])})"
 			}
 			if sym == "Channel" && (c.args.count == 0 || c.args.count == 1) {
 				var chC = cType(c.type)
@@ -6182,61 +6043,6 @@ class _CGen {
 				if baseCallee.member == "close" && c.args.count == 0 {
 					return "Nrm\{inner}_close(\{emitExpr(baseCallee.target)})"
 				}
-			}
-			if tt != null && tt is GenericType && tt.baseType is UnitType && tt.baseType.symbol == "Actor" && tt.args.count == 1 {
-				var actC = cType(tt)
-				var innerT = (tt as GenericType).args[0]
-				if baseCallee.member == "withLock" && c.args.count == 1 {
-					var fnT = c.args[0].type
-					var actM = if actC.endsWith("*"): actC.slice(0, actC.count - 1) else: actC
-					var hName = "NryActorWithLock_\{innerDeclName(actM)}_\{encodeTypeInner(fnT)}"
-					if !emittedFlagsHelpers.has(hName) {
-						emittedFlagsHelpers[hName] = true
-						var clC = cType(fnT)
-						extraProtos.append("static void \{hName}(\{actC} a, \{clC} cls);\n")
-						extraHelpers.append("static void \{hName}(\{actC} a, \{clC} cls) {\n    if (!a) return;\n    pthread_mutex_lock(&a->mu);\n    cls->_call((void*)cls, a->Nr_value);\n    pthread_mutex_unlock(&a->mu);\n}\n\n")
-					}
-					return "\{hName}(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
-				}
-				var actTmp = nextTmp()
-				var valExpr = "(\{actTmp}->Nr_value)"
-				rawCTemps[valExpr] = true
-				var decls = ""
-				decls.append("\{actC} \{actTmp} = \{emitExpr(baseCallee.target)}; ")
-				var innerArgs [Node] = []
-				var ai = 0
-				while ai < c.args.count {
-					var aTmp = nextTmp()
-					var aT = c.args[ai].type
-					var aC = cType(aT)
-					decls.append("\{aC} \{aTmp} = \{emitExpr(c.args[ai])}; ")
-					rawCTemps[aTmp] = true
-					var aId = ID(c.args[ai].range, aTmp)
-					aId.type = aT
-					innerArgs.append(aId)
-					ai += 1
-				}
-				var innerId = ID(baseCallee.target.range, valExpr)
-				innerId.type = innerT
-				var innerMa = MemberAccess(baseCallee.range, innerId, baseCallee.member)
-				innerMa.type = baseCallee.type
-				var innerCallee Node = innerMa
-				if c.callee is GenericArgs {
-					var origGa = c.callee as GenericArgs
-					var newGa = GenericArgs(origGa.range, innerMa, origGa.args)
-					newGa.type = origGa.type
-					innerCallee = newGa
-				}
-				var innerCall = Call(c.range, innerCallee, innerArgs)
-				innerCall.type = c.type
-				innerCall.isUniqueTarget = true
-				var callCode = emitExpr(innerCall)
-				var resC = cType(c.type)
-				if resC == "void" {
-					return "({ \{decls}pthread_mutex_lock(&\{actTmp}->mu); \{callCode}; pthread_mutex_unlock(&\{actTmp}->mu); })"
-				}
-				var resTmp = nextTmp()
-				return "({ \{decls}pthread_mutex_lock(&\{actTmp}->mu); \{resC} \{resTmp} = \{callCode}; pthread_mutex_unlock(&\{actTmp}->mu); \{resTmp}; })"
 			}
 			var arrInfo = getArrayTypeInfo(tt)
 			if arrInfo.ok {

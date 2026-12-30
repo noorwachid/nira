@@ -83,14 +83,6 @@ func main() {
 	assertEqInt(asBase.prop, 30, "deep inherited property get via base ref")
 	asBase.prop = 42
 	assertEqInt(leaf.prop, 42, "deep inherited property set via base ref")
-
-	var act Actor<Leaf> = Actor<Leaf>(Leaf(7, "act"))
-	assertEqInt(act.prop, 7, "deep inherited property get via Actor")
-	act.prop = 99
-	assertEqInt(act.prop, 99, "deep inherited property set via Actor")
-	assertEqString(act.tag, "act", "deep inherited string property get via Actor")
-	act.tag = "act2"
-	assertEqString(act.tag, "act2", "deep inherited string property set via Actor")
 }
 
 main()

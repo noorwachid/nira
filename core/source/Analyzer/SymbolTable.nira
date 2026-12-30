@@ -25,11 +25,13 @@ class ModuleSourceInput {
 	var filePath String
 	var root Node?
 	var modulePath [String]
+	var isExternal Bool
 
-	create(filePath String = "", root Node? = null, modulePath [String] = []) {
+	create(filePath String = "", root Node? = null, modulePath [String] = [], isExternal Bool = false) {
 		self.filePath = filePath
 		self.root = root
 		self.modulePath = modulePath
+		self.isExternal = isExternal
 	}
 }
 
@@ -203,10 +205,18 @@ class ModuleEntry {
 	var scope Scope
 	var astRoots [Node]
 	var filePaths [String]
+	var ownAstRoots [Node]
+	var ownFilePaths [String]
+	var extAstRoots [Node]
+	var extFilePaths [String]
 
 	create(fullName String, path [String], scope Scope) {
 		self.astRoots = []
 		self.filePaths = []
+		self.ownAstRoots = []
+		self.ownFilePaths = []
+		self.extAstRoots = []
+		self.extFilePaths = []
 		self.fullName = fullName
 		self.path = path
 		self.scope = scope
