@@ -52,13 +52,14 @@ func _parseSpecsParallel(
 			bytes = Disk.Sync.readFile(sp.filePath)
 		}
 		if bytes.count == 0 { return }
-		var ast = parse(bytes, false) or {
+		var isExt = extSet.has(sp.filePath)
+		var ast = parse(bytes, false, isExt) or {
 			if logMu != null { logMu.lock() }
 			print(error.message)
 			if logMu != null { logMu.unlock() }
 			return
 		}
-		parsedSlots[idx] = ModuleSourceInput(sp.filePath, ast, sp.modulePath, extSet.has(sp.filePath))
+		parsedSlots[idx] = ModuleSourceInput(sp.filePath, ast, sp.modulePath, isExt)
 	}
 
 	if workers <= 1 || n <= 2 {

@@ -200,6 +200,15 @@ class _CGen {
 	var varDeclUndo [_VarTypeUndo]
 	var stackAllocUndo [_StackAllocUndo]
 	var hasReflection Bool
+	var feat CRuntimeFeatures
+	var externalRootSet [String: Bool]
+	var externalRootPrefixes [String]
+	var managedStructCache [String: Bool]
+	var emittedClassVtables [String: Bool]
+	var emittedIfaceVtables [String: Bool]
+	var usedManagedHelpers [String: Bool]
+	var usedArrayOps [String: Bool]
+	var usedHashTableOps [String: Bool]
 
 	create() {
 		self.allSources = []
@@ -207,6 +216,15 @@ class _CGen {
 		self.isLibrary = false
 		self.targetOS = ""
 		self.hasReflection = false
+		self.feat = CRuntimeFeatures()
+		self.externalRootSet = [:]
+		self.externalRootPrefixes = []
+		self.managedStructCache = [:]
+		self.emittedClassVtables = [:]
+		self.emittedIfaceVtables = [:]
+		self.usedManagedHelpers = [:]
+		self.usedArrayOps = [:]
+		self.usedHashTableOps = [:]
 		self.discoveryDone = false
 		self.unitCTypeCache = [
 			"Void": "void",
@@ -611,7 +629,14 @@ class _CGen {
 	}
 
 	func isManagedStruct(m String) Bool {
-		return isManagedStructImpl(m, _BoolSet())
+		if discoveryDone && managedStructCache.has(m) {
+			return managedStructCache[m]
+		}
+		var res = isManagedStructImpl(m, _BoolSet())
+		if discoveryDone {
+			managedStructCache[m] = res
+		}
+		return res
 	}
 
 	func isAnyType(t Type?) Bool {
@@ -748,6 +773,7 @@ class _CGen {
 	}
 
 	func ensureAnyType(t Type) String {
+		feat.usesAny = true
 		var m = encodeTypeInner(t)
 		if emittedAnyTypes.has(m) { return m }
 		emittedAnyTypes[m] = true
@@ -863,6 +889,21 @@ class _CGen {
 		if t is ParenType { return cType(t.inner) }
 		if t is UnitType {
 			var s = t.symbol
+			if s == "String" {
+				feat.usesString = true
+			} else if s == "Error" {
+				feat.usesError = true
+			} else if s == "ByteBuffer" {
+				feat.usesByteBuffer = true
+			} else if s == "Any" {
+				feat.usesAny = true
+			} else if s == "TaskStatus" {
+				feat.usesTaskStatus = true
+			} else if s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" {
+				feat.usesConcurrency = true
+			} else if s.startsWith("Mirror") {
+				feat.usesReflection = true
+			}
 			if unitCTypeCache.has(s) {
 				return unitCTypeCache[s]
 			}
@@ -900,7 +941,10 @@ class _CGen {
 				if cMem == "String" { return "const char*" }
 				if cMem == "Size" { return "size_t" }
 				if cMem == "PointerDiff" { return "ptrdiff_t" }
-				if cMem == "DynamicLibrary" { return "NrxDynamicLibrary*" }
+				if cMem == "DynamicLibrary" {
+					feat.usesDynamicLib = true
+					return "NrxDynamicLibrary*"
+				}
 				if cMem == "DynamicLibraryFlag" { return "Nr_Int" }
 				return "void*"
 			}
@@ -909,7 +953,10 @@ class _CGen {
 			return m
 		}
 		if t is GenericType {
-			if isWeakRefType(t) { return "NrxWeakRef" }
+			if isWeakRefType(t) {
+				feat.usesWeakRef = true
+				return "NrxWeakRef"
+			}
 			var fl = getFlagsTypeInfo(t)
 			if fl.ok { return cType(fl.storageType) }
 			var arr = getArrayTypeInfo(t)
@@ -939,14 +986,18 @@ class _CGen {
 				}
 			}
 			if t.baseType is UnitType && t.baseType.symbol == "Range" {
+				feat.usesRange = true
 				return "NrxRange"
 			}
 			if t.baseType is UnitType && t.baseType.symbol == "Atomic" && t.args.count == 1 {
+				feat.usesObject = true
+				feat.usesAtomics = true
 				var m = "Nr\{encodeTypeInner(t)}"
 				ensureAtomicType(m, t.args[0])
 				return "\{m}*"
 			}
 			if t.baseType is UnitType && t.baseType.symbol == "Channel" && t.args.count == 1 {
+				feat.usesConcurrency = true
 				var m = "Nr\{encodeTypeInner(t)}"
 				ensureChannelType(m, t.args[0])
 				return "\{m}*"
@@ -1058,6 +1109,9 @@ class _CGen {
 	func ensureDynamicLibraryHelpers() {
 		if emittedDynamicLibrary { return }
 		emittedDynamicLibrary = true
+		feat.usesDynamicLib = true
+		feat.usesError = true
+		feat.usesStringEdit = true
 		var dlType = MemberType(UnitType("C"), "DynamicLibrary")
 		var cAnyPtrT = MemberType(UnitType("C"), "AnyPointer")
 		var dlResCType = cType(ErrorType(dlType))
@@ -1237,6 +1291,7 @@ class _CGen {
 	}
 
 	func ensureErrorStruct(m String, t Type) {
+		feat.usesError = true
 		if emittedErrorSigs.has(m) { return }
 		emittedErrorSigs[m] = true
 		errorSigTypes[m] = t
@@ -1369,6 +1424,7 @@ class _CGen {
 		while i < ut.members.count {
 			var mem = ut.members[i]
 			if isStringType(mem) {
+				feat.usesStringEdit = true
 				extraHelpers.append("        case \{i}: return NrxStringEq(a.v\{i}, b.v\{i});\n")
 			} else if isStrongRefType(mem) {
 				extraHelpers.append("        case \{i}: return (void*)a.v\{i} == (void*)b.v\{i};\n")
@@ -1402,16 +1458,158 @@ class _CGen {
 		cType(valType)
 	}
 
+	func _markArrayOp(m String, op String) {
+		var key = "\{m}:\{op}"
+		if usedArrayOps.has(key) { return }
+		usedArrayOps[key] = true
+		if op == "rc" {
+			feat.usesAtomics = true
+			_markArrayOp(m, "nrd")
+		} else if op == "grow" {
+			_markArrayOp(m, "alloc")
+		} else if op == "cow" {
+			feat.usesAtomics = true
+			_markArrayOp(m, "alloc")
+			_markArrayOp(m, "nrd")
+		} else if op == "uniq" {
+			feat.usesAtomics = true
+			_markArrayOp(m, "cow")
+		} else if op == "mut" || op == "set" || op == "append" || op == "insert" {
+			_markArrayOp(m, "grow")
+		} else if op == "slice" || op == "reversed" {
+			_markArrayOp(m, "alloc")
+		}
+	}
+
+	func _markHashTableOp(m String, op String) {
+		var key = "\{m}:\{op}"
+		if usedHashTableOps.has(key) { return }
+		usedHashTableOps[key] = true
+		if op == "rc" {
+			feat.usesAtomics = true
+			_markHashTableOp(m, "nrd")
+		} else if op == "find" || op == "has" || op == "get" {
+			if op != "find" { _markHashTableOp(m, "find") }
+			_markHashTableOp(m, "hash")
+			_markHashTableOp(m, "keq")
+		} else if op == "rehash" {
+			_markHashTableOp(m, "alloc")
+		} else if op == "grow" {
+			_markHashTableOp(m, "alloc")
+			_markHashTableOp(m, "rehash")
+		} else if op == "cow" {
+			feat.usesAtomics = true
+			_markHashTableOp(m, "alloc")
+			_markHashTableOp(m, "nrd")
+		} else if op == "uniq" {
+			feat.usesAtomics = true
+			_markHashTableOp(m, "cow")
+		} else if op == "set_impl" {
+			_markHashTableOp(m, "grow")
+			_markHashTableOp(m, "hash")
+			_markHashTableOp(m, "keq")
+		} else if op == "mut" {
+			_markHashTableOp(m, "grow")
+			_markHashTableOp(m, "find")
+			_markHashTableOp(m, "set_impl")
+		} else if op == "remove" {
+			_markHashTableOp(m, "find")
+			_markHashTableOp(m, "repair")
+		} else if op == "keys" {
+			if hashTableKeyTypes.has(m) {
+				var keysArrM = "NrA\{encodeTypeInner(hashTableKeyTypes[m])}"
+				ensureArrayType(keysArrM, hashTableKeyTypes[m])
+				_markArrayOp(keysArrM, "alloc")
+			}
+		} else if op == "values" {
+			if hashTableValTypes.has(m) {
+				var valsArrM = "NrA\{encodeTypeInner(hashTableValTypes[m])}"
+				ensureArrayType(valsArrM, hashTableValTypes[m])
+				_markArrayOp(valsArrM, "alloc")
+			}
+		}
+	}
+
+	func _markManagedHelper(m String) {
+		if arrayElemTypes.has(m) {
+			_markArrayOp(m, "rc")
+		} else if hashTableKeyTypes.has(m) {
+			_markHashTableOp(m, "rc")
+		} else {
+			usedManagedHelpers[m] = true
+		}
+	}
+
+	func ensureClassVtable(m String) {
+		if emittedClassVtables.has(m) { return }
+		emittedClassVtables[m] = true
+		var vt = collectVTableMethods(m)
+		var vtMethods = vt.methods
+		var vtOwners = vt.owners
+		extraProtos.append("static const NryVt_\{m} NryVtable_\{m};\n")
+		extraHelpers.append("static const NryVt_\{m} NryVtable_\{m} = {\n")
+		var k = 0
+		while k < vtMethods.count {
+			var vfn = vtMethods[k]
+			var fnTarget = "Nrm\{innerDeclName(vtOwners[k])}_\{vfn.name}"
+			extraHelpers.append("    (\{buildFuncReturnCType(vfn)}(*)(void*")
+			for p in vfn.params {
+				extraHelpers.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
+			}
+			extraHelpers.append("))\{fnTarget},\n")
+			k += 1
+		}
+		extraHelpers.append("};\n\n")
+	}
+
+	func ensureIfaceVtable(cm String, im String) {
+		var key = "\{cm}_\{im}"
+		if emittedIfaceVtables.has(key) { return }
+		emittedIfaceVtables[key] = true
+		if !interfaceTable.has(im) { return }
+		var idl = interfaceTable[im].decl as InterfaceDecl
+		var vtName = "Nri_\{im}VTable"
+		extraProtos.append("static const \{vtName} NryIfaceVt_\{cm}_\{im};\n")
+		extraHelpers.append("static const \{vtName} NryIfaceVt_\{cm}_\{im} = {\n")
+		for mem in idl.members {
+			if mem is FuncDecl {
+				var defM = findMethodOwnerInChain(cm, mem.name)
+				if defM.count == 0 { defM = cm }
+				var retC = buildFuncReturnCType(mem)
+				extraHelpers.append("    .\{mem.name} = (\{retC} (*)(void*")
+				for p in mem.params {
+					var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+					extraHelpers.append(", \{cType(pt)}")
+				}
+				extraHelpers.append("))Nrm\{innerDeclName(defM)}_\{mem.name},\n")
+			}
+		}
+		extraHelpers.append("};\n\n")
+	}
+
 	# ---- Pass 1: Discover types & declarations ----
+
+	func _initExternalRootSet() {
+		for er in externalRoots {
+			var normRoot = er
+			while normRoot.startsWith("./") { normRoot = normRoot.slice(2, normRoot.count - 2) }
+			if normRoot.count == 0 { continue }
+			if normRoot.endsWith(".nira") || normRoot == "__pkg_root__" {
+				externalRootSet[normRoot] = true
+			} else {
+				externalRootSet[normRoot] = true
+				externalRootPrefixes.append(normRoot)
+			}
+		}
+	}
 
 	func _isExternalSource(filePath String) Bool {
 		if externalRoots.count == 0 || filePath.count == 0 { return false }
 		var normPath = filePath
 		while normPath.startsWith("./") { normPath = normPath.slice(2, normPath.count - 2) }
-		for er in externalRoots {
-			var normRoot = er
-			while normRoot.startsWith("./") { normRoot = normRoot.slice(2, normRoot.count - 2) }
-			if normRoot.count > 0 && normPath.startsWith(normRoot) {
+		if externalRootSet.has(normPath) { return true }
+		for normRoot in externalRootPrefixes {
+			if normPath.startsWith(normRoot) {
 				return true
 			}
 		}
@@ -1419,6 +1617,7 @@ class _CGen {
 	}
 
 	func discoverAll() {
+		_initExternalRootSet()
 		for s in allSources {
 			if s.modulePath.count > 0 {
 				knownModules[s.modulePath[0]] = true
@@ -1725,13 +1924,16 @@ class _CGen {
 		if t == null { return expr }
 		if t is ParenType { return emitRetainExpr(t.inner, expr) }
 		if isStrongRefType(t) {
+			feat.usesObject = true
 			return "((\{cType(t)})NrxRetain(\{expr}))"
 		}
 		if isWeakRefType(t) {
+			feat.usesWeakRef = true
 			return "NrxWeakRetain(\{expr})"
 		}
 		if isManagedType(t) {
 			var m = cType(t)
+			_markManagedHelper(m)
 			return "Nrra\{innerDeclName(m)}(\{expr})"
 		}
 		return expr
@@ -1741,9 +1943,11 @@ class _CGen {
 		if t == null { return "" }
 		if t is ParenType { return emitStackDestroyStmt(t.inner, expr, dName) }
 		if isStrongRefType(t) {
+			feat.usesObject = true
 			return "\{dName}((NrxObject*)\{expr});"
 		}
 		if isInterfaceType(t) {
+			feat.usesObject = true
 			return "\{dName}((NrxObject*)(\{expr}).self);"
 		}
 		return emitReleaseStmt(t, expr)
@@ -1753,16 +1957,20 @@ class _CGen {
 		if t == null { return "" }
 		if t is ParenType { return emitReleaseStmt(t.inner, expr) }
 		if isStrongRefType(t) {
+			feat.usesObject = true
 			return "NrxRelease(\{expr});"
 		}
 		if isWeakRefType(t) {
+			feat.usesWeakRef = true
 			return "NrxWeakRelease(\{expr});"
 		}
 		if isInterfaceType(t) {
+			feat.usesObject = true
 			return "NrxRelease((\{expr}).self);"
 		}
 		if isManagedType(t) {
 			var m = cType(t)
+			_markManagedHelper(m)
 			return "Nrrr\{innerDeclName(m)}(\{expr});"
 		}
 		return ""
@@ -1844,6 +2052,7 @@ class _CGen {
 			return emitKeyEqExpr((keyT as ParenType).inner, aExpr, bExpr)
 		}
 		if isStringType(keyT) {
+			feat.usesStringEdit = true
 			return "NrxStringEq(\{aExpr}, \{bExpr})"
 		}
 		if keyT != null && keyT is TupleType {
@@ -2032,7 +2241,23 @@ class _CGen {
 	}
 
 	func emitAllTypeDefs() {
-		# 1. Discover nested types
+		# 1. Discover nested types (scan structTable and classOrder once; iterate only derived type tables)
+		for k in structTable.keys {
+			var st = structTable[k].decl as StructDecl
+			for mem in st.members {
+				if mem is Decl {
+					cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
+				}
+			}
+		}
+		for m in classOrder {
+			var cl = classTable[m].decl as ClassDecl
+			for mem in cl.members {
+				if mem is Decl {
+					cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
+				}
+			}
+		}
 		var changed = true
 		while changed {
 			changed = false
@@ -2044,22 +2269,6 @@ class _CGen {
 			var prevE = errorSigTypes.count
 			var prevC = closureSigTypes.count
 
-			for k in structTable.keys {
-				var st = structTable[k].decl as StructDecl
-				for mem in st.members {
-					if mem is Decl {
-						cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
-					}
-				}
-			}
-			for m in classOrder {
-				var cl = classTable[m].decl as ClassDecl
-				for mem in cl.members {
-					if mem is Decl {
-						cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
-					}
-				}
-			}
 			for tk in tupleSigTypes.keys {
 				var tt = tupleSigTypes[tk] as TupleType
 				for el in tt.elements { cType(el.elemType) }
@@ -2203,34 +2412,6 @@ class _CGen {
 				}
 			}
 		}
-		for cm in classOrder {
-			var ce = classTable[cm]
-			var cl = ce.decl as ClassDecl
-			for it in cl.interfaces {
-				if it.type != null {
-					var im = resolveOwnerMangled(it.type)
-					if interfaceTable.has(im) {
-						var idl = interfaceTable[im].decl as InterfaceDecl
-						var vtName = "Nri_\{im}VTable"
-						typeHelpers.append("static const \{vtName} NryIfaceVt_\{cm}_\{im} = {\n")
-						for mem in idl.members {
-							if mem is FuncDecl {
-								var defM = findMethodOwnerInChain(cm, mem.name)
-								if defM.count == 0 { defM = cm }
-								var retC = buildFuncReturnCType(mem)
-								typeHelpers.append("    .\{mem.name} = (\{retC} (*)(void*")
-								for p in mem.params {
-									var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
-									typeHelpers.append(", \{cType(pt)}")
-								}
-								typeHelpers.append("))Nrm\{innerDeclName(defM)}_\{mem.name},\n")
-							}
-						}
-						typeHelpers.append("};\n")
-					}
-				}
-			}
-		}
 
 		# 4. Generic Array<T> and HashTable<K, V> structs
 		for m in arrayElemTypes.keys {
@@ -2311,368 +2492,530 @@ class _CGen {
 	}
 
 	func emitSpecializedTypesAndHelpers() {
-		# 1. Managed Struct retain/release
-		for m in structTable.keys {
-			if !isManagedStruct(m) { continue }
-			var inner = innerDeclName(m)
-			var st = structTable[m].decl as StructDecl
-			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
-			var rrSig = "void Nrrr\{inner}(\{m} _v)"
-			typeProtos.append("static \{raSig};\n")
-			typeProtos.append("static \{rrSig};\n")
+		var emittedManaged [String: Bool] = [:]
+		var emittedArrOp [String: Bool] = [:]
+		var emittedHtOp [String: Bool] = [:]
 
-			typeHelpers.append("static \{raSig} {\n")
-			for mem in st.members {
-				if mem is Decl {
-					var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
-					if isManagedType(ft) {
-						var fld = "_v.Nr_\{mem.symbol}"
-						typeHelpers.append("    \{fld} = \{emitRetainExpr(ft, fld)};\n")
+		var progress = true
+		while progress {
+			progress = false
+
+			# 1. Managed Struct retain/release
+			for m in structTable.keys {
+				if !usedManagedHelpers.has(m) || emittedManaged.has(m) { continue }
+				if !isManagedStruct(m) {
+					emittedManaged[m] = true
+					continue
+				}
+				emittedManaged[m] = true
+				progress = true
+				var inner = innerDeclName(m)
+				var st = structTable[m].decl as StructDecl
+				var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+				var rrSig = "void Nrrr\{inner}(\{m} _v)"
+				typeProtos.append("static \{raSig};\n")
+				typeProtos.append("static \{rrSig};\n")
+
+				typeHelpers.append("static \{raSig} {\n")
+				for mem in st.members {
+					if mem is Decl {
+						var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
+						if isManagedType(ft) {
+							var fld = "_v.Nr_\{mem.symbol}"
+							typeHelpers.append("    \{fld} = \{emitRetainExpr(ft, fld)};\n")
+						}
 					}
 				}
+				typeHelpers.append("    return _v;\n}\n\n")
+
+				typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
 			}
-			typeHelpers.append("    return _v;\n}\n\n")
 
-			typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
-		}
+			# 2. Managed Tuple retain/destroy/release
+			for m in tupleSigTypes.keys {
+				if !usedManagedHelpers.has(m) || emittedManaged.has(m) { continue }
+				emittedManaged[m] = true
+				var tRef = tupleSigTypes[m]
+				var tt = tRef as TupleType
+				if !isManagedType(tRef) { continue }
+				progress = true
+				var inner = innerDeclName(m)
+				var dSig = "void Nrd\{inner}(\{m}* _self)"
+				var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+				var rrSig = "void Nrrr\{inner}(\{m} _v)"
+				typeProtos.append("static \{dSig};\n")
+				typeProtos.append("static \{raSig};\n")
+				typeProtos.append("static \{rrSig};\n")
 
-		# 2. Managed Tuple retain/destroy/release
-		for m in tupleSigTypes.keys {
-			var tRef = tupleSigTypes[m]
-			var tt = tRef as TupleType
-			if !isManagedType(tRef) { continue }
-			var inner = innerDeclName(m)
-			var dSig = "void Nrd\{inner}(\{m}* _self)"
-			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
-			var rrSig = "void Nrrr\{inner}(\{m} _v)"
-			typeProtos.append("static \{dSig};\n")
-			typeProtos.append("static \{raSig};\n")
-			typeProtos.append("static \{rrSig};\n")
-
-			typeHelpers.append("static \{dSig} {\n")
-			var i = tt.elements.count - 1
-			while i >= 0 {
-				if isManagedType(tt.elements[i].elemType) {
-					var fn = "Nr_"
-					if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
-					else {
-						var ch = (('a' as Int) + i) as Byte
-						fn.append(C.pointerToString(C.addressOf(ch), 1))
+				typeHelpers.append("static \{dSig} {\n")
+				var i = tt.elements.count - 1
+				while i >= 0 {
+					if isManagedType(tt.elements[i].elemType) {
+						var fn = "Nr_"
+						if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
+						else {
+							var ch = (('a' as Int) + i) as Byte
+							fn.append(C.pointerToString(C.addressOf(ch), 1))
+						}
+						typeHelpers.append("    \{emitReleaseStmt(tt.elements[i].elemType, "_self->\{fn}")}\n")
 					}
-					typeHelpers.append("    \{emitReleaseStmt(tt.elements[i].elemType, "_self->\{fn}")}\n")
+					i -= 1
 				}
-				i -= 1
-			}
-			typeHelpers.append("}\n\n")
+				typeHelpers.append("}\n\n")
 
-			typeHelpers.append("static \{raSig} {\n")
-			i = 0
-			while i < tt.elements.count {
-				if isManagedType(tt.elements[i].elemType) {
-					var fn = "Nr_"
-					if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
-					else {
-						var ch = (('a' as Int) + i) as Byte
-						fn.append(C.pointerToString(C.addressOf(ch), 1))
+				typeHelpers.append("static \{raSig} {\n")
+				i = 0
+				while i < tt.elements.count {
+					if isManagedType(tt.elements[i].elemType) {
+						var fn = "Nr_"
+						if tt.elements[i].name.count > 0 { fn.append(tt.elements[i].name) }
+						else {
+							var ch = (('a' as Int) + i) as Byte
+							fn.append(C.pointerToString(C.addressOf(ch), 1))
+						}
+						var fld = "_v.\{fn}"
+						typeHelpers.append("    \{fld} = \{emitRetainExpr(tt.elements[i].elemType, fld)};\n")
 					}
-					var fld = "_v.\{fn}"
-					typeHelpers.append("    \{fld} = \{emitRetainExpr(tt.elements[i].elemType, fld)};\n")
+					i += 1
 				}
-				i += 1
+				typeHelpers.append("    return _v;\n}\n\n")
+
+				typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
 			}
-			typeHelpers.append("    return _v;\n}\n\n")
 
-			typeHelpers.append("static \{rrSig} {\n    Nrd\{inner}(&_v);\n}\n\n")
-		}
+			# 2b. Managed Union retain/release
+			for m in unionSigTypes.keys {
+				if !usedManagedHelpers.has(m) || emittedManaged.has(m) { continue }
+				emittedManaged[m] = true
+				var ut = unionSigTypes[m] as UnionType
+				if !isManagedType(ut) { continue }
+				progress = true
+				var inner = innerDeclName(m)
+				var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+				var rrSig = "void Nrrr\{inner}(\{m} _v)"
+				typeProtos.append("static \{raSig};\n")
+				typeProtos.append("static \{rrSig};\n")
 
-		# 2b. Managed Union retain/release
-		for m in unionSigTypes.keys {
-			var ut = unionSigTypes[m] as UnionType
-			if !isManagedType(ut) { continue }
-			var inner = innerDeclName(m)
-			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
-			var rrSig = "void Nrrr\{inner}(\{m} _v)"
-			typeProtos.append("static \{raSig};\n")
-			typeProtos.append("static \{rrSig};\n")
-
-			typeHelpers.append("static \{raSig} {\n    switch (_v.tag) {\n")
-			var i = 0
-			while i < ut.members.count {
-				if isManagedType(ut.members[i]) {
-					typeHelpers.append("        case \{i}: _v.v\{i} = \{emitRetainExpr(ut.members[i], "_v.v\{i}")}; break;\n")
+				typeHelpers.append("static \{raSig} {\n    switch (_v.tag) {\n")
+				var i = 0
+				while i < ut.members.count {
+					if isManagedType(ut.members[i]) {
+						typeHelpers.append("        case \{i}: _v.v\{i} = \{emitRetainExpr(ut.members[i], "_v.v\{i}")}; break;\n")
+					}
+					i += 1
 				}
-				i += 1
-			}
-			typeHelpers.append("        default: break;\n    }\n    return _v;\n}\n\n")
+				typeHelpers.append("        default: break;\n    }\n    return _v;\n}\n\n")
 
-			typeHelpers.append("static \{rrSig} {\n    switch (_v.tag) {\n")
-			i = 0
-			while i < ut.members.count {
-				if isManagedType(ut.members[i]) {
-					typeHelpers.append("        case \{i}: { \{emitReleaseStmt(ut.members[i], "_v.v\{i}")} } break;\n")
+				typeHelpers.append("static \{rrSig} {\n    switch (_v.tag) {\n")
+				i = 0
+				while i < ut.members.count {
+					if isManagedType(ut.members[i]) {
+						typeHelpers.append("        case \{i}: { \{emitReleaseStmt(ut.members[i], "_v.v\{i}")} } break;\n")
+					}
+					i += 1
 				}
-				i += 1
-			}
-			typeHelpers.append("        default: break;\n    }\n}\n\n")
-		}
-
-		# 3. Managed Optional<ValueType>
-		for m in optionalSigTypes.keys {
-			var ot = optionalSigTypes[m] as OptionalType
-			if !isManagedType(ot.inner) { continue }
-			var inner = innerDeclName(m)
-			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
-			var rrSig = "void Nrrr\{inner}(\{m} _v)"
-			typeProtos.append("static \{raSig};\n")
-			typeProtos.append("static \{rrSig};\n")
-
-			typeHelpers.append("static \{raSig} {\n    if (_v.has_value) _v.value = \{emitRetainExpr(ot.inner, "_v.value")};\n    return _v;\n}\n\n")
-			typeHelpers.append("static \{rrSig} {\n    if (_v.has_value) { \{emitReleaseStmt(ot.inner, "_v.value")} }\n}\n\n")
-		}
-
-		# 4. Error<T> retain/release
-		for m in errorSigTypes.keys {
-			var et = errorSigTypes[m] as ErrorType
-			var hasVal = et.inner != null && !(et.inner is UnitType && et.inner.symbol == "Void")
-			var inner = innerDeclName(m)
-			var raSig = "\{m} Nrra\{inner}(\{m} _v)"
-			var rrSig = "void Nrrr\{inner}(\{m} _v)"
-			typeProtos.append("static \{raSig};\n")
-			typeProtos.append("static \{rrSig};\n")
-
-			typeHelpers.append("static \{raSig} {\n")
-			typeHelpers.append("    if (_v.is_error) _v.error = (Nr_Error*)NrxRetain(_v.error);\n")
-			if hasVal && isManagedType(et.inner) {
-				typeHelpers.append("    else _v.value = \{emitRetainExpr(et.inner, "_v.value")};\n")
-			}
-			typeHelpers.append("    return _v;\n}\n\n")
-
-			typeHelpers.append("static \{rrSig} {\n")
-			typeHelpers.append("    if (_v.is_error) NrxRelease(_v.error);\n")
-			if hasVal && isManagedType(et.inner) {
-				typeHelpers.append("    else { \{emitReleaseStmt(et.inner, "_v.value")} }\n")
-			}
-			typeHelpers.append("}\n\n")
-		}
-
-		# 5. Specialized Generic Array<T>
-		for m in arrayElemTypes.keys {
-			var elemT = arrayElemTypes[m]
-			var inner = innerDeclName(m)
-			var heapM = "NrxHeap\{inner}"
-			var elemC = cType(elemT)
-			var elemManaged = isManagedType(elemT)
-			var optT = OptionalType(elemT)
-			var optC = cType(optT)
-			var elemStrong = isStrongRefType(elemT)
-
-			typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
-			typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
-			typeProtos.append("static \{m} Nrra\{inner}(\{m} a);\n")
-			typeProtos.append("static void Nrrr\{inner}(\{m} a);\n")
-			typeProtos.append("static void \{m}_grow(\{m}* a, uint64_t min_cap);\n")
-			typeProtos.append("static void \{m}_cow(\{m}* a);\n")
-			typeProtos.append("static inline \{m}* \{m}_uniq(\{m}* a);\n")
-			typeProtos.append("static Nr_Int \{m}_count(\{m} a);\n")
-			typeProtos.append("static \{optC} \{m}_first(\{m} a);\n")
-			typeProtos.append("static \{optC} \{m}_last(\{m} a);\n")
-			typeProtos.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx);\n")
-			typeProtos.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx);\n")
-			typeProtos.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val);\n")
-			typeProtos.append("static void \{m}_append(\{m}* a, \{elemC} val);\n")
-			typeProtos.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val);\n")
-			typeProtos.append("static void \{m}_remove(\{m}* a, Nr_Int idx);\n")
-			typeProtos.append("static void \{m}_clear(\{m}* a);\n")
-			typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length);\n")
-			typeProtos.append("static void \{m}_reverse(\{m}* a);\n")
-			typeProtos.append("static \{m} \{m}_reversed(\{m} a);\n")
-
-			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
-			typeHelpers.append("    if (cap < 4) cap = 4;\n")
-			typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, sizeof(\{heapM}) + (size_t)cap * sizeof(\{elemC}));\n")
-			typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
-			typeHelpers.append("    h->items = (\{elemC}*)(h + 1);\n    return h;\n}\n\n")
-
-			typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
-			if elemManaged {
-				typeHelpers.append("    for (uint64_t i = 0; i < h->count; i++) {\n        \{emitReleaseStmt(elemT, "h->items[i]")}\n    }\n")
-			}
-			typeHelpers.append("    free(h);\n}\n\n")
-
-			typeHelpers.append("static \{m} Nrra\{inner}(\{m} a) {\n    if (a.heap) NrxAtomicAdd(&a.heap->ref_count, 1);\n    return a;\n}\n\n")
-			typeHelpers.append("static void Nrrr\{inner}(\{m} a) {\n    if (a.heap && NrxAtomicSub(&a.heap->ref_count, 1) == 0) Nrd\{inner}(a.heap);\n}\n\n")
-
-			typeHelpers.append("static void \{m}_grow(\{m}* a, uint64_t min_cap) {\n")
-			typeHelpers.append("    if (!a->heap) {\n        if (min_cap == 0) return;\n        a->heap = \{heapM}_alloc(min_cap);\n        return;\n    }\n")
-			typeHelpers.append("    if (min_cap <= a->heap->capacity) return;\n")
-			typeHelpers.append("    uint64_t cap = a->heap->capacity > 0 ? a->heap->capacity * 2 : 4;\n    while (cap < min_cap) cap *= 2;\n")
-			typeHelpers.append("    \{heapM}* nh = (\{heapM}*)realloc(a->heap, sizeof(\{heapM}) + (size_t)cap * sizeof(\{elemC}));\n")
-			typeHelpers.append("    nh->capacity = cap;\n    nh->items = (\{elemC}*)(nh + 1);\n    a->heap = nh;\n}\n\n")
-
-			typeHelpers.append("static void \{m}_cow(\{m}* a) {\n")
-			typeHelpers.append("    \{heapM}* old = a->heap;\n")
-			typeHelpers.append("    uint64_t cap = old->capacity > 0 ? old->capacity : 4;\n")
-			typeHelpers.append("    \{heapM}* nh = \{heapM}_alloc(cap);\n    nh->count = old->count;\n")
-			if elemManaged {
-				typeHelpers.append("    for (uint64_t i = 0; i < old->count; i++) nh->items[i] = \{emitRetainExpr(elemT, "old->items[i]")};\n")
-			} else {
-				typeHelpers.append("    if (old->count > 0) memcpy(nh->items, old->items, (size_t)old->count * sizeof(\{elemC}));\n")
-			}
-			typeHelpers.append("    if (NrxAtomicSub(&old->ref_count, 1) == 0) Nrd\{inner}(old);\n    a->heap = nh;\n}\n\n")
-
-			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* a) {\n    if (a->heap && NrxAtomicLoad(&a->heap->ref_count) > 1) \{m}_cow(a);\n    return a;\n}\n\n")
-
-			typeHelpers.append("static Nr_Int \{m}_count(\{m} a) { return a.heap ? (Nr_Int)a.heap->count : 0; }\n")
-			if elemStrong {
-				typeHelpers.append("static \{optC} \{m}_first(\{m} a) { return (!a.heap || a.heap->count == 0) ? NULL : a.heap->items[0]; }\n")
-				typeHelpers.append("static \{optC} \{m}_last(\{m} a) { return (!a.heap || a.heap->count == 0) ? NULL : a.heap->items[a.heap->count - 1]; }\n")
-			} else {
-				typeHelpers.append("static \{optC} \{m}_first(\{m} a) { if (!a.heap || a.heap->count == 0) return (\{optC}){ .has_value = 0 }; return (\{optC}){ .has_value = 1, .value = a.heap->items[0] }; }\n")
-				typeHelpers.append("static \{optC} \{m}_last(\{m} a) { if (!a.heap || a.heap->count == 0) return (\{optC}){ .has_value = 0 }; return (\{optC}){ .has_value = 1, .value = a.heap->items[a.heap->count - 1] }; }\n")
-			}
-			typeHelpers.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx) { return a.heap->items[idx]; }\n")
-			typeHelpers.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx) {\n    \{m}_grow(a, a->heap ? a->heap->count : 0);\n    return &a->heap->items[idx];\n}\n")
-			typeHelpers.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val) {\n    \{m}_grow(a, a->heap ? a->heap->count : 0);\n")
-			if elemManaged {
-				typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
-			}
-			typeHelpers.append("    a->heap->items[idx] = val;\n}\n")
-			typeHelpers.append("static void \{m}_append(\{m}* a, \{elemC} val) {\n    uint64_t cnt = a->heap ? a->heap->count : 0;\n    \{m}_grow(a, cnt + 1);\n    a->heap->items[cnt] = \{emitRetainExpr(elemT, "val")};\n    a->heap->count = cnt + 1;\n}\n")
-			typeHelpers.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val) {\n    uint64_t cnt = a->heap ? a->heap->count : 0;\n    if (idx < 0) idx = 0;\n    if ((uint64_t)idx > cnt) idx = (Nr_Int)cnt;\n    \{m}_grow(a, cnt + 1);\n    if ((uint64_t)idx < cnt) memmove(&a->heap->items[idx + 1], &a->heap->items[idx], (size_t)(cnt - (uint64_t)idx) * sizeof(\{elemC}));\n    a->heap->items[idx] = \{emitRetainExpr(elemT, "val")};\n    a->heap->count = cnt + 1;\n}\n")
-			typeHelpers.append("static void \{m}_remove(\{m}* a, Nr_Int idx) {\n    if (!a->heap || idx < 0 || (uint64_t)idx >= a->heap->count) return;\n")
-			if elemManaged {
-				typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
-			}
-			typeHelpers.append("    if ((uint64_t)idx + 1 < a->heap->count) memmove(&a->heap->items[idx], &a->heap->items[idx + 1], (size_t)(a->heap->count - (uint64_t)idx - 1) * sizeof(\{elemC}));\n    a->heap->count--;\n}\n")
-			typeHelpers.append("static void \{m}_clear(\{m}* a) {\n    if (!a->heap || a->heap->count == 0) return;\n")
-			if elemManaged {
-				typeHelpers.append("    for (uint64_t i = 0; i < a->heap->count; i++) {\n        \{emitReleaseStmt(elemT, "a->heap->items[i]")}\n    }\n")
-			}
-			typeHelpers.append("    a->heap->count = 0;\n}\n")
-			typeHelpers.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length) {\n    \{m} res = { NULL };\n    if (!a.heap) return res;\n    Nr_Int cnt = (Nr_Int)a.heap->count;\n    if (start < 0) start = 0;\n    if (start >= cnt || length <= 0) return res;\n    Nr_Int avail = cnt - start;\n    Nr_Int n = length > avail ? avail : length;\n    res.heap = \{heapM}_alloc((uint64_t)n);\n    res.heap->count = (uint64_t)n;\n")
-			if elemManaged {
-				typeHelpers.append("    for (Nr_Int i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[start + i]")};\n")
-			} else {
-				typeHelpers.append("    memcpy(res.heap->items, a.heap->items + start, (size_t)n * sizeof(\{elemC}));\n")
-			}
-			typeHelpers.append("    return res;\n}\n\n")
-			typeHelpers.append("static void \{m}_reverse(\{m}* a) {\n    if (!a->heap || a->heap->count <= 1) return;\n    uint64_t l = 0, r = a->heap->count - 1;\n    while (l < r) {\n        \{elemC} tmp = a->heap->items[l];\n        a->heap->items[l] = a->heap->items[r];\n        a->heap->items[r] = tmp;\n        l++; r--;\n    }\n}\n\n")
-			typeHelpers.append("static \{m} \{m}_reversed(\{m} a) {\n    \{m} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    res.heap = \{heapM}_alloc(n);\n    res.heap->count = n;\n")
-			if elemManaged {
-				typeHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[n - 1 - i]")};\n")
-			} else {
-				typeHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = a.heap->items[n - 1 - i];\n")
-			}
-			typeHelpers.append("    return res;\n}\n\n")
-		}
-
-		# 6. Specialized Generic HashTable<K, V>
-		for m in hashTableKeyTypes.keys {
-			var keyT = hashTableKeyTypes[m]
-			var valT = hashTableValTypes[m]
-			var inner = innerDeclName(m)
-			var bucketM = "NrxBucket\{inner}"
-			var heapM = "NrxHeap\{inner}"
-			var keyC = cType(keyT)
-			var valC = cType(valT)
-			var keyManaged = isManagedType(keyT)
-			var valManaged = isManagedType(valT)
-
-			typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
-			typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
-			typeProtos.append("static \{m} Nrra\{inner}(\{m} h);\n")
-			typeProtos.append("static void Nrrr\{inner}(\{m} h);\n")
-			typeProtos.append("static uint64_t \{m}_hash(\{keyC} k);\n")
-			typeProtos.append("static bool \{m}_keq(\{keyC} a, \{keyC} b);\n")
-			typeProtos.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k);\n")
-			typeProtos.append("static void \{m}_repair(\{heapM}* h, Nr_Int hole);\n")
-			typeProtos.append("static void \{m}_rehash(\{m}* h, uint64_t newCap);\n")
-			typeProtos.append("static void \{m}_grow(\{m}* h, uint64_t need_entries);\n")
-			typeProtos.append("static void \{m}_cow(\{m}* h);\n")
-			typeProtos.append("static inline \{m}* \{m}_uniq(\{m}* h);\n")
-			typeProtos.append("static Nr_Int \{m}_count(\{m} h);\n")
-			typeProtos.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k);\n")
-			typeProtos.append("static \{valC} \{m}_get(\{m} h, \{keyC} k);\n")
-			typeProtos.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k);\n")
-			typeProtos.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK);\n")
-			typeProtos.append("static void \{m}_remove(\{m}* h, \{keyC} k);\n")
-			typeProtos.append("static void \{m}_clear(\{m}* h);\n")
-			var keysArrM = "NrA\{encodeTypeInner(keyT)}"
-			if arrayElemTypes.has(keysArrM) {
-				typeProtos.append("static \{keysArrM} \{m}_keys(\{m} h);\n")
-			}
-			var valsArrM = "NrA\{encodeTypeInner(valT)}"
-			if arrayElemTypes.has(valsArrM) {
-				typeProtos.append("static \{valsArrM} \{m}_values(\{m} h);\n")
+				typeHelpers.append("        default: break;\n    }\n}\n\n")
 			}
 
-			typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
-			typeHelpers.append("    uint64_t p2 = 16;\n    while (p2 < cap) p2 *= 2;\n    cap = p2;\n")
-			typeHelpers.append("    size_t hdrBytes = (sizeof(\{heapM}) + 15ULL) & ~15ULL;\n")
-			typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, hdrBytes + (size_t)cap * sizeof(\{bucketM}));\n")
-			typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
-			typeHelpers.append("    h->first_index = -1;\n    h->last_index = -1;\n")
-			typeHelpers.append("    h->buckets = (\{bucketM}*)((uint8_t*)h + hdrBytes);\n")
-			typeHelpers.append("    for (uint64_t i = 0; i < cap; i++) {\n        h->buckets[i].prev_idx = -1;\n        h->buckets[i].next_idx = -1;\n    }\n")
-			typeHelpers.append("    return h;\n}\n\n")
+			# 3. Managed Optional<ValueType>
+			for m in optionalSigTypes.keys {
+				if !usedManagedHelpers.has(m) || emittedManaged.has(m) { continue }
+				emittedManaged[m] = true
+				var ot = optionalSigTypes[m] as OptionalType
+				if !isManagedType(ot.inner) { continue }
+				progress = true
+				var inner = innerDeclName(m)
+				var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+				var rrSig = "void Nrrr\{inner}(\{m} _v)"
+				typeProtos.append("static \{raSig};\n")
+				typeProtos.append("static \{rrSig};\n")
 
-			typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
-			if keyManaged || valManaged {
-				typeHelpers.append("    for (Nr_Int i = h->first_index; i != -1; i = h->buckets[i].next_idx) {\n")
-				if keyManaged { typeHelpers.append("        \{emitReleaseStmt(keyT, "h->buckets[i].key")}\n") }
-				if valManaged { typeHelpers.append("        \{emitReleaseStmt(valT, "h->buckets[i].val")}\n") }
-				typeHelpers.append("    }\n")
+				typeHelpers.append("static \{raSig} {\n    if (_v.has_value) _v.value = \{emitRetainExpr(ot.inner, "_v.value")};\n    return _v;\n}\n\n")
+				typeHelpers.append("static \{rrSig} {\n    if (_v.has_value) { \{emitReleaseStmt(ot.inner, "_v.value")} }\n}\n\n")
 			}
-			typeHelpers.append("    free(h);\n}\n\n")
 
-			typeHelpers.append("static \{m} Nrra\{inner}(\{m} h) {\n    if (h.heap) NrxAtomicAdd(&h.heap->ref_count, 1);\n    return h;\n}\n\n")
-			typeHelpers.append("static void Nrrr\{inner}(\{m} h) {\n    if (h.heap && NrxAtomicSub(&h.heap->ref_count, 1) == 0) Nrd\{inner}(h.heap);\n}\n\n")
+			# 4. Error<T> retain/release
+			for m in errorSigTypes.keys {
+				if !usedManagedHelpers.has(m) || emittedManaged.has(m) { continue }
+				emittedManaged[m] = true
+				progress = true
+				var et = errorSigTypes[m] as ErrorType
+				var hasVal = et.inner != null && !(et.inner is UnitType && et.inner.symbol == "Void")
+				var inner = innerDeclName(m)
+				var raSig = "\{m} Nrra\{inner}(\{m} _v)"
+				var rrSig = "void Nrrr\{inner}(\{m} _v)"
+				typeProtos.append("static \{raSig};\n")
+				typeProtos.append("static \{rrSig};\n")
 
-			typeHelpers.append("static uint64_t \{m}_hash(\{keyC} k) {\n    uint64_t _h = 14695981039346656037ULL;\n")
-			emitHashKeyCode(typeHelpers, keyT, "k", 0)
-			typeHelpers.append("    return _h;\n}\n\n")
+				typeHelpers.append("static \{raSig} {\n")
+				typeHelpers.append("    if (_v.is_error) _v.error = (Nr_Error*)NrxRetain(_v.error);\n")
+				if hasVal && isManagedType(et.inner) {
+					typeHelpers.append("    else _v.value = \{emitRetainExpr(et.inner, "_v.value")};\n")
+				}
+				typeHelpers.append("    return _v;\n}\n\n")
 
-			typeHelpers.append("static bool \{m}_keq(\{keyC} a, \{keyC} b) {\n    return \{emitKeyEqExpr(keyT, "a", "b")};\n}\n\n")
-
-			typeHelpers.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k) {\n    if (!h || h->capacity == 0) return -1;\n    uint64_t mask = h->capacity - 1;\n    uint64_t idx = \{m}_hash(k) & mask;\n    for (uint64_t step = 0; step < h->capacity; step++) {\n        uint64_t pos = (idx + step) & mask;\n        if (!h->buckets[pos].used) return -1;\n        if (\{m}_keq(h->buckets[pos].key, k)) return (Nr_Int)pos;\n    }\n    return -1;\n}\n\n")
-
-			typeHelpers.append("static void \{m}_repair(\{heapM}* h, Nr_Int hole) {\n    uint64_t cap = h->capacity;\n    uint64_t mask = cap - 1;\n    Nr_Int cur = (Nr_Int)(((uint64_t)hole + 1) & mask);\n    while (h->buckets[cur].used) {\n        \{bucketM}* cb = &h->buckets[cur];\n        Nr_Int home = (Nr_Int)(cb->hash & mask);\n        Nr_Int dHole = hole >= home ? (hole - home) : ((Nr_Int)cap - home + hole);\n        Nr_Int dCur = cur >= home ? (cur - home) : ((Nr_Int)cap - home + cur);\n        if (dHole < dCur) {\n            Nr_Int pIdx = cb->prev_idx;\n            Nr_Int nIdx = cb->next_idx;\n            h->buckets[hole] = *cb;\n            if (pIdx != -1) { h->buckets[pIdx].next_idx = hole; } else { h->first_index = hole; }\n            if (nIdx != -1) { h->buckets[nIdx].prev_idx = hole; } else { h->last_index = hole; }\n            memset(cb, 0, sizeof(\{bucketM}));\n            cb->prev_idx = -1;\n            cb->next_idx = -1;\n            hole = cur;\n        }\n        cur = (Nr_Int)(((uint64_t)cur + 1) & mask);\n    }\n}\n\n")
-
-			typeHelpers.append("static void \{m}_rehash(\{m}* h, uint64_t newCap) {\n    \{heapM}* old = h->heap;\n    \{heapM}* nh = \{heapM}_alloc(newCap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = ob->key;\n                nb->val = ob->val;\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    free(old);\n    h->heap = nh;\n}\n\n")
-
-			typeHelpers.append("static void \{m}_grow(\{m}* h, uint64_t need_entries) {\n    if (!h->heap) { if (need_entries == 0) return; uint64_t cap = 16; while (need_entries * 10 > cap * 7) cap *= 2; h->heap = \{heapM}_alloc(cap); return; }\n    if (need_entries * 10 > h->heap->capacity * 7) { uint64_t cap = h->heap->capacity * 2; while (need_entries * 10 > cap * 7) cap *= 2; \{m}_rehash(h, cap); }\n}\n\n")
-
-			typeHelpers.append("static void \{m}_cow(\{m}* h) {\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = \{emitRetainExpr(keyT, "ob->key")};\n                nb->val = \{emitRetainExpr(valT, "ob->val")};\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    if (NrxAtomicSub(&old->ref_count, 1) == 0) Nrd\{inner}(old);\n    h->heap = nh;\n}\n\n")
-
-			typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* h) {\n    if (h->heap && NrxAtomicLoad(&h->heap->ref_count) > 1) \{m}_cow(h);\n    return h;\n}\n\n")
-
-			typeHelpers.append("static Nr_Int \{m}_count(\{m} h) { return h.heap ? (Nr_Int)h.heap->count : 0; }\n")
-			typeHelpers.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k) { return \{m}_find(h.heap, k) >= 0 ? 1 : 0; }\n")
-			typeHelpers.append("static \{valC} \{m}_get(\{m} h, \{keyC} k) {\n    Nr_Int pos = \{m}_find(h.heap, k);\n    if (pos >= 0) return h.heap->buckets[pos].val;\n    \{valC} zero = {0};\n    return zero;\n}\n")
-			typeHelpers.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK) {\n    \{m}_grow(h, (h->heap ? h->heap->count : 0) + 1);\n    uint64_t hash = \{m}_hash(k);\n    uint64_t mask = h->heap->capacity - 1;\n    uint64_t idx = hash & mask;\n    for (uint64_t step = 0; step < h->heap->capacity; step++) {\n        uint64_t pos = (idx + step) & mask;\n        \{bucketM}* b = &h->heap->buckets[pos];\n        if (!b->used) {\n            b->used = 1;\n            b->hash = hash;\n            b->key = retainK ? \{emitRetainExpr(keyT, "k")} : k;\n            b->val = v;\n            b->prev_idx = -1;\n            b->next_idx = -1;\n            h->heap->count++;\n            if (h->heap->first_index == -1) {\n                h->heap->first_index = (Nr_Int)pos;\n                h->heap->last_index = (Nr_Int)pos;\n            } else {\n                h->heap->buckets[h->heap->last_index].next_idx = (Nr_Int)pos;\n                b->prev_idx = h->heap->last_index;\n                h->heap->last_index = (Nr_Int)pos;\n            }\n            return;\n        }\n        if (\{m}_keq(b->key, k)) {\n")
-			if keyManaged {
-				typeHelpers.append("            if (!retainK) { \{emitReleaseStmt(keyT, "k")} }\n")
+				typeHelpers.append("static \{rrSig} {\n")
+				typeHelpers.append("    if (_v.is_error) NrxRelease(_v.error);\n")
+				if hasVal && isManagedType(et.inner) {
+					typeHelpers.append("    else { \{emitReleaseStmt(et.inner, "_v.value")} }\n")
+				}
+				typeHelpers.append("}\n\n")
 			}
-			if valManaged {
-				typeHelpers.append("            \{emitReleaseStmt(valT, "b->val")}\n")
+
+			# 5. Specialized Generic Array<T> (emit only ops actually used)
+			for m in arrayElemTypes.keys {
+				var elemT = arrayElemTypes[m]
+				var inner = innerDeclName(m)
+				var heapM = "NrxHeap\{inner}"
+				var elemC = cType(elemT)
+				var elemManaged = isManagedType(elemT)
+
+				if usedArrayOps.has("\{m}:alloc") && !emittedArrOp.has("\{m}:alloc") {
+					emittedArrOp["\{m}:alloc"] = true
+					progress = true
+					typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
+					typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
+					typeHelpers.append("    if (cap < 4) cap = 4;\n")
+					typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, sizeof(\{heapM}) + (size_t)cap * sizeof(\{elemC}));\n")
+					typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
+					typeHelpers.append("    h->items = (\{elemC}*)(h + 1);\n    return h;\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:nrd") && !emittedArrOp.has("\{m}:nrd") {
+					emittedArrOp["\{m}:nrd"] = true
+					progress = true
+					typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
+					typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
+					if elemManaged {
+						typeHelpers.append("    for (uint64_t i = 0; i < h->count; i++) {\n        \{emitReleaseStmt(elemT, "h->items[i]")}\n    }\n")
+					}
+					typeHelpers.append("    free(h);\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:rc") && !emittedArrOp.has("\{m}:rc") {
+					emittedArrOp["\{m}:rc"] = true
+					progress = true
+					typeProtos.append("static \{m} Nrra\{inner}(\{m} a);\n")
+					typeProtos.append("static void Nrrr\{inner}(\{m} a);\n")
+					typeHelpers.append("static \{m} Nrra\{inner}(\{m} a) {\n    if (a.heap) NrxAtomicAdd(&a.heap->ref_count, 1);\n    return a;\n}\n\n")
+					typeHelpers.append("static void Nrrr\{inner}(\{m} a) {\n    if (a.heap && NrxAtomicSub(&a.heap->ref_count, 1) == 0) Nrd\{inner}(a.heap);\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:grow") && !emittedArrOp.has("\{m}:grow") {
+					emittedArrOp["\{m}:grow"] = true
+					progress = true
+					typeProtos.append("static void \{m}_grow(\{m}* a, uint64_t min_cap);\n")
+					typeHelpers.append("static void \{m}_grow(\{m}* a, uint64_t min_cap) {\n")
+					typeHelpers.append("    if (!a->heap) {\n        if (min_cap == 0) return;\n        a->heap = \{heapM}_alloc(min_cap);\n        return;\n    }\n")
+					typeHelpers.append("    if (min_cap <= a->heap->capacity) return;\n")
+					typeHelpers.append("    uint64_t cap = a->heap->capacity > 0 ? a->heap->capacity * 2 : 4;\n    while (cap < min_cap) cap *= 2;\n")
+					typeHelpers.append("    \{heapM}* nh = (\{heapM}*)realloc(a->heap, sizeof(\{heapM}) + (size_t)cap * sizeof(\{elemC}));\n")
+					typeHelpers.append("    nh->capacity = cap;\n    nh->items = (\{elemC}*)(nh + 1);\n    a->heap = nh;\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:cow") && !emittedArrOp.has("\{m}:cow") {
+					emittedArrOp["\{m}:cow"] = true
+					progress = true
+					typeProtos.append("static void \{m}_cow(\{m}* a);\n")
+					typeHelpers.append("static void \{m}_cow(\{m}* a) {\n")
+					typeHelpers.append("    \{heapM}* old = a->heap;\n")
+					typeHelpers.append("    uint64_t cap = old->capacity > 0 ? old->capacity : 4;\n")
+					typeHelpers.append("    \{heapM}* nh = \{heapM}_alloc(cap);\n    nh->count = old->count;\n")
+					if elemManaged {
+						typeHelpers.append("    for (uint64_t i = 0; i < old->count; i++) nh->items[i] = \{emitRetainExpr(elemT, "old->items[i]")};\n")
+					} else {
+						typeHelpers.append("    if (old->count > 0) memcpy(nh->items, old->items, (size_t)old->count * sizeof(\{elemC}));\n")
+					}
+					typeHelpers.append("    if (NrxAtomicSub(&old->ref_count, 1) == 0) Nrd\{inner}(old);\n    a->heap = nh;\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:uniq") && !emittedArrOp.has("\{m}:uniq") {
+					emittedArrOp["\{m}:uniq"] = true
+					progress = true
+					typeProtos.append("static inline \{m}* \{m}_uniq(\{m}* a);\n")
+					typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* a) {\n    if (a->heap && NrxAtomicLoad(&a->heap->ref_count) > 1) \{m}_cow(a);\n    return a;\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:count") && !emittedArrOp.has("\{m}:count") {
+					emittedArrOp["\{m}:count"] = true
+					progress = true
+					typeProtos.append("static Nr_Int \{m}_count(\{m} a);\n")
+					typeHelpers.append("static Nr_Int \{m}_count(\{m} a) { return a.heap ? (Nr_Int)a.heap->count : 0; }\n")
+				}
+				if usedArrayOps.has("\{m}:first") && !emittedArrOp.has("\{m}:first") {
+					emittedArrOp["\{m}:first"] = true
+					progress = true
+					var optC = cType(OptionalType(elemT))
+					typeProtos.append("static \{optC} \{m}_first(\{m} a);\n")
+					if isStrongRefType(elemT) {
+						typeHelpers.append("static \{optC} \{m}_first(\{m} a) { return (!a.heap || a.heap->count == 0) ? NULL : a.heap->items[0]; }\n")
+					} else {
+						typeHelpers.append("static \{optC} \{m}_first(\{m} a) { if (!a.heap || a.heap->count == 0) return (\{optC}){ .has_value = 0 }; return (\{optC}){ .has_value = 1, .value = a.heap->items[0] }; }\n")
+					}
+				}
+				if usedArrayOps.has("\{m}:last") && !emittedArrOp.has("\{m}:last") {
+					emittedArrOp["\{m}:last"] = true
+					progress = true
+					var optC = cType(OptionalType(elemT))
+					typeProtos.append("static \{optC} \{m}_last(\{m} a);\n")
+					if isStrongRefType(elemT) {
+						typeHelpers.append("static \{optC} \{m}_last(\{m} a) { return (!a.heap || a.heap->count == 0) ? NULL : a.heap->items[a.heap->count - 1]; }\n")
+					} else {
+						typeHelpers.append("static \{optC} \{m}_last(\{m} a) { if (!a.heap || a.heap->count == 0) return (\{optC}){ .has_value = 0 }; return (\{optC}){ .has_value = 1, .value = a.heap->items[a.heap->count - 1] }; }\n")
+					}
+				}
+				if usedArrayOps.has("\{m}:get") && !emittedArrOp.has("\{m}:get") {
+					emittedArrOp["\{m}:get"] = true
+					progress = true
+					typeProtos.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx);\n")
+					typeHelpers.append("static \{elemC} \{m}_get(\{m} a, Nr_Int idx) { return a.heap->items[idx]; }\n")
+				}
+				if usedArrayOps.has("\{m}:mut") && !emittedArrOp.has("\{m}:mut") {
+					emittedArrOp["\{m}:mut"] = true
+					progress = true
+					typeProtos.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx);\n")
+					typeHelpers.append("static \{elemC}* \{m}_mut(\{m}* a, Nr_Int idx) {\n    \{m}_grow(a, a->heap ? a->heap->count : 0);\n    return &a->heap->items[idx];\n}\n")
+				}
+				if usedArrayOps.has("\{m}:set") && !emittedArrOp.has("\{m}:set") {
+					emittedArrOp["\{m}:set"] = true
+					progress = true
+					typeProtos.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val);\n")
+					typeHelpers.append("static void \{m}_set(\{m}* a, Nr_Int idx, \{elemC} val) {\n    \{m}_grow(a, a->heap ? a->heap->count : 0);\n")
+					if elemManaged {
+						typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
+					}
+					typeHelpers.append("    a->heap->items[idx] = val;\n}\n")
+				}
+				if usedArrayOps.has("\{m}:append") && !emittedArrOp.has("\{m}:append") {
+					emittedArrOp["\{m}:append"] = true
+					progress = true
+					typeProtos.append("static void \{m}_append(\{m}* a, \{elemC} val);\n")
+					typeHelpers.append("static void \{m}_append(\{m}* a, \{elemC} val) {\n    uint64_t cnt = a->heap ? a->heap->count : 0;\n    \{m}_grow(a, cnt + 1);\n    a->heap->items[cnt] = \{emitRetainExpr(elemT, "val")};\n    a->heap->count = cnt + 1;\n}\n")
+				}
+				if usedArrayOps.has("\{m}:insert") && !emittedArrOp.has("\{m}:insert") {
+					emittedArrOp["\{m}:insert"] = true
+					progress = true
+					typeProtos.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val);\n")
+					typeHelpers.append("static void \{m}_insert(\{m}* a, Nr_Int idx, \{elemC} val) {\n    uint64_t cnt = a->heap ? a->heap->count : 0;\n    if (idx < 0) idx = 0;\n    if ((uint64_t)idx > cnt) idx = (Nr_Int)cnt;\n    \{m}_grow(a, cnt + 1);\n    if ((uint64_t)idx < cnt) memmove(&a->heap->items[idx + 1], &a->heap->items[idx], (size_t)(cnt - (uint64_t)idx) * sizeof(\{elemC}));\n    a->heap->items[idx] = \{emitRetainExpr(elemT, "val")};\n    a->heap->count = cnt + 1;\n}\n")
+				}
+				if usedArrayOps.has("\{m}:remove") && !emittedArrOp.has("\{m}:remove") {
+					emittedArrOp["\{m}:remove"] = true
+					progress = true
+					typeProtos.append("static void \{m}_remove(\{m}* a, Nr_Int idx);\n")
+					typeHelpers.append("static void \{m}_remove(\{m}* a, Nr_Int idx) {\n    if (!a->heap || idx < 0 || (uint64_t)idx >= a->heap->count) return;\n")
+					if elemManaged {
+						typeHelpers.append("    \{emitReleaseStmt(elemT, "a->heap->items[idx]")}\n")
+					}
+					typeHelpers.append("    if ((uint64_t)idx + 1 < a->heap->count) memmove(&a->heap->items[idx], &a->heap->items[idx + 1], (size_t)(a->heap->count - (uint64_t)idx - 1) * sizeof(\{elemC}));\n    a->heap->count--;\n}\n")
+				}
+				if usedArrayOps.has("\{m}:clear") && !emittedArrOp.has("\{m}:clear") {
+					emittedArrOp["\{m}:clear"] = true
+					progress = true
+					typeProtos.append("static void \{m}_clear(\{m}* a);\n")
+					typeHelpers.append("static void \{m}_clear(\{m}* a) {\n    if (!a->heap || a->heap->count == 0) return;\n")
+					if elemManaged {
+						typeHelpers.append("    for (uint64_t i = 0; i < a->heap->count; i++) {\n        \{emitReleaseStmt(elemT, "a->heap->items[i]")}\n    }\n")
+					}
+					typeHelpers.append("    a->heap->count = 0;\n}\n")
+				}
+				if usedArrayOps.has("\{m}:slice") && !emittedArrOp.has("\{m}:slice") {
+					emittedArrOp["\{m}:slice"] = true
+					progress = true
+					typeProtos.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length);\n")
+					typeHelpers.append("static \{m} \{m}_slice(\{m} a, Nr_Int start, Nr_Int length) {\n    \{m} res = { NULL };\n    if (!a.heap) return res;\n    Nr_Int cnt = (Nr_Int)a.heap->count;\n    if (start < 0) start = 0;\n    if (start >= cnt || length <= 0) return res;\n    Nr_Int avail = cnt - start;\n    Nr_Int n = length > avail ? avail : length;\n    res.heap = \{heapM}_alloc((uint64_t)n);\n    res.heap->count = (uint64_t)n;\n")
+					if elemManaged {
+						typeHelpers.append("    for (Nr_Int i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[start + i]")};\n")
+					} else {
+						typeHelpers.append("    memcpy(res.heap->items, a.heap->items + start, (size_t)n * sizeof(\{elemC}));\n")
+					}
+					typeHelpers.append("    return res;\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:reverse") && !emittedArrOp.has("\{m}:reverse") {
+					emittedArrOp["\{m}:reverse"] = true
+					progress = true
+					typeProtos.append("static void \{m}_reverse(\{m}* a);\n")
+					typeHelpers.append("static void \{m}_reverse(\{m}* a) {\n    if (!a->heap || a->heap->count <= 1) return;\n    uint64_t l = 0, r = a->heap->count - 1;\n    while (l < r) {\n        \{elemC} tmp = a->heap->items[l];\n        a->heap->items[l] = a->heap->items[r];\n        a->heap->items[r] = tmp;\n        l++; r--;\n    }\n}\n\n")
+				}
+				if usedArrayOps.has("\{m}:reversed") && !emittedArrOp.has("\{m}:reversed") {
+					emittedArrOp["\{m}:reversed"] = true
+					progress = true
+					typeProtos.append("static \{m} \{m}_reversed(\{m} a);\n")
+					typeHelpers.append("static \{m} \{m}_reversed(\{m} a) {\n    \{m} res = { NULL };\n    if (!a.heap || a.heap->count == 0) return res;\n    uint64_t n = a.heap->count;\n    res.heap = \{heapM}_alloc(n);\n    res.heap->count = n;\n")
+					if elemManaged {
+						typeHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = \{emitRetainExpr(elemT, "a.heap->items[n - 1 - i]")};\n")
+					} else {
+						typeHelpers.append("    for (uint64_t i = 0; i < n; i++) res.heap->items[i] = a.heap->items[n - 1 - i];\n")
+					}
+					typeHelpers.append("    return res;\n}\n\n")
+				}
 			}
-			typeHelpers.append("            b->val = v;\n            return;\n        }\n    }\n}\n")
-			typeHelpers.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k) {\n    \{m}_grow(h, (h->heap ? h->heap->count : 0) + 1);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) { \{valC} zero = {0}; \{m}_set_impl(h, k, zero, true); pos = \{m}_find(h->heap, k); }\n    return &h->heap->buckets[pos].val;\n}\n")
-			typeHelpers.append("static void \{m}_remove(\{m}* h, \{keyC} k) {\n    if (!h->heap || \{m}_find(h->heap, k) < 0) return;\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) return;\n    \{bucketM}* b = &h->heap->buckets[pos];\n    if (pos == h->heap->first_index) h->heap->first_index = b->next_idx;\n    if (pos == h->heap->last_index) h->heap->last_index = b->prev_idx;\n    if (b->prev_idx != -1) h->heap->buckets[b->prev_idx].next_idx = b->next_idx;\n    if (b->next_idx != -1) h->heap->buckets[b->next_idx].prev_idx = b->prev_idx;\n")
-			if keyManaged { typeHelpers.append("    \{emitReleaseStmt(keyT, "b->key")}\n") }
-			if valManaged { typeHelpers.append("    \{emitReleaseStmt(valT, "b->val")}\n") }
-			typeHelpers.append("    memset(b, 0, sizeof(\{bucketM}));\n    b->prev_idx = -1;\n    b->next_idx = -1;\n    h->heap->count--;\n    \{m}_repair(h->heap, pos);\n}\n\n")
-			typeHelpers.append("static void \{m}_clear(\{m}* h) {\n    if (!h->heap || h->heap->count == 0) return;\n    for (Nr_Int i = h->heap->first_index; i != -1; ) {\n        Nr_Int next = h->heap->buckets[i].next_idx;\n")
-			if keyManaged { typeHelpers.append("        \{emitReleaseStmt(keyT, "h->heap->buckets[i].key")}\n") }
-			if valManaged { typeHelpers.append("        \{emitReleaseStmt(valT, "h->heap->buckets[i].val")}\n") }
-			typeHelpers.append("        memset(&h->heap->buckets[i], 0, sizeof(\{bucketM}));\n        h->heap->buckets[i].prev_idx = -1;\n        h->heap->buckets[i].next_idx = -1;\n        i = next;\n    }\n    h->heap->count = 0;\n    h->heap->first_index = -1;\n    h->heap->last_index = -1;\n}\n\n")
-			if arrayElemTypes.has(keysArrM) {
-				var keysHeapM = "NrxHeap\{innerDeclName(keysArrM)}"
-				typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->buckets[i].key")};\n    }\n    return res;\n}\n\n")
-			}
-			if arrayElemTypes.has(valsArrM) {
-				var valsHeapM = "NrxHeap\{innerDeclName(valsArrM)}"
-				typeHelpers.append("static \{valsArrM} \{m}_values(\{m} h) {\n    \{valsArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{valsHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(valT, "h.heap->buckets[i].val")};\n    }\n    return res;\n}\n\n")
+
+			# 6. Specialized Generic HashTable<K, V> (emit only ops actually used)
+			for m in hashTableKeyTypes.keys {
+				var keyT = hashTableKeyTypes[m]
+				var valT = hashTableValTypes[m]
+				var inner = innerDeclName(m)
+				var bucketM = "NrxBucket\{inner}"
+				var heapM = "NrxHeap\{inner}"
+				var keyC = cType(keyT)
+				var valC = cType(valT)
+				var keyManaged = isManagedType(keyT)
+				var valManaged = isManagedType(valT)
+
+				if usedHashTableOps.has("\{m}:alloc") && !emittedHtOp.has("\{m}:alloc") {
+					emittedHtOp["\{m}:alloc"] = true
+					progress = true
+					typeProtos.append("static \{heapM}* \{heapM}_alloc(uint64_t cap);\n")
+					typeHelpers.append("static \{heapM}* \{heapM}_alloc(uint64_t cap) {\n")
+					typeHelpers.append("    uint64_t p2 = 16;\n    while (p2 < cap) p2 *= 2;\n    cap = p2;\n")
+					typeHelpers.append("    size_t hdrBytes = (sizeof(\{heapM}) + 15ULL) & ~15ULL;\n")
+					typeHelpers.append("    \{heapM}* h = (\{heapM}*)calloc(1, hdrBytes + (size_t)cap * sizeof(\{bucketM}));\n")
+					typeHelpers.append("    h->ref_count = 1;\n    h->count = 0;\n    h->capacity = cap;\n")
+					typeHelpers.append("    h->first_index = -1;\n    h->last_index = -1;\n")
+					typeHelpers.append("    h->buckets = (\{bucketM}*)((uint8_t*)h + hdrBytes);\n")
+					typeHelpers.append("    for (uint64_t i = 0; i < cap; i++) {\n        h->buckets[i].prev_idx = -1;\n        h->buckets[i].next_idx = -1;\n    }\n")
+					typeHelpers.append("    return h;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:nrd") && !emittedHtOp.has("\{m}:nrd") {
+					emittedHtOp["\{m}:nrd"] = true
+					progress = true
+					typeProtos.append("static void Nrd\{inner}(\{heapM}* h);\n")
+					typeHelpers.append("static void Nrd\{inner}(\{heapM}* h) {\n")
+					if keyManaged || valManaged {
+						typeHelpers.append("    for (Nr_Int i = h->first_index; i != -1; i = h->buckets[i].next_idx) {\n")
+						if keyManaged { typeHelpers.append("        \{emitReleaseStmt(keyT, "h->buckets[i].key")}\n") }
+						if valManaged { typeHelpers.append("        \{emitReleaseStmt(valT, "h->buckets[i].val")}\n") }
+						typeHelpers.append("    }\n")
+					}
+					typeHelpers.append("    free(h);\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:rc") && !emittedHtOp.has("\{m}:rc") {
+					emittedHtOp["\{m}:rc"] = true
+					progress = true
+					typeProtos.append("static \{m} Nrra\{inner}(\{m} h);\n")
+					typeProtos.append("static void Nrrr\{inner}(\{m} h);\n")
+					typeHelpers.append("static \{m} Nrra\{inner}(\{m} h) {\n    if (h.heap) NrxAtomicAdd(&h.heap->ref_count, 1);\n    return h;\n}\n\n")
+					typeHelpers.append("static void Nrrr\{inner}(\{m} h) {\n    if (h.heap && NrxAtomicSub(&h.heap->ref_count, 1) == 0) Nrd\{inner}(h.heap);\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:hash") && !emittedHtOp.has("\{m}:hash") {
+					emittedHtOp["\{m}:hash"] = true
+					progress = true
+					typeProtos.append("static uint64_t \{m}_hash(\{keyC} k);\n")
+					typeHelpers.append("static uint64_t \{m}_hash(\{keyC} k) {\n    uint64_t _h = 14695981039346656037ULL;\n")
+					emitHashKeyCode(typeHelpers, keyT, "k", 0)
+					typeHelpers.append("    return _h;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:keq") && !emittedHtOp.has("\{m}:keq") {
+					emittedHtOp["\{m}:keq"] = true
+					progress = true
+					typeProtos.append("static bool \{m}_keq(\{keyC} a, \{keyC} b);\n")
+					typeHelpers.append("static bool \{m}_keq(\{keyC} a, \{keyC} b) {\n    return \{emitKeyEqExpr(keyT, "a", "b")};\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:find") && !emittedHtOp.has("\{m}:find") {
+					emittedHtOp["\{m}:find"] = true
+					progress = true
+					typeProtos.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k);\n")
+					typeHelpers.append("static Nr_Int \{m}_find(\{heapM}* h, \{keyC} k) {\n    if (!h || h->capacity == 0) return -1;\n    uint64_t mask = h->capacity - 1;\n    uint64_t idx = \{m}_hash(k) & mask;\n    for (uint64_t step = 0; step < h->capacity; step++) {\n        uint64_t pos = (idx + step) & mask;\n        if (!h->buckets[pos].used) return -1;\n        if (\{m}_keq(h->buckets[pos].key, k)) return (Nr_Int)pos;\n    }\n    return -1;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:repair") && !emittedHtOp.has("\{m}:repair") {
+					emittedHtOp["\{m}:repair"] = true
+					progress = true
+					typeProtos.append("static void \{m}_repair(\{heapM}* h, Nr_Int hole);\n")
+					typeHelpers.append("static void \{m}_repair(\{heapM}* h, Nr_Int hole) {\n    uint64_t cap = h->capacity;\n    uint64_t mask = cap - 1;\n    Nr_Int cur = (Nr_Int)(((uint64_t)hole + 1) & mask);\n    while (h->buckets[cur].used) {\n        \{bucketM}* cb = &h->buckets[cur];\n        Nr_Int home = (Nr_Int)(cb->hash & mask);\n        Nr_Int dHole = hole >= home ? (hole - home) : ((Nr_Int)cap - home + hole);\n        Nr_Int dCur = cur >= home ? (cur - home) : ((Nr_Int)cap - home + cur);\n        if (dHole < dCur) {\n            Nr_Int pIdx = cb->prev_idx;\n            Nr_Int nIdx = cb->next_idx;\n            h->buckets[hole] = *cb;\n            if (pIdx != -1) { h->buckets[pIdx].next_idx = hole; } else { h->first_index = hole; }\n            if (nIdx != -1) { h->buckets[nIdx].prev_idx = hole; } else { h->last_index = hole; }\n            memset(cb, 0, sizeof(\{bucketM}));\n            cb->prev_idx = -1;\n            cb->next_idx = -1;\n            hole = cur;\n        }\n        cur = (Nr_Int)(((uint64_t)cur + 1) & mask);\n    }\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:rehash") && !emittedHtOp.has("\{m}:rehash") {
+					emittedHtOp["\{m}:rehash"] = true
+					progress = true
+					typeProtos.append("static void \{m}_rehash(\{m}* h, uint64_t newCap);\n")
+					typeHelpers.append("static void \{m}_rehash(\{m}* h, uint64_t newCap) {\n    \{heapM}* old = h->heap;\n    \{heapM}* nh = \{heapM}_alloc(newCap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = ob->key;\n                nb->val = ob->val;\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    free(old);\n    h->heap = nh;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:grow") && !emittedHtOp.has("\{m}:grow") {
+					emittedHtOp["\{m}:grow"] = true
+					progress = true
+					typeProtos.append("static void \{m}_grow(\{m}* h, uint64_t need_entries);\n")
+					typeHelpers.append("static void \{m}_grow(\{m}* h, uint64_t need_entries) {\n    if (!h->heap) { if (need_entries == 0) return; uint64_t cap = 16; while (need_entries * 10 > cap * 7) cap *= 2; h->heap = \{heapM}_alloc(cap); return; }\n    if (need_entries * 10 > h->heap->capacity * 7) { uint64_t cap = h->heap->capacity * 2; while (need_entries * 10 > cap * 7) cap *= 2; \{m}_rehash(h, cap); }\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:cow") && !emittedHtOp.has("\{m}:cow") {
+					emittedHtOp["\{m}:cow"] = true
+					progress = true
+					typeProtos.append("static void \{m}_cow(\{m}* h);\n")
+					typeHelpers.append("static void \{m}_cow(\{m}* h) {\n    \{heapM}* old = h->heap;\n    uint64_t cap = old->capacity > 0 ? old->capacity : 16;\n    \{heapM}* nh = \{heapM}_alloc(cap);\n    uint64_t mask = nh->capacity - 1;\n    for (Nr_Int oi = old->first_index; oi != -1; oi = old->buckets[oi].next_idx) {\n        \{bucketM}* ob = &old->buckets[oi];\n        uint64_t idx = ob->hash & mask;\n        for (uint64_t step = 0; step < nh->capacity; step++) {\n            uint64_t pos = (idx + step) & mask;\n            \{bucketM}* nb = &nh->buckets[pos];\n            if (!nb->used) {\n                nb->used = 1;\n                nb->hash = ob->hash;\n                nb->key = \{emitRetainExpr(keyT, "ob->key")};\n                nb->val = \{emitRetainExpr(valT, "ob->val")};\n                nb->prev_idx = -1;\n                nb->next_idx = -1;\n                nh->count++;\n                if (nh->first_index == -1) { nh->first_index = (Nr_Int)pos; nh->last_index = (Nr_Int)pos; }\n                else { nh->buckets[nh->last_index].next_idx = (Nr_Int)pos; nb->prev_idx = nh->last_index; nh->last_index = (Nr_Int)pos; }\n                break;\n            }\n        }\n    }\n    if (NrxAtomicSub(&old->ref_count, 1) == 0) Nrd\{inner}(old);\n    h->heap = nh;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:uniq") && !emittedHtOp.has("\{m}:uniq") {
+					emittedHtOp["\{m}:uniq"] = true
+					progress = true
+					typeProtos.append("static inline \{m}* \{m}_uniq(\{m}* h);\n")
+					typeHelpers.append("static inline \{m}* \{m}_uniq(\{m}* h) {\n    if (h->heap && NrxAtomicLoad(&h->heap->ref_count) > 1) \{m}_cow(h);\n    return h;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:count") && !emittedHtOp.has("\{m}:count") {
+					emittedHtOp["\{m}:count"] = true
+					progress = true
+					typeProtos.append("static Nr_Int \{m}_count(\{m} h);\n")
+					typeHelpers.append("static Nr_Int \{m}_count(\{m} h) { return h.heap ? (Nr_Int)h.heap->count : 0; }\n")
+				}
+				if usedHashTableOps.has("\{m}:has") && !emittedHtOp.has("\{m}:has") {
+					emittedHtOp["\{m}:has"] = true
+					progress = true
+					typeProtos.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k);\n")
+					typeHelpers.append("static Nr_Bool \{m}_has(\{m} h, \{keyC} k) { return \{m}_find(h.heap, k) >= 0 ? 1 : 0; }\n")
+				}
+				if usedHashTableOps.has("\{m}:get") && !emittedHtOp.has("\{m}:get") {
+					emittedHtOp["\{m}:get"] = true
+					progress = true
+					typeProtos.append("static \{valC} \{m}_get(\{m} h, \{keyC} k);\n")
+					typeHelpers.append("static \{valC} \{m}_get(\{m} h, \{keyC} k) {\n    Nr_Int pos = \{m}_find(h.heap, k);\n    if (pos >= 0) return h.heap->buckets[pos].val;\n    \{valC} zero = {0};\n    return zero;\n}\n")
+				}
+				if usedHashTableOps.has("\{m}:set_impl") && !emittedHtOp.has("\{m}:set_impl") {
+					emittedHtOp["\{m}:set_impl"] = true
+					progress = true
+					typeProtos.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK);\n")
+					typeHelpers.append("static void \{m}_set_impl(\{m}* h, \{keyC} k, \{valC} v, bool retainK) {\n    \{m}_grow(h, (h->heap ? h->heap->count : 0) + 1);\n    uint64_t hash = \{m}_hash(k);\n    uint64_t mask = h->heap->capacity - 1;\n    uint64_t idx = hash & mask;\n    for (uint64_t step = 0; step < h->heap->capacity; step++) {\n        uint64_t pos = (idx + step) & mask;\n        \{bucketM}* b = &h->heap->buckets[pos];\n        if (!b->used) {\n            b->used = 1;\n            b->hash = hash;\n            b->key = retainK ? \{emitRetainExpr(keyT, "k")} : k;\n            b->val = v;\n            b->prev_idx = -1;\n            b->next_idx = -1;\n            h->heap->count++;\n            if (h->heap->first_index == -1) {\n                h->heap->first_index = (Nr_Int)pos;\n                h->heap->last_index = (Nr_Int)pos;\n            } else {\n                h->heap->buckets[h->heap->last_index].next_idx = (Nr_Int)pos;\n                b->prev_idx = h->heap->last_index;\n                h->heap->last_index = (Nr_Int)pos;\n            }\n            return;\n        }\n        if (\{m}_keq(b->key, k)) {\n")
+					if keyManaged {
+						typeHelpers.append("            if (!retainK) { \{emitReleaseStmt(keyT, "k")} }\n")
+					}
+					if valManaged {
+						typeHelpers.append("            \{emitReleaseStmt(valT, "b->val")}\n")
+					}
+					typeHelpers.append("            b->val = v;\n            return;\n        }\n    }\n}\n")
+				}
+				if usedHashTableOps.has("\{m}:mut") && !emittedHtOp.has("\{m}:mut") {
+					emittedHtOp["\{m}:mut"] = true
+					progress = true
+					typeProtos.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k);\n")
+					typeHelpers.append("static \{valC}* \{m}_mut(\{m}* h, \{keyC} k) {\n    \{m}_grow(h, (h->heap ? h->heap->count : 0) + 1);\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) { \{valC} zero = {0}; \{m}_set_impl(h, k, zero, true); pos = \{m}_find(h->heap, k); }\n    return &h->heap->buckets[pos].val;\n}\n")
+				}
+				if usedHashTableOps.has("\{m}:remove") && !emittedHtOp.has("\{m}:remove") {
+					emittedHtOp["\{m}:remove"] = true
+					progress = true
+					typeProtos.append("static void \{m}_remove(\{m}* h, \{keyC} k);\n")
+					typeHelpers.append("static void \{m}_remove(\{m}* h, \{keyC} k) {\n    if (!h->heap || \{m}_find(h->heap, k) < 0) return;\n    Nr_Int pos = \{m}_find(h->heap, k);\n    if (pos < 0) return;\n    \{bucketM}* b = &h->heap->buckets[pos];\n    if (pos == h->heap->first_index) h->heap->first_index = b->next_idx;\n    if (pos == h->heap->last_index) h->heap->last_index = b->prev_idx;\n    if (b->prev_idx != -1) h->heap->buckets[b->prev_idx].next_idx = b->next_idx;\n    if (b->next_idx != -1) h->heap->buckets[b->next_idx].prev_idx = b->prev_idx;\n")
+					if keyManaged { typeHelpers.append("    \{emitReleaseStmt(keyT, "b->key")}\n") }
+					if valManaged { typeHelpers.append("    \{emitReleaseStmt(valT, "b->val")}\n") }
+					typeHelpers.append("    memset(b, 0, sizeof(\{bucketM}));\n    b->prev_idx = -1;\n    b->next_idx = -1;\n    h->heap->count--;\n    \{m}_repair(h->heap, pos);\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:clear") && !emittedHtOp.has("\{m}:clear") {
+					emittedHtOp["\{m}:clear"] = true
+					progress = true
+					typeProtos.append("static void \{m}_clear(\{m}* h);\n")
+					typeHelpers.append("static void \{m}_clear(\{m}* h) {\n    if (!h->heap || h->heap->count == 0) return;\n    for (Nr_Int i = h->heap->first_index; i != -1; ) {\n        Nr_Int next = h->heap->buckets[i].next_idx;\n")
+					if keyManaged { typeHelpers.append("        \{emitReleaseStmt(keyT, "h->heap->buckets[i].key")}\n") }
+					if valManaged { typeHelpers.append("        \{emitReleaseStmt(valT, "h->heap->buckets[i].val")}\n") }
+					typeHelpers.append("        memset(&h->heap->buckets[i], 0, sizeof(\{bucketM}));\n        h->heap->buckets[i].prev_idx = -1;\n        h->heap->buckets[i].next_idx = -1;\n        i = next;\n    }\n    h->heap->count = 0;\n    h->heap->first_index = -1;\n    h->heap->last_index = -1;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:keys") && !emittedHtOp.has("\{m}:keys") {
+					emittedHtOp["\{m}:keys"] = true
+					progress = true
+					var keysArrM = "NrA\{encodeTypeInner(keyT)}"
+					ensureArrayType(keysArrM, keyT)
+					_markArrayOp(keysArrM, "alloc")
+					var keysHeapM = "NrxHeap\{innerDeclName(keysArrM)}"
+					typeProtos.append("static \{keysArrM} \{m}_keys(\{m} h);\n")
+					typeHelpers.append("static \{keysArrM} \{m}_keys(\{m} h) {\n    \{keysArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{keysHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(keyT, "h.heap->buckets[i].key")};\n    }\n    return res;\n}\n\n")
+				}
+				if usedHashTableOps.has("\{m}:values") && !emittedHtOp.has("\{m}:values") {
+					emittedHtOp["\{m}:values"] = true
+					progress = true
+					var valsArrM = "NrA\{encodeTypeInner(valT)}"
+					ensureArrayType(valsArrM, valT)
+					_markArrayOp(valsArrM, "alloc")
+					var valsHeapM = "NrxHeap\{innerDeclName(valsArrM)}"
+					typeProtos.append("static \{valsArrM} \{m}_values(\{m} h);\n")
+					typeHelpers.append("static \{valsArrM} \{m}_values(\{m} h) {\n    \{valsArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{valsHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(valT, "h.heap->buckets[i].val")};\n    }\n    return res;\n}\n\n")
+				}
 			}
 		}
 	}
@@ -2860,7 +3203,6 @@ class _CGen {
 		if classNeedsVTable(m) {
 			var vt = collectVTableMethods(m)
 			var vtMethods = vt.methods
-			var vtOwners = vt.owners
 			outDecls.append("typedef struct NryVt_\{m} {\n")
 			for vfn in vtMethods {
 				outDecls.append("    \{buildFuncReturnCType(vfn)} (*\{vfn.name})(void*")
@@ -2871,19 +3213,6 @@ class _CGen {
 			}
 			if vtMethods.count == 0 { outDecls.append("    char _dummy;\n") }
 			outDecls.append("} NryVt_\{m};\n\n")
-			outDecls.append("static const NryVt_\{m} NryVtable_\{m} = {\n")
-			var k = 0
-			while k < vtMethods.count {
-				var vfn = vtMethods[k]
-				var fnTarget = "Nrm\{innerDeclName(vtOwners[k])}_\{vfn.name}"
-				outDecls.append("    (\{buildFuncReturnCType(vfn)}(*)(void*")
-				for p in vfn.params {
-					outDecls.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
-				}
-				outDecls.append("))\{fnTarget},\n")
-				k += 1
-			}
-			outDecls.append("};\n\n")
 		}
 
 		var cr CreateDecl? = null
@@ -3027,6 +3356,7 @@ class _CGen {
 				outFuncs.append("    _obj->_call = (void*)Nrm\{inner}_call;\n")
 			} else if classNeedsVTable(m) {
 				var root = findRootBaseClass(m)
+				ensureClassVtable(m)
 				outFuncs.append("    ((\{root}*)_obj)->_vtable = &NryVtable_\{m};\n")
 			}
 			if crThrows {
@@ -3062,7 +3392,7 @@ class _CGen {
 	}
 
 	func emitParamRetains(params [FuncParam], buf _StringBuf) {
-		varDeclTypes = globalVarTypes
+		varDeclTypes = [:]
 		stackAllocDestroyFns = [:]
 		for p in params {
 			var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
@@ -3222,7 +3552,7 @@ class _CGen {
 				outFuncs.append("\{sig} {\n    (void)Nr_self;\n")
 				curFuncRetType = retT
 				curCanThrow = prop.getterCanThrow
-				varDeclTypes = globalVarTypes
+				varDeclTypes = [:]
 				stackAllocDestroyFns = [:]
 				emitBlockContents(gb, outFuncs, 1)
 				outFuncs.append("}\n\n")
@@ -3243,7 +3573,7 @@ class _CGen {
 				}
 				curFuncRetType = retT
 				curCanThrow = prop.setterCanThrow
-				varDeclTypes = globalVarTypes
+				varDeclTypes = [:]
 				stackAllocDestroyFns = [:]
 				if pt != null {
 					varDeclTypes["Nr_value"] = pt
@@ -3603,6 +3933,7 @@ class _CGen {
 					buf.append("((NrxObject*)&\{stkVar})->destroy_fn = Nrd\{inner};\n")
 					if classNeedsVTable(clsM) {
 						var root = findRootBaseClass(clsM)
+						ensureClassVtable(clsM)
 						appendIndent(buf, indent)
 						buf.append("((\{root}*)&\{stkVar})->_vtable = &NryVtable_\{clsM};\n")
 					}
@@ -3700,6 +4031,7 @@ class _CGen {
 				var sub = stmt.target
 				var tt = sub.target.type
 				if isStringType(tt) {
+					feat.usesStringEdit = true
 					var idx = emitExprWithPreStmts(sub.index, buf, indent)
 					var rhs = emitExprWithPreStmts(stmt.value, buf, indent)
 					var tgt = emitMutLValueExpr(sub.target)
@@ -3711,6 +4043,8 @@ class _CGen {
 				var arrInfo = getArrayTypeInfo(tt)
 				if arrInfo.ok {
 					var arrM = cType(tt)
+					_markArrayOp(arrM, "set")
+					if !stmt.isUniqueTarget { _markArrayOp(arrM, "uniq") }
 					var idx = emitExprWithPreStmts(sub.index, buf, indent)
 					var rhs = emitExprWithPreStmts(stmt.value, buf, indent)
 					rhs = wrapAssignValue(arrInfo.elem, stmt.value, rhs)
@@ -3723,6 +4057,8 @@ class _CGen {
 				var htInfo = getHashTableTypeInfo(tt)
 				if htInfo.ok {
 					var htM = cType(tt)
+					_markHashTableOp(htM, "set_impl")
+					if !stmt.isUniqueTarget { _markHashTableOp(htM, "uniq") }
 					var key = emitExprWithPreStmts(sub.index, buf, indent)
 					key = wrapAssignValue(htInfo.key, sub.index, key)
 					var rhs = emitExprWithPreStmts(stmt.value, buf, indent)
@@ -3833,6 +4169,7 @@ class _CGen {
 						if p > 0 { buf.append(" || ") }
 						var pat = emitExpr(sc.patterns[p])
 						if tgtIsStr {
+							feat.usesStringEdit = true
 							buf.append("NrxStringEq(\{tgtVar}, \{pat})")
 						} else {
 							buf.append("(\{tgtVar} == \{pat})")
@@ -3885,6 +4222,7 @@ class _CGen {
 				var lenVar = nextTmp()
 				var idxVar = nextTmp()
 				var arrM = cType(stmt.iterable.type)
+				_markArrayOp(arrM, "count")
 				appendIndent(buf, indent)
 				buf.append("\{arrM} \{arrVar} = \{itVal};\n")
 				appendIndent(buf, indent)
@@ -3922,6 +4260,7 @@ class _CGen {
 					appendIndent(buf, indent + 1)
 					buf.append("Nr_\{stmt.varName}.Nr_value = \{if isManagedType(htValT): emitRetainExpr(htValT, vExpr) else: vExpr};\n")
 				} else {
+					feat.usesRange = true
 					var rngVar = nextTmp()
 					appendIndent(buf, indent)
 					buf.append("NrxRange \{rngVar} = \{itVal};\n")
@@ -4194,6 +4533,13 @@ class _CGen {
 			var tt = n.target.type
 			if isArrayType(tt) || isHashTableType(tt) {
 				var containerM = cType(tt)
+				if isArrayType(tt) {
+					_markArrayOp(containerM, "mut")
+					if !n.isUniqueTarget { _markArrayOp(containerM, "uniq") }
+				} else {
+					_markHashTableOp(containerM, "mut")
+					if !n.isUniqueTarget { _markHashTableOp(containerM, "uniq") }
+				}
 				var tgt = emitMutLValueExpr(n.target)
 				var idx = emitExpr(n.index)
 				var tgtPtr = if n.isUniqueTarget: "&(\{tgt})" else: "\{containerM}_uniq(&(\{tgt}))"
@@ -4272,6 +4618,8 @@ class _CGen {
 		}
 		if isFlagsType(targetType) && valNode.type != null && isArrayType(valNode.type) {
 			var arrM = cType(valNode.type)
+			_markArrayOp(arrM, "count")
+			_markArrayOp(arrM, "get")
 			var flC = cType(targetType)
 			var hName = "NryFlagsFromArr_\{arrM}_\{flC}"
 			if !emittedFlagsHelpers.has(hName) {
@@ -4284,6 +4632,7 @@ class _CGen {
 		if isInterfaceType(targetType) && valNode.type != null && !isInterfaceType(valNode.type) {
 			var im = resolveOwnerMangled(targetType)
 			var cm = resolveClassMangledFromType(valNode.type, curModulePath)
+			ensureIfaceVtable(cm, im)
 			return "((\{im}){ .self = (void*)(\{valExpr}), .vtable = &NryIfaceVt_\{cm}_\{im} })"
 		}
 		if targetType is OptionalType && !isStrongRefType((targetType as OptionalType).inner) {
@@ -4349,15 +4698,19 @@ class _CGen {
 				return (code: emitExpr(part), owned: o)
 			}
 			if s == "Bool" {
+				feat.usesStringEdit = true
 				return (code: "NrxStringFromBool(\{emitExpr(part)})", owned: false)
 			}
 			if s == "Null" {
+				feat.usesStringEdit = true
 				return (code: "NrxStringFromNull(\{emitExpr(part)})", owned: false)
 			}
 			if s == "Float" || s == "Float32" || s == "Float64" {
+				feat.usesStringEdit = true
 				return (code: "NrxStringFromFloat((Nr_Float)\{emitExpr(part)})", owned: true)
 			}
 		}
+		feat.usesString = true
 		return (code: "NrxStringFromInt((Nr_Int)\{emitExpr(part)})", owned: true)
 	}
 
@@ -4380,8 +4733,10 @@ class _CGen {
 	func emitExpr(expr Node?) String {
 		if expr == null { return "0" }
 		if expr is NullLiteral { return "NULL" } else if expr is BoolLiteral { return if expr.value: "1" else: "0" } else if expr is ByteLiteral { return "\{expr.value as Int}" } else if expr is IntLiteral { return "\{expr.value}LL" } else if expr is FloatLiteral { return formatFloatLit(expr.value) } else if expr is StringLiteral {
+			feat.usesString = true
 			return "NrxConstString(\{escapeCString(expr.value)}, \{expr.value.count}ULL)"
 		} else if expr is StringInterp {
+			feat.usesString = true
 			if expr.parts.count == 0 { return "NrxConstString(\"\", 0ULL)" }
 			var p0 = emitExprToString(expr.parts[0])
 			var cur = p0.code
@@ -4419,6 +4774,7 @@ class _CGen {
 				return "((\{arrM}){ .heap = NULL })"
 			}
 			var heapM = "NrxHeap\{innerDeclName(arrM)}"
+			_markArrayOp(arrM, "alloc")
 			var hName = "NryMkarr_\{nextTmp()}"
 			var proto = "static \{arrM} \{hName}("
 			var i = 0
@@ -4471,6 +4827,7 @@ class _CGen {
 			extraProtos.append("\{proto};\n")
 
 			extraHelpers.append("\{proto} {\n    \{htM} h = { NULL };\n")
+			_markHashTableOp(htM, "set_impl")
 			i = 0
 			while i < expr.entries.count {
 				extraHelpers.append("    \{htM}_set_impl(&h, k\{i}, v\{i}, false);\n")
@@ -4626,21 +4983,25 @@ class _CGen {
 			return "(\{opStr}\{emitExpr(expr.expr)})"
 		} else if expr is BinOp {
 			if expr.op == Op.rangeExclusive || expr.op == Op.rangeInclusive {
+				feat.usesRange = true
 				var incFlag = if expr.op == Op.rangeInclusive: "1" else: "0"
 				return "((NrxRange){ .start = (Nr_Int)(\{emitExpr(expr.left)}), .end = (Nr_Int)(\{emitExpr(expr.right)}), .inclusive = \{incFlag} })"
 			}
 			if (expr.op == Op.equal || expr.op == Op.notEqual) && isStringType(expr.left.type) && isStringType(expr.right.type) {
+				feat.usesStringEdit = true
 				var eq = "NrxStringEq(\{emitExpr(expr.left)}, \{emitExpr(expr.right)})"
 				return if expr.op == Op.notEqual: "(!\{eq})" else: eq
 			}
 			if expr.op == Op.equal || expr.op == Op.notEqual {
 				if expr.weakLockVar.count > 0 {
+					feat.usesWeakRef = true
 					var weakSide Node = if expr.right is NullLiteral: expr.left else: expr.right
 					var cT = cType(expr.weakLockType)
 					var cmp = if expr.op == Op.equal: "==" else: "!="
 					return "((Nry\{expr.weakLockVar} = (\{cT})NrxWeakLock(\{emitExpr(weakSide)})) \{cmp} NULL)"
 				}
 				if (expr.right is NullLiteral && isWeakRefType(expr.left.type)) || (expr.left is NullLiteral && isWeakRefType(expr.right.type)) {
+					feat.usesWeakRef = true
 					var weakSide Node = if expr.right is NullLiteral: expr.left else: expr.right
 					var alive = "NrxWeakIsAlive(\{emitExpr(weakSide)})"
 					return if expr.op == Op.equal: "(!\{alive})" else: alive
@@ -4718,7 +5079,11 @@ class _CGen {
 			var mc = tryExtractModuleChain(expr.target)
 			if mc.ok {
 				if mc.items.count == 1 && mc.items[0] == "AsyncIO" && expr.member == "maxConcurrency" {
+					feat.usesAsync = true
 					return "Nrm_AsyncIO_maxConcurrency()"
+				}
+				if mc.items.count > 0 && (mc.items[0] == "TaskScheduler" || mc.items[0] == "AsyncIO") {
+					feat.usesAsync = true
 				}
 				return mangleSymbol(mc.items, expr.member)
 			}
@@ -4734,7 +5099,10 @@ class _CGen {
 				if expr.target is ID && mtBase is UnitType {
 					var tName = (mtBase as UnitType).symbol
 					if tName == "Thread" {
-						if expr.member == "maxConcurrency" { return "Nrm_Thread_maxConcurrency()" }
+						if expr.member == "maxConcurrency" {
+							feat.usesConcurrency = true
+							return "Nrm_Thread_maxConcurrency()"
+						}
 					}
 					if tName == "Int" {
 						if expr.member == "minValue" { return "INT64_MIN" }
@@ -4774,9 +5142,11 @@ class _CGen {
 					var sKey = "\{tName}::\{expr.member}"
 					if enumMemberToFull.has(sKey) { return enumMemberToFull[sKey] }
 					if tName == "TaskStatus" {
+						feat.usesTaskStatus = true
 						return "Nr_TaskStatus_\{expr.member}"
 					}
 					if tName == "MirrorTypeKind" {
+						feat.usesReflection = true
 						return "Nr_MirrorTypeKind_\{expr.member}"
 					}
 				}
@@ -4790,24 +5160,45 @@ class _CGen {
 			}
 			var tt = expr.target.type
 			if isStringType(tt) && expr.member == "count" {
+				feat.usesString = true
 				return "NrxStringCount(\{emitExpr(expr.target)})"
 			}
 			if isArrayType(tt) {
 				var arrM = cType(tt)
-				if expr.member == "count" { return "\{arrM}_count(\{emitExpr(expr.target)})" }
-				if expr.member == "first" { return "\{arrM}_first(\{emitExpr(expr.target)})" }
-				if expr.member == "last" { return "\{arrM}_last(\{emitExpr(expr.target)})" }
+				if expr.member == "count" {
+					_markArrayOp(arrM, "count")
+					return "\{arrM}_count(\{emitExpr(expr.target)})"
+				}
+				if expr.member == "first" {
+					_markArrayOp(arrM, "first")
+					return "\{arrM}_first(\{emitExpr(expr.target)})"
+				}
+				if expr.member == "last" {
+					_markArrayOp(arrM, "last")
+					return "\{arrM}_last(\{emitExpr(expr.target)})"
+				}
 			}
 			if isHashTableType(tt) {
 				var htM = cType(tt)
-				if expr.member == "count" { return "\{htM}_count(\{emitExpr(expr.target)})" }
-				if expr.member == "keys" { return "\{htM}_keys(\{emitExpr(expr.target)})" }
-				if expr.member == "values" { return "\{htM}_values(\{emitExpr(expr.target)})" }
+				if expr.member == "count" {
+					_markHashTableOp(htM, "count")
+					return "\{htM}_count(\{emitExpr(expr.target)})"
+				}
+				if expr.member == "keys" {
+					_markHashTableOp(htM, "keys")
+					return "\{htM}_keys(\{emitExpr(expr.target)})"
+				}
+				if expr.member == "values" {
+					_markHashTableOp(htM, "values")
+					return "\{htM}_values(\{emitExpr(expr.target)})"
+				}
 			}
 			if isWeakRefType(tt) && expr.member == "value" {
+				feat.usesWeakRef = true
 				return "((\{cType(expr.type)})NrxWeakLock(\{emitExpr(expr.target)}))"
 			}
 			if isFlagsType(tt) && expr.member == "count" {
+				feat.usesFlags = true
 				var fl = getFlagsTypeInfo(tt)
 				var stC = cType(fl.storageType)
 				var countFn = "NrxFlagsCount64"
@@ -4928,13 +5319,18 @@ class _CGen {
 		} else if expr is Call { return emitCall(expr) } else if expr is Subscript {
 			var tt = expr.target.type
 			if isArrayType(tt) {
-				return "\{cType(tt)}_get(\{emitExpr(expr.target)}, \{emitExpr(expr.index)})"
+				var arrM = cType(tt)
+				_markArrayOp(arrM, "get")
+				return "\{arrM}_get(\{emitExpr(expr.target)}, \{emitExpr(expr.index)})"
 			}
 			if isStringType(tt) {
+				feat.usesStringEdit = true
 				return "NrxStringGet(\{emitExpr(expr.target)}, \{emitExpr(expr.index)})"
 			}
 			if isHashTableType(tt) {
-				return "\{cType(tt)}_get(\{emitExpr(expr.target)}, \{emitExpr(expr.index)})"
+				var htM = cType(tt)
+				_markHashTableOp(htM, "get")
+				return "\{htM}_get(\{emitExpr(expr.target)}, \{emitExpr(expr.index)})"
 			}
 			return "(\{emitExpr(expr.target)}[\{emitExpr(expr.index)}])"
 		} else if expr is If {
@@ -4963,7 +5359,10 @@ class _CGen {
 					while p < sc.patterns.count {
 						if p > 0 { extraHelpers.append(" || ") }
 						var pat = emitExpr(sc.patterns[p])
-						if tgtIsStr { extraHelpers.append("NrxStringEq(_tgt, \{pat})") }
+						if tgtIsStr {
+							feat.usesStringEdit = true
+							extraHelpers.append("NrxStringEq(_tgt, \{pat})")
+						}
 						else { extraHelpers.append("(_tgt == \{pat})") }
 						p += 1
 					}
@@ -5067,18 +5466,26 @@ class _CGen {
 	}
 
 	func emitArrMutHelper(arrM String, target Node, tt Type?, fnSuffix String, opts _MutHelperOptions) String {
+		if fnSuffix == "_append" { _markArrayOp(arrM, "append") }
+		else if fnSuffix == "_insert" { _markArrayOp(arrM, "insert") }
+		else if fnSuffix == "_remove" { _markArrayOp(arrM, "remove") }
+		else if fnSuffix == "_clear" { _markArrayOp(arrM, "clear") }
+		else if fnSuffix == "_reverse" { _markArrayOp(arrM, "reverse") }
 		var commaCall = if opts.callArgs.count > 0: ", \{opts.callArgs}" else: ""
 		var commaPass = if opts.extraArgsPass.count > 0: ", \{opts.extraArgsPass}" else: ""
 		if isSubscriptBasedLValue(target) {
+			if !opts.isUnique { _markArrayOp(arrM, "uniq") }
 			var lv = emitMutLValueExpr(target)
 			var ptr = if opts.isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
 			return "\{arrM}\{fnSuffix}(\{ptr}\{commaCall})"
 		}
 		if isAddressableLValue(target) {
+			if !opts.isUnique { _markArrayOp(arrM, "uniq") }
 			var lv = emitLValue(target)
 			var ptr = if opts.isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
 			return "\{arrM}\{fnSuffix}(\{ptr}\{commaCall})"
 		}
+		_markArrayOp(arrM, "uniq")
 		var hName = "NryArrMut_\{nextTmp()}"
 		var sig = "static void \{hName}(\{arrM} a\{opts.extraParamsDecl})"
 		extraProtos.append("\{sig};\n")
@@ -5090,6 +5497,7 @@ class _CGen {
 	}
 
 	func emitStringMutHelper(fnBase String, target Node, opts _MutHelperOptions) String {
+		feat.usesStringEdit = true
 		var fnName = if opts.isUnique: "\{fnBase}Unique" else: fnBase
 		var commaCall = if opts.callArgs.count > 0: ", \{opts.callArgs}" else: ""
 		var commaPass = if opts.extraArgsPass.count > 0: ", \{opts.extraArgsPass}" else: ""
@@ -5109,7 +5517,7 @@ class _CGen {
 		if arg is ID {
 			var fnId = arg as ID
 			var rawFn = "Nr_\{fnId.symbol}"
-			if !fnId.isGenerated && !varDeclTypes.has(rawFn) && !rawCTemps.has(fnId.symbol) && !foreignSyms.has(fnId.symbol) {
+			if !fnId.isGenerated && !varDeclTypes.has(rawFn) && !globalVarTypes.has(rawFn) && !rawCTemps.has(fnId.symbol) && !foreignSyms.has(fnId.symbol) {
 				return true
 			}
 		}
@@ -5117,6 +5525,7 @@ class _CGen {
 	}
 
 	func ensureArrayCopyHelper(arrM String, elemT Type?) String {
+		_markArrayOp(arrM, "alloc")
 		var hName = "NryArrCopy_\{arrM}"
 		if !emittedFlagsHelpers.has(hName) {
 			emittedFlagsHelpers[hName] = true
@@ -5141,6 +5550,7 @@ class _CGen {
 			var qsName = "NryArrQSortDef_\{arrM}"
 			if !emittedFlagsHelpers.has(qsName) {
 				emittedFlagsHelpers[qsName] = true
+				if isStringType(elemT) { feat.usesStringEdit = true }
 				var ltLeft = if isStringType(elemT): "NrxStringCompare(items[i], pivot) < 0" else: "(items[i] < pivot)"
 				var ltRight = if isStringType(elemT): "NrxStringCompare(pivot, items[j]) < 0" else: "(pivot < items[j])"
 				extraProtos.append("static void \{qsName}(\{elemC}* items, Nr_Int lo, Nr_Int hi);\n")
@@ -5172,6 +5582,7 @@ class _CGen {
 
 	func emitCall(c Call) String {
 		if c.callee is ID && c.callee.symbol == "print" && c.args.count == 0 {
+			feat.usesString = true
 			return "Nr_print(NrxConstString(\"\", 0ULL))"
 		}
 		# 2. base(...) constructor call
@@ -5222,6 +5633,7 @@ class _CGen {
 					return "(&(\{emitLValue(c.args[0])}))"
 				}
 				if (ma.member == "stringToZPointer" || ma.member == "stringToPointer") && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "((uint8_t*)NrxStringCstr(\{emitExpr(c.args[0])}, (char[16]){0}))"
 				}
 				if ma.member == "bytesToPointer" && c.args.count == 1 {
@@ -5236,16 +5648,20 @@ class _CGen {
 					return "NrxCBytesPointer(\{emitExpr(c.args[0])})"
 				}
 				if ma.member == "byteBufferToPointer" && c.args.count == 1 {
+					feat.usesByteBuffer = true
 					return "NrxCBufferPointer(\{emitExpr(c.args[0])})"
 				}
 				if ma.member == "zPointerToString" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "NrxCFromCString((const uint8_t*)(\{emitExpr(c.args[0])}))"
 				}
 				if ma.member == "pointerToString" && c.args.count == 2 {
+					feat.usesStringEdit = true
 					return "NrxCToString((const uint8_t*)(\{emitExpr(c.args[0])}), \{emitExpr(c.args[1])})"
 				}
 				if ma.member == "pointerToBytes" && c.args.count == 2 {
 					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					_markArrayOp("NrA4Byte", "alloc")
 					if !emittedCToBytes {
 						emittedCToBytes = true
 						extraProtos.append("static NrA4Byte NrxCToBytes(const uint8_t* ptr, Nr_Int len);\n")
@@ -5261,6 +5677,7 @@ class _CGen {
 					return "NrxCToBytes((const uint8_t*)(\{emitExpr(c.args[0])}), \{emitExpr(c.args[1])})"
 				}
 				if ma.member == "pointerToByteBuffer" && c.args.count == 2 {
+					feat.usesByteBuffer = true
 					return "NrxCToByteBuffer((const uint8_t*)(\{emitExpr(c.args[0])}), \{emitExpr(c.args[1])})"
 				}
 				if ma.member == "DynamicLibrary" && (c.args.count == 1 || c.args.count == 2) {
@@ -5301,12 +5718,15 @@ class _CGen {
 				return "Nrn_MirrorValue(\{argExpr})"
 			}
 			if sym == "Error" {
+				feat.usesError = true
 				return "Nrn_Error(\{emitCallArgsList(c.args, false)})"
 			}
 			if sym == "ByteBuffer" {
+				feat.usesByteBuffer = true
 				return "Nrn_ByteBuffer(\{emitCallArgsList(c.args, false)})"
 			}
 			if sym == "WeakRef" {
+				feat.usesWeakRef = true
 				if c.args.count == 0 { return "((NrxWeakRef){NULL})" }
 				return "NrxWeakCreate((void*)(\{emitExpr(c.args[0])}))"
 			}
@@ -5314,6 +5734,7 @@ class _CGen {
 				return "((\{cType(c.type)})0)"
 			}
 			if sym == "Thread" && c.args.count == 1 {
+				feat.usesConcurrency = true
 				var fnT = c.args[0].type
 				var clC = cType(fnT)
 				var hName = "NryThreadTramp_\{encodeTypeInner(fnT)}"
@@ -5330,27 +5751,34 @@ class _CGen {
 				return "Nrn\{innerDeclName(atM)}(\{emitExpr(c.args[0])})"
 			}
 			if sym == "Channel" && (c.args.count == 0 || c.args.count == 1) {
+				feat.usesConcurrency = true
 				var chC = cType(c.type)
 				var chM = if chC.endsWith("*"): chC.slice(0, chC.count - 1) else: chC
 				var capArg = if c.args.count == 1: emitExpr(c.args[0]) else: "0"
 				return "Nrn\{innerDeclName(chM)}(\{capArg})"
 			}
 			if sym == "Mutex" && c.args.count == 0 {
+				feat.usesConcurrency = true
 				return "Nrn_Mutex()"
 			}
 			if sym == "ConditionVariable" && c.args.count == 0 {
+				feat.usesConcurrency = true
 				return "Nrn_ConditionVariable()"
 			}
 			if sym == "RwLock" && c.args.count == 0 {
+				feat.usesConcurrency = true
 				return "Nrn_RwLock()"
 			}
 			if sym == "Semaphore" && c.args.count == 1 {
+				feat.usesConcurrency = true
 				return "Nrn_Semaphore(\{emitExpr(c.args[0])})"
 			}
 			if sym == "WaitGroup" && c.args.count == 0 {
+				feat.usesConcurrency = true
 				return "Nrn_WaitGroup()"
 			}
 			if sym == "Barrier" && c.args.count == 1 {
+				feat.usesConcurrency = true
 				return "Nrn_Barrier(\{emitExpr(c.args[0])})"
 			}
 			if (sym == "Array" && gArgs.count == 1) || (sym == "HashTable" && gArgs.count == 2) {
@@ -5426,6 +5854,9 @@ class _CGen {
 				return "\{fnM}(\{emitCallArgsList(c.args, false, ps, hasFd)})"
 			}
 
+			if sym == "print" {
+				feat.usesString = true
+			}
 			var isForFn = foreignSyms.has(sym)
 			var isCArg = isForFn || (baseCallee.type != null && cFuncPtrCastType(baseCallee.type).count > 0)
 			var fnM = if isForFn: sym else: mangleSymbol([], sym)
@@ -5518,6 +5949,8 @@ class _CGen {
 				}
 				if baseCallee.member == "toBytes" && c.args.count == 1 {
 					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					_markArrayOp("NrA4Byte", "alloc")
+					feat.usesString = true
 					if !emittedStringToBytes {
 						emittedStringToBytes = true
 						extraProtos.append("static NrA4Byte NrxStringToBytes(Nr_String s);\n")
@@ -5535,6 +5968,7 @@ class _CGen {
 				}
 			}
 			if baseCallee.target is ID && baseCallee.target.symbol == "AsyncIO" {
+				feat.usesAsync = true
 				if baseCallee.member == "read" && c.args.count == 3 {
 					var taskPtrC = cType(c.type)
 					var taskM = if taskPtrC.endsWith("*"): taskPtrC.slice(0, taskPtrC.count - 1) else: taskPtrC
@@ -5572,9 +6006,11 @@ class _CGen {
 			}
 			if baseCallee.target is ID && baseCallee.target.symbol == "Thread" {
 				if baseCallee.member == "sleep" && c.args.count == 1 {
+					feat.usesAsync = true
 					return "NrM1x13TaskScheduler5sleep(\{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "yield" && c.args.count == 0 {
+					feat.usesConcurrency = true
 					return "Nrm_Thread_yield()"
 				}
 			}
@@ -5662,6 +6098,7 @@ class _CGen {
 			var isTaskStatic = (baseCallee.target is ID && baseCallee.target.symbol == "Task") ||
 				(baseCallee.target is GenericArgs && (baseCallee.target as GenericArgs).target is ID && ((baseCallee.target as GenericArgs).target as ID).symbol == "Task")
 			if isTaskStatic {
+				feat.usesAsync = true
 				if baseCallee.member == "sleep" && c.args.count == 1 {
 					return "NrM1x13TaskScheduler5sleep(\{emitExpr(c.args[0])})"
 				}
@@ -5677,7 +6114,7 @@ class _CGen {
 					if c.args[0] is ID {
 						var fnId = c.args[0] as ID
 						var rawFn = "Nr_\{fnId.symbol}"
-						if !fnId.isGenerated && !varDeclTypes.has(rawFn) && !rawCTemps.has(fnId.symbol) && !foreignSyms.has(fnId.symbol) {
+						if !fnId.isGenerated && !varDeclTypes.has(rawFn) && !globalVarTypes.has(rawFn) && !rawCTemps.has(fnId.symbol) && !foreignSyms.has(fnId.symbol) {
 							isDirectFn = true
 						}
 					}
@@ -5714,6 +6151,8 @@ class _CGen {
 				if (baseCallee.member == "race" || baseCallee.member == "all") && c.args.count == 1 {
 					var arrT = c.args[0].type
 					var arrM = cType(arrT)
+					_markArrayOp(arrM, "count")
+					_markArrayOp(arrM, "get")
 					var elT = getArrayTypeInfo(arrT).elem
 					var taskPtrC = cType(elT)
 					var taskM = if taskPtrC.endsWith("*"): taskPtrC.slice(0, taskPtrC.count - 1) else: taskPtrC
@@ -5760,6 +6199,9 @@ class _CGen {
 			}
 			var mc = tryExtractModuleChain(baseCallee.target)
 			if mc.ok {
+				if mc.items.count > 0 && (mc.items[0] == "TaskScheduler" || mc.items[0] == "AsyncIO") {
+					feat.usesAsync = true
+				}
 				var fnM = mangleDeclType(mc.items, baseCallee.member, gArgs)
 				if classTable.has(fnM) {
 					var hasCd = createDeclMap.has(fnM)
@@ -5873,22 +6315,29 @@ class _CGen {
 					return emitStringMutHelper("NrxStringClear", baseCallee.target, (isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
+					feat.usesStringEdit = true
 					return "NrxStringSlice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "startsWith" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "NrxStringStartsWith(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "endsWith" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "NrxStringEndsWith(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "contains" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "NrxStringContains(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "find" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "NrxStringFind(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "findAll" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					ensureArrayType("NrA3Int", UnitType("Int"))
+					_markArrayOp("NrA3Int", "append")
 					if !emittedStringFindAll {
 						emittedStringFindAll = true
 						extraProtos.append("static NrA3Int NrxStringFindAll(Nr_String s, Nr_String sub);\n")
@@ -5899,34 +6348,34 @@ class _CGen {
 						extraHelpers.append("    if (lsub <= 0 || ls < lsub) return res;\n")
 						extraHelpers.append("    const char* text = NrxStringDataPtr(&s);\n")
 						extraHelpers.append("    const char* pat = NrxStringDataPtr(&sub);\n")
-						extraHelpers.append("    Nr_Int lps_stack[256];\n")
-						extraHelpers.append("    Nr_Int* lps = lsub <= 256 ? lps_stack : (Nr_Int*)malloc((size_t)lsub * sizeof(Nr_Int));\n")
-						extraHelpers.append("    if (!lps) return res;\n")
-						extraHelpers.append("    NrxStringBuildLps(pat, lsub, lps);\n")
 						extraHelpers.append("    Nr_Int pos = 0;\n")
 						extraHelpers.append("    while (pos <= ls - lsub) {\n")
-						extraHelpers.append("        Nr_Int idx = NrxStringKmpSearch(text, ls, pos, pat, lsub, lps);\n")
+						extraHelpers.append("        Nr_Int idx = NrxStringSearch(text, ls, pos, pat, lsub);\n")
 						extraHelpers.append("        if (idx < 0) break;\n")
 						extraHelpers.append("        NrA3Int_append(&res, idx);\n")
 						extraHelpers.append("        pos = idx + lsub;\n")
 						extraHelpers.append("    }\n")
-						extraHelpers.append("    if (lps != lps_stack) free(lps);\n")
 						extraHelpers.append("    return res;\n")
 						extraHelpers.append("}\n\n")
 					}
 					return "NrxStringFindAll(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "replace" && c.args.count == 2 {
+					feat.usesStringEdit = true
 					return "NrxStringReplace(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "replaceAll" && c.args.count == 2 {
+					feat.usesStringEdit = true
 					return "NrxStringReplaceAll(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "compare" && c.args.count == 1 {
+					feat.usesStringEdit = true
 					return "NrxStringCompare(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])})"
 				}
 				if baseCallee.member == "toBytes" && c.args.count == 0 {
+					feat.usesString = true
 					ensureArrayType("NrA4Byte", UnitType("Byte"))
+					_markArrayOp("NrA4Byte", "alloc")
 					if !emittedStringToBytes {
 						emittedStringToBytes = true
 						extraProtos.append("static NrA4Byte NrxStringToBytes(Nr_String s);\n")
@@ -6136,6 +6585,7 @@ class _CGen {
 				}
 				if baseCallee.member == "findAll" && c.args.count == 1 {
 					ensureArrayType("NrA3Int", UnitType("Int"))
+					_markArrayOp("NrA3Int", "append")
 					var elemC = cType(elT)
 					var hName = "\{arrM}_findAll"
 					if !emittedFlagsHelpers.has(hName) {
@@ -6149,12 +6599,14 @@ class _CGen {
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{valExpr})"
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
+					_markArrayOp(arrM, "slice")
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "reverse" && c.args.count == 0 {
 					return emitArrMutHelper(arrM, baseCallee.target, tt, "_reverse", (isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "reversed" && c.args.count == 0 {
+					_markArrayOp(arrM, "reversed")
 					return "\{arrM}_reversed(\{emitExpr(baseCallee.target)})"
 				}
 				if baseCallee.member == "sort" && (c.args.count == 0 || c.args.count == 1) {
@@ -6205,6 +6657,7 @@ class _CGen {
 				if baseCallee.member == "map" && c.args.count == 1 {
 					var resArrT = c.type
 					var resArrM = cType(resArrT)
+					_markArrayOp(resArrM, "alloc")
 					var resInner = innerDeclName(resArrM)
 					var resHeapM = "NrxHeap\{resInner}"
 					var fnArg = c.args[0]
@@ -6229,6 +6682,7 @@ class _CGen {
 					}
 				}
 				if baseCallee.member == "filter" && c.args.count == 1 {
+					_markArrayOp(arrM, "append")
 					var fnArg = c.args[0]
 					if isDirectTopLevelFunc(fnArg) {
 						var fnE = emitExpr(fnArg)
@@ -6285,20 +6739,25 @@ class _CGen {
 				var keyT = htInfo.key
 				var htM = cType(tt)
 				if baseCallee.member == "has" && c.args.count == 1 {
+					_markHashTableOp(htM, "has")
 					return "\{htM}_has(\{emitExpr(baseCallee.target)}, \{wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))})"
 				}
 				if baseCallee.member == "remove" && c.args.count == 1 {
+					_markHashTableOp(htM, "remove")
 					var kExpr = wrapAssignValue(keyT, c.args[0], emitExpr(c.args[0]))
 					if isSubscriptBasedLValue(baseCallee.target) {
+						if !c.isUniqueTarget { _markHashTableOp(htM, "uniq") }
 						var lv = emitMutLValueExpr(baseCallee.target)
 						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
 						return "\{htM}_remove(\{ptr}, \{kExpr})"
 					}
 					if isAddressableLValue(baseCallee.target) {
+						if !c.isUniqueTarget { _markHashTableOp(htM, "uniq") }
 						var lv = emitLValue(baseCallee.target)
 						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
 						return "\{htM}_remove(\{ptr}, \{kExpr})"
 					}
+					_markHashTableOp(htM, "uniq")
 					var hName = "NryHtrem_\{nextTmp()}"
 					var kDecl = cDeclVar(keyT, "k")
 					extraProtos.append("static void \{hName}(\{htM} h, \{kDecl});\n")
@@ -6309,16 +6768,20 @@ class _CGen {
 					return "\{hName}(\{emitExpr(baseCallee.target)}, \{kExpr})"
 				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
+					_markHashTableOp(htM, "clear")
 					if isSubscriptBasedLValue(baseCallee.target) {
+						if !c.isUniqueTarget { _markHashTableOp(htM, "uniq") }
 						var lv = emitMutLValueExpr(baseCallee.target)
 						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
 						return "\{htM}_clear(\{ptr})"
 					}
 					if isAddressableLValue(baseCallee.target) {
+						if !c.isUniqueTarget { _markHashTableOp(htM, "uniq") }
 						var lv = emitLValue(baseCallee.target)
 						var ptr = if c.isUniqueTarget: "&(\{lv})" else: "\{htM}_uniq(&(\{lv}))"
 						return "\{htM}_clear(\{ptr})"
 					}
+					_markHashTableOp(htM, "uniq")
 					var hName = "NryHtclr_\{nextTmp()}"
 					extraProtos.append("static void \{hName}(\{htM} h);\n")
 					extraHelpers.append("static void \{hName}(\{htM} h) { \{htM}_clear(\{htM}_uniq(&h)); ")
@@ -6443,6 +6906,7 @@ class _CGen {
 		if arg == null { return "0" }
 		if isForeignCall && arg.type != null {
 			if isStringType(arg.type) {
+				feat.usesStringEdit = true
 				var s = emitExpr(arg)
 				return "NrxStringCstr(\{s}, (char[16]){0})"
 			}
@@ -6863,32 +7327,42 @@ class _CGen {
 		}
 	}
 
-	func _anyBufContains(bufs [String], pat String) Bool {
-		for buf in bufs {
-			if buf.count >= pat.count && buf.contains(pat) { return true }
+	func _finalizeRuntimeFeatures() {
+		if hasReflection { feat.usesReflection = true }
+		if feat.usesAsync {
+			feat.usesConcurrency = true
+			feat.usesTaskStatus = true
+			feat.usesByteBuffer = true
+			feat.usesError = true
+			feat.usesAny = true
 		}
-		return false
-	}
-
-	func _detectRuntimeFeaturesFromBuffers(bufs [String]) CRuntimeFeatures {
-		var f = CRuntimeFeatures()
-		f.usesReflection = hasReflection || _anyBufContains(bufs, "NrxReflect") || _anyBufContains(bufs, "Nr_Mirror") || _anyBufContains(bufs, "NrxAnyArray")
-		f.usesAsync = _anyBufContains(bufs, "NrM1x13TaskScheduler") || _anyBufContains(bufs, "NrxTaskRunUntil") || _anyBufContains(bufs, "NrxThreadPoolSubmit") || _anyBufContains(bufs, "NrxAsyncHeader") || _anyBufContains(bufs, "NrxAsyncVTable") || _anyBufContains(bufs, "Nrm_AsyncIO_")
-		f.usesConcurrency = f.usesAsync || _anyBufContains(bufs, "Nr_Thread") || _anyBufContains(bufs, "Nrn_Thread_") || _anyBufContains(bufs, "Nrm_Thread_") || _anyBufContains(bufs, "Nr_Mutex") || _anyBufContains(bufs, "Nrn_Mutex") || _anyBufContains(bufs, "Nrm_Mutex_") || _anyBufContains(bufs, "Nr_ConditionVariable") || _anyBufContains(bufs, "Nrn_ConditionVariable") || _anyBufContains(bufs, "Nrm_ConditionVariable_") || _anyBufContains(bufs, "Nr_RwLock") || _anyBufContains(bufs, "Nrn_RwLock") || _anyBufContains(bufs, "Nrm_RwLock_") || _anyBufContains(bufs, "Nr_Semaphore") || _anyBufContains(bufs, "Nrn_Semaphore") || _anyBufContains(bufs, "Nrm_Semaphore_") || _anyBufContains(bufs, "Nr_WaitGroup") || _anyBufContains(bufs, "Nrn_WaitGroup") || _anyBufContains(bufs, "Nrm_WaitGroup_") || _anyBufContains(bufs, "Nr_Barrier") || _anyBufContains(bufs, "Nrn_Barrier") || _anyBufContains(bufs, "Nrm_Barrier_") || _anyBufContains(bufs, "pthread_")
-		f.usesDynamicLib = f.usesConcurrency || _anyBufContains(bufs, "NrxDynamicLibrary") || _anyBufContains(bufs, "dlopen") || _anyBufContains(bufs, "dlsym") || _anyBufContains(bufs, "LoadLibrary")
-		f.usesTaskStatus = f.usesAsync || _anyBufContains(bufs, "Nr_TaskStatus")
-		f.usesByteBuffer = f.usesAsync || _anyBufContains(bufs, "Nr_ByteBuffer") || _anyBufContains(bufs, "Nrn_ByteBuffer") || _anyBufContains(bufs, "NrxCToByteBuffer") || _anyBufContains(bufs, "NrxCBufferPointer") || _anyBufContains(bufs, "NrxByteBuffer")
-		f.usesError = f.usesReflection || f.usesAsync || _anyBufContains(bufs, "Nr_Error") || _anyBufContains(bufs, "Nrn_Error") || _anyBufContains(bufs, "Nrti_Nr_Error")
-		f.usesAny = f.usesReflection || f.usesAsync || _anyBufContains(bufs, "Nr_Any") || _anyBufContains(bufs, "NrxAny") || _anyBufContains(bufs, "Nrra3Any") || _anyBufContains(bufs, "Nrrr3Any")
-		f.usesWeakRef = _anyBufContains(bufs, "NrxWeak")
-		f.usesFlags = _anyBufContains(bufs, "NrxFlagsCount")
-		f.usesRange = _anyBufContains(bufs, "NrxRange")
-		f.usesObject = f.usesWeakRef || f.usesError || f.usesByteBuffer || f.usesConcurrency || f.usesAsync || _anyBufContains(bufs, "NrxObject") || _anyBufContains(bufs, "NrxRetain") || _anyBufContains(bufs, "NrxRelease")
-		f.usesTypeInfo = f.usesObject || f.usesAny || f.usesReflection || f.usesError || _anyBufContains(bufs, "NrxTypeInfo") || _anyBufContains(bufs, "NrxIsSubclass")
-		f.usesStringEdit = f.usesReflection || _anyBufContains(bufs, "NrxStringSet") || _anyBufContains(bufs, "NrxStringClear") || _anyBufContains(bufs, "NrxStringAppend") || _anyBufContains(bufs, "NrxStringInsert") || _anyBufContains(bufs, "NrxStringRemove") || _anyBufContains(bufs, "NrxStringSlice") || _anyBufContains(bufs, "NrxStringStartsWith") || _anyBufContains(bufs, "NrxStringEndsWith") || _anyBufContains(bufs, "NrxStringFind") || _anyBufContains(bufs, "NrxStringContains") || _anyBufContains(bufs, "NrxStringReplace") || _anyBufContains(bufs, "NrxStringCompare") || _anyBufContains(bufs, "NrxStringEq") || _anyBufContains(bufs, "NrxStringFromFloat") || _anyBufContains(bufs, "NrxStringFromBool") || _anyBufContains(bufs, "NrxStringFromNull") || _anyBufContains(bufs, "NrxCToString") || _anyBufContains(bufs, "NrxCFromCString") || _anyBufContains(bufs, "NrxStringGet") || _anyBufContains(bufs, "NrxStringCstr") || _anyBufContains(bufs, "NrxStringCow")
-		f.usesString = f.usesStringEdit || f.usesError || f.usesReflection || f.usesAsync || _anyBufContains(bufs, "Nr_String") || _anyBufContains(bufs, "NrxString") || _anyBufContains(bufs, "NrxConstString") || _anyBufContains(bufs, "Nr_print") || _anyBufContains(bufs, "Nrra6String") || _anyBufContains(bufs, "Nrrr6String") || _anyBufContains(bufs, "NrxStringFromInt") || _anyBufContains(bufs, "NrxStringConcat2")
-		f.usesAtomics = f.usesObject || f.usesWeakRef || f.usesString || _anyBufContains(bufs, "NrxAtomic")
-		return f
+		if feat.usesConcurrency {
+			feat.usesDynamicLib = true
+			feat.usesObject = true
+		}
+		if feat.usesReflection {
+			feat.usesError = true
+			feat.usesAny = true
+			feat.usesStringEdit = true
+			feat.usesTypeInfo = true
+		}
+		if feat.usesError {
+			feat.usesObject = true
+			feat.usesStringEdit = true
+			feat.usesTypeInfo = true
+		}
+		if feat.usesWeakRef || feat.usesByteBuffer || classOrder.count > 0 || interfaceOrder.count > 0 || closureSigTypes.count > 0 || emittedDynamicLibrary {
+			feat.usesObject = true
+		}
+		if feat.usesObject || feat.usesAny {
+			feat.usesTypeInfo = true
+		}
+		if feat.usesStringEdit {
+			feat.usesString = true
+		}
+		if feat.usesObject || feat.usesWeakRef || feat.usesString {
+			feat.usesAtomics = true
+		}
 	}
 
 	func generate() String {
@@ -6896,22 +7370,12 @@ class _CGen {
 		emitEnums()
 		emitAllDeclsAndFuncs()
 		emitAllTypeDefs()
-		emitSpecializedTypesAndHelpers()
 		if hasReflection {
 			emitReflectionMetadata()
 		}
+		emitSpecializedTypesAndHelpers()
 
-		var feat = _detectRuntimeFeaturesFromBuffers([
-			outTypes.s,
-			typeProtos.s,
-			outDecls.s,
-			extraProtos.s,
-			outGlobals.s,
-			typeHelpers.s,
-			extraHelpers.s,
-			outFuncs.s,
-			outMain.s,
-		])
+		_finalizeRuntimeFeatures()
 		var preamble = emitCPreamble(feat)
 		var asyncProtos = if feat.usesConcurrency: emitAsyncProtos(targetOS) else: ""
 		var asyncHelpers = if feat.usesConcurrency: emitAsyncHelpers(targetOS) else: ""

@@ -124,22 +124,41 @@ class TypeSystem {
 	}
 
 	func extractModuleScopeForBase(baseType Type) Scope? {
-		var segs [String] = []
+		if baseType is UnitType {
+			var k = (baseType as UnitType).symbol
+			if ctx.moduleScopes.has(k) { return ctx.moduleScopes[k] }
+			return null
+		}
+		if baseType is MemberType {
+			var m1 = baseType as MemberType
+			if m1.baseType is UnitType {
+				var k2 = "\{(m1.baseType as UnitType).symbol}.\{m1.member}"
+				if ctx.moduleScopes.has(k2) { return ctx.moduleScopes[k2] }
+				return null
+			}
+		}
+		var rev [String] = []
 		var cur Type? = baseType
 		while cur != null {
 			if cur is MemberType {
 				var m = cur as MemberType
-				segs.insert(0, m.member)
+				rev.append(m.member)
 				cur = m.baseType
 			} else if cur is UnitType {
-				segs.insert(0, cur.symbol)
+				rev.append(cur.symbol)
 				break
 			} else {
 				return null
 			}
 		}
-		if segs.count == 0 { return null }
-		var key = ctx.joinModulePath(segs)
+		if rev.count == 0 { return null }
+		var key = ""
+		var i = rev.count - 1
+		while i >= 0 {
+			if key.count > 0 { key.append(".") }
+			key.append(rev[i])
+			i -= 1
+		}
 		if ctx.moduleScopes.has(key) {
 			return ctx.moduleScopes[key]
 		}

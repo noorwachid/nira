@@ -119,7 +119,40 @@ typealias _SharedLibBuildOptions = (
 	depApiHashes [String: String] = [:],
 	cachedApiHash String = "",
 	logMu Mutex? = null,
+	cCompileSem Semaphore? = null,
 )
+
+var _cCompilerCacheMu = Mutex()
+var _cachedDebugCCompiler = ""
+var _cachedReleaseCCompiler = ""
+var _cachedDebugCCompilerSet = false
+var _cachedReleaseCCompilerSet = false
+
+func _findCCompilerCached(release Bool) String {
+	_cCompilerCacheMu.lock()
+	if release && _cachedReleaseCCompilerSet {
+		var r = _cachedReleaseCCompiler
+		_cCompilerCacheMu.unlock()
+		return r
+	}
+	if !release && _cachedDebugCCompilerSet {
+		var d = _cachedDebugCCompiler
+		_cCompilerCacheMu.unlock()
+		return d
+	}
+	_cCompilerCacheMu.unlock()
+	var found = createCompiler().findCCompiler(release)
+	_cCompilerCacheMu.lock()
+	if release {
+		_cachedReleaseCCompiler = found
+		_cachedReleaseCCompilerSet = true
+	} else {
+		_cachedDebugCCompiler = found
+		_cachedDebugCCompilerSet = true
+	}
+	_cCompilerCacheMu.unlock()
+	return found
+}
 
 func _isWindowsHost() Bool {
 	return createPlatform().getOS() == "windows"
@@ -520,6 +553,8 @@ typealias _ExecBuildOptions = (
 	buildEnv BuildEnvironment? = null,
 	bytesCache [String: [Byte]] = [:],
 	extSet [String: Bool] = [:],
+	cCompileSem Semaphore? = null,
+	allowParallelParse Bool = true,
 )
 
 func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo {
@@ -912,16 +947,22 @@ class _CCompileJob {
 	}
 }
 
-func _runCCompileJobsParallel(jobs [_CCompileJob]) Bool {
+func _runOneCCompileJob(job _CCompileJob, sem Semaphore? = null) Bool {
+	if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
+		Disk.Sync.removeFile(job.preRemovePath)
+	}
+	if sem != null { sem.acquire() }
+	var code = IO.execute(job.program, job.args)
+	if sem != null { sem.release() }
+	if code != 0 { return false }
+	if job.okMessage.count > 0 { print(job.okMessage) }
+	return true
+}
+
+func _runCCompileJobsParallel(jobs [_CCompileJob], sem Semaphore? = null) Bool {
 	if jobs.count == 0 { return true }
 	if jobs.count == 1 {
-		var job = jobs[0]
-		if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
-			Disk.Sync.removeFile(job.preRemovePath)
-		}
-		if IO.execute(job.program, job.args) != 0 { return false }
-		if job.okMessage.count > 0 { print(job.okMessage) }
-		return true
+		return _runOneCCompileJob(jobs[0], sem)
 	}
 
 	var maxWorkers = createPlatform().getMaxConcurrency()
@@ -950,7 +991,9 @@ func _runCCompileJobsParallel(jobs [_CCompileJob]) Bool {
 				if job.preRemovePath.count > 0 && Disk.Sync.isFile(job.preRemovePath) {
 					Disk.Sync.removeFile(job.preRemovePath)
 				}
+				if sem != null { sem.acquire() }
 				var code = IO.execute(job.program, job.args)
+				if sem != null { sem.release() }
 				if code != 0 {
 					mu.lock()
 					failed = true
@@ -979,8 +1022,7 @@ func _makePicObjCompileJob(
 	objPath String,
 	opts _CCompileOptions
 ) _CCompileJob? {
-	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(opts.release)
+	var compiler = _findCCompilerCached(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return null
@@ -1019,8 +1061,7 @@ func _makeSharedLibLinkJob(
 	outSoPath String,
 	opts _CCompileOptions
 ) _CCompileJob? {
-	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(opts.release)
+	var compiler = _findCCompilerCached(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return null
@@ -1449,8 +1490,24 @@ func _prepareSharedLibraryPackageIncremental(
 				}
 				fi += 1
 			}
+			# Schedule largest folders first to minimize tail latency
+			var si = 0
+			while si < dirtyIndices.count {
+				var sj = si + 1
+				while sj < dirtyIndices.count {
+					var cntI = info.folderSpecs[info.folders[dirtyIndices[si]]].count
+					var cntJ = info.folderSpecs[info.folders[dirtyIndices[sj]]].count
+					if cntJ > cntI {
+						var tmp = dirtyIndices[si]
+						dirtyIndices[si] = dirtyIndices[sj]
+						dirtyIndices[sj] = tmp
+					}
+					sj += 1
+				}
+				si += 1
+			}
 			var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
-			var runFolderCodegen = (fIdx Int) -> {
+			var runFolderCodegenAndCompile = (fIdx Int) -> {
 				var folder = info.folders[fIdx]
 				var folderExtRoots [String] = []
 				for er in opts.externalRoots { folderExtRoots.append(er) }
@@ -1464,20 +1521,19 @@ func _prepareSharedLibraryPackageIncremental(
 					folderExtRoots.append("__pkg_root__")
 				}
 				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
-				var out _CCompileJob? = null
-				if _writeOutputTextFile(cPaths[fIdx], cCode) {
-					out = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug))
+				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
+					return false
 				}
-				return out
+				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug))
+				if job == null { return false }
+				return _runOneCCompileJob(job, opts.cCompileSem)
 			}
 
 			if dirtyIndices.count <= 1 {
 				for fIdx in dirtyIndices {
-					var job = runFolderCodegen(fIdx)
-					if job == null {
+					if !runFolderCodegenAndCompile(fIdx) {
 						return (ok: false, pending: null, jobs: compileJobs)
 					}
-					compileJobs.append(job)
 				}
 			} else {
 				var cgWorkers = createPlatform().getMaxConcurrency()
@@ -1499,16 +1555,12 @@ func _prepareSharedLibraryPackageIncremental(
 							}
 							cgMu.unlock()
 							if di < 0 { break }
-							var job = runFolderCodegen(di)
-							if job == null {
+							if !runFolderCodegenAndCompile(di) {
 								cgMu.lock()
 								cgFailed = true
 								cgMu.unlock()
 								break
 							}
-							cgMu.lock()
-							compileJobs.append(job)
-							cgMu.unlock()
 						}
 					})
 					cgThreads.append(th)
@@ -1731,15 +1783,15 @@ class _WaveTask {
 	}
 }
 
-func _resolvePackageDeps(
+func _prepareDepBuildGraph(
 	manifest PackageManifest,
 	searchRepos [String],
 	rctx _PkgResolveCtx
-) Bool {
+) (ok Bool, graph _DepBuildGraph) {
 	var rootCCfg = _clonePackageCConfig(rctx.cCfg)
 	var graph = _DepBuildGraph()
 	if !_collectDepBuildGraph(manifest, searchRepos, rctx, graph) {
-		return false
+		return (ok: false, graph: graph)
 	}
 	var nodes = graph.nodes
 	var nodeById = graph.nodeById
@@ -1784,15 +1836,52 @@ func _resolvePackageDeps(
 		}
 		rctx.fileBytesCache = _preloadSourceBytes(preloadSpecs, rctx.fileBytesCache)
 	}
+	return (ok: true, graph: graph)
+}
 
+func _executeDepBuildGraph(
+	graph _DepBuildGraph,
+	rctx _PkgResolveCtx,
+	sharedSem Semaphore? = null
+) Bool {
+	var nodes = graph.nodes
+	var nodeById = graph.nodeById
 	if nodes.count == 0 { return true }
 
 	var pendingDeps [Int] = []
 	var dependents [[Int]] = []
+	var isCleanNode [Bool] = []
+	var compiled [Bool] = []
+	var linked [Bool] = []
+	var pendingCSlots [_PendingCBuild?] = []
+	var pendingSSlots [_PendingSharedBuild?] = []
+	var headerOnlyFlags [Bool] = []
+	var outLatestTsSlots [Int] = []
+	var outApiHashSlots [String] = []
 	var ni = 0
 	while ni < nodes.count {
 		pendingDeps.append(0)
 		dependents.append([])
+		var node = nodes[ni]
+		var dm = node.depManifest
+		var clean = false
+		if rctx.allowPrebuilt {
+			if dm.pkgType == "c" && dm.c.sources.count > 0 {
+				var cArchiveOut = "\{rctx.libDir}/lib\{dm.output}.a"
+				clean = !Disk.Sync.isFile(cArchiveOut)
+			} else if node.depSpecs.count > 0 && (dm.pkgType == "library" || dm.pkgType == "shared") {
+				var depSoOut = "\{rctx.libDir}/lib\{dm.output}\{_sharedLibExt()}"
+				clean = !Disk.Sync.isFile(depSoOut)
+			}
+		}
+		isCleanNode.append(clean)
+		compiled.append(false)
+		linked.append(false)
+		pendingCSlots.append(null)
+		pendingSSlots.append(null)
+		headerOnlyFlags.append(false)
+		outLatestTsSlots.append(0)
+		outApiHashSlots.append("")
 		ni += 1
 	}
 	ni = 0
@@ -1811,13 +1900,67 @@ func _resolvePackageDeps(
 		ni += 1
 	}
 
-	var readyQueue [Int] = []
+	var compileReadyQueue [Int] = []
+	var linkReadyQueue [Int] = []
 	ni = 0
 	while ni < nodes.count {
-		if pendingDeps[ni] == 0 {
-			readyQueue.append(ni)
+		if pendingDeps[ni] == 0 || isCleanNode[ni] {
+			compileReadyQueue.append(ni)
 		}
 		ni += 1
+	}
+
+	var maxWorkers = createPlatform().getMaxConcurrency()
+	if maxWorkers < 1 { maxWorkers = 1 }
+	if maxWorkers > nodes.count { maxWorkers = nodes.count }
+	var cCompileSem = if sharedSem != null: sharedSem else: Semaphore(maxWorkers)
+
+	# Compute critical-path priority weights (longest downstream chain + own work weight)
+	var critWeight [Int] = []
+	ni = 0
+	while ni < nodes.count {
+		var selfWork = nodes[ni].depSpecs.count * 4 + nodes[ni].depManifest.c.sources.count * 3 + 10
+		critWeight.append(selfWork)
+		ni += 1
+	}
+	var relaxPass = 0
+	while relaxPass < nodes.count {
+		var changed = false
+		ni = nodes.count - 1
+		while ni >= 0 {
+			var selfWork = nodes[ni].depSpecs.count * 4 + nodes[ni].depManifest.c.sources.count * 3 + 10
+			var bestDown = 0
+			for dIdx in dependents[ni] {
+				if critWeight[dIdx] > bestDown {
+					bestDown = critWeight[dIdx]
+				}
+			}
+			var cand = selfWork + bestDown + dependents[ni].count * 4
+			if cand > critWeight[ni] {
+				critWeight[ni] = cand
+				changed = true
+			}
+			ni -= 1
+		}
+		if !changed { break }
+		relaxPass += 1
+	}
+
+	var popBestCompile = () -> {
+		var bestPos = 0
+		var bestW = critWeight[compileReadyQueue[0]]
+		var qi = 1
+		while qi < compileReadyQueue.count {
+			var w = critWeight[compileReadyQueue[qi]]
+			if w > bestW {
+				bestW = w
+				bestPos = qi
+			}
+			qi += 1
+		}
+		var picked = compileReadyQueue[bestPos]
+		compileReadyQueue.remove(bestPos)
+		return picked
 	}
 
 	var dagMu = Mutex()
@@ -1827,12 +1970,12 @@ func _resolvePackageDeps(
 	var finishedCount = 0
 	var dagFailed = false
 
-	var runDagNode = (nodeIdx Int, curDepApiHashes [String: String]) -> {
+	var compileDagNode = (nodeIdx Int, curDepApiHashes [String: String], forceDirty Bool) -> {
 		var node = nodes[nodeIdx]
 		var depId = node.depId
 		var depManifest = node.depManifest
 		var checkedCache = _loadPackageCheckedCache(rctx.cacheDir, depManifest.id)
-		var anyChildApiChanged = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies) || !checkedCache.valid
+		var anyChildApiChanged = forceDirty || !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies) || !checkedCache.valid
 		if !anyChildApiChanged {
 			for childDep in depManifest.dependencies {
 				var curH = if curDepApiHashes.has(childDep): curDepApiHashes[childDep] else: ""
@@ -1845,7 +1988,6 @@ func _resolvePackageDeps(
 
 		var outApiHash = ""
 		var outLatestTs = 0
-		var outRebuilt = false
 		var hasHeaderOnly = false
 		var pendingC _PendingCBuild? = null
 		var pendingS _PendingSharedBuild? = null
@@ -1857,29 +1999,13 @@ func _resolvePackageDeps(
 					return false
 				}
 				var pc = prepC.pending
-				pc.depApiHashes = curDepApiHashes
 				if pc.needArchive {
 					logMu.lock()
 					print("Building C library: \{pc.cArchiveOut}")
 					logMu.unlock()
 				}
-				if !_runCCompileJobsParallel(prepC.jobs) {
+				if !_runCCompileJobsParallel(prepC.jobs, cCompileSem) {
 					return false
-				}
-				if pc.needArchive {
-					dagMu.lock()
-					if !libDirEnsured {
-						_ensureDirRecursive(rctx.libDir)
-						libDirEnsured = true
-					}
-					dagMu.unlock()
-					var arArgs [String] = ["rcs", pc.cArchiveOut]
-					for o in pc.cObjs { arArgs.append(o) }
-					var preRm = if pc.archiveExists: pc.cArchiveOut else: ""
-					if !_runCCompileJobsParallel([_CCompileJob("ar", arArgs, preRm, "")]) {
-						return false
-					}
-					outRebuilt = true
 				}
 				pendingC = pc
 				outLatestTs = pc.latestTs
@@ -1913,14 +2039,76 @@ func _resolvePackageDeps(
 				depApiHashes: curDepApiHashes,
 				cachedApiHash: checkedCache.apiHash,
 				logMu: logMu,
+				cCompileSem: cCompileSem,
 			))
 			if !prepShared.ok || prepShared.pending == null {
 				return false
 			}
 			var ps = prepShared.pending
-			if !_runCCompileJobsParallel(prepShared.jobs) {
+			if !_runCCompileJobsParallel(prepShared.jobs, cCompileSem) {
 				return false
 			}
+			pendingS = ps
+			outApiHash = ps.apiHash
+		}
+
+		dagMu.lock()
+		pendingCSlots[nodeIdx] = pendingC
+		pendingSSlots[nodeIdx] = pendingS
+		headerOnlyFlags[nodeIdx] = hasHeaderOnly
+		outLatestTsSlots[nodeIdx] = outLatestTs
+		outApiHashSlots[nodeIdx] = outApiHash
+		compiled[nodeIdx] = true
+		if pendingDeps[nodeIdx] == 0 {
+			linkReadyQueue.append(nodeIdx)
+			dagCv.broadcast()
+		}
+		dagMu.unlock()
+		return true
+	}
+
+	var linkDagNode = (nodeIdx Int) -> {
+		var node = nodes[nodeIdx]
+		var depId = node.depId
+		var depManifest = node.depManifest
+
+		dagMu.lock()
+		var pendingC = pendingCSlots[nodeIdx]
+		var pendingS = pendingSSlots[nodeIdx]
+		var hasHeaderOnly = headerOnlyFlags[nodeIdx]
+		var outLatestTs = outLatestTsSlots[nodeIdx]
+		var outApiHash = outApiHashSlots[nodeIdx]
+		var curDepApiHashes [String: String] = [:]
+		for childDep in depManifest.dependencies {
+			if rctx.pkgApiHashes.has(childDep) {
+				curDepApiHashes[childDep] = rctx.pkgApiHashes[childDep]
+			}
+		}
+		dagMu.unlock()
+
+		var outRebuilt = false
+		if pendingC != null {
+			var pc = pendingC
+			pc.depApiHashes = curDepApiHashes
+			if pc.needArchive {
+				dagMu.lock()
+				if !libDirEnsured {
+					_ensureDirRecursive(rctx.libDir)
+					libDirEnsured = true
+				}
+				dagMu.unlock()
+				var arArgs [String] = ["rcs", pc.cArchiveOut]
+				for o in pc.cObjs { arArgs.append(o) }
+				var preRm = if pc.archiveExists: pc.cArchiveOut else: ""
+				if !_runCCompileJobsParallel([_CCompileJob("ar", arArgs, preRm, "")], cCompileSem) {
+					return false
+				}
+				outRebuilt = true
+			}
+		}
+		if pendingS != null {
+			var ps = pendingS
+			ps.depApiHashes = curDepApiHashes
 			if ps.needRelink {
 				dagMu.lock()
 				if !libDirEnsured {
@@ -1932,13 +2120,11 @@ func _resolvePackageDeps(
 				if linkJob == null {
 					return false
 				}
-				if !_runCCompileJobsParallel([linkJob]) {
+				if !_runCCompileJobsParallel([linkJob], cCompileSem) {
 					return false
 				}
 				outRebuilt = true
 			}
-			pendingS = ps
-			outApiHash = ps.apiHash
 		}
 
 		dagMu.lock()
@@ -1971,10 +2157,15 @@ func _resolvePackageDeps(
 				rctx.rebuiltPackages[ps.depId] = true
 			}
 		}
+		linked[nodeIdx] = true
 		for depIdx in dependents[nodeIdx] {
 			pendingDeps[depIdx] -= 1
 			if pendingDeps[depIdx] == 0 {
-				readyQueue.append(depIdx)
+				if compiled[depIdx] {
+					linkReadyQueue.append(depIdx)
+				} else if !isCleanNode[depIdx] {
+					compileReadyQueue.append(depIdx)
+				}
 			}
 		}
 		finishedCount += 1
@@ -1983,22 +2174,30 @@ func _resolvePackageDeps(
 		return true
 	}
 
-	var maxWorkers = createPlatform().getMaxConcurrency()
-	if maxWorkers < 1 { maxWorkers = 1 }
-	if maxWorkers > nodes.count { maxWorkers = nodes.count }
-
 	if maxWorkers <= 1 {
-		while readyQueue.count > 0 && !dagFailed {
-			var nIdx = readyQueue[readyQueue.count - 1]
-			readyQueue.remove(readyQueue.count - 1)
-			var curHashes [String: String] = [:]
-			for childDep in nodes[nIdx].depManifest.dependencies {
-				if rctx.pkgApiHashes.has(childDep) {
-					curHashes[childDep] = rctx.pkgApiHashes[childDep]
+		while finishedCount < nodes.count && !dagFailed {
+			if linkReadyQueue.count > 0 {
+				var lIdx = linkReadyQueue[linkReadyQueue.count - 1]
+				linkReadyQueue.remove(linkReadyQueue.count - 1)
+				if !linkDagNode(lIdx) {
+					dagFailed = true
+					break
 				}
-			}
-			if !runDagNode(nIdx, curHashes) {
-				dagFailed = true
+			} else if compileReadyQueue.count > 0 {
+				var cIdx = popBestCompile()
+				var curHashes [String: String] = [:]
+				if pendingDeps[cIdx] == 0 {
+					for childDep in nodes[cIdx].depManifest.dependencies {
+						if rctx.pkgApiHashes.has(childDep) {
+							curHashes[childDep] = rctx.pkgApiHashes[childDep]
+						}
+					}
+				}
+				if !compileDagNode(cIdx, curHashes, isCleanNode[cIdx]) {
+					dagFailed = true
+					break
+				}
+			} else {
 				break
 			}
 		}
@@ -2008,24 +2207,36 @@ func _resolvePackageDeps(
 		while w < maxWorkers {
 			var th = Thread(() -> {
 				while true {
+					var workKind = 0
 					var nIdx = -1
 					var curHashes [String: String] = [:]
+					var forceDirty = false
 					dagMu.lock()
-					while readyQueue.count == 0 && finishedCount < nodes.count && !dagFailed {
+					while linkReadyQueue.count == 0 && compileReadyQueue.count == 0 && finishedCount < nodes.count && !dagFailed {
 						dagCv.wait(dagMu)
 					}
-					if !dagFailed && readyQueue.count > 0 {
-						nIdx = readyQueue[readyQueue.count - 1]
-						readyQueue.remove(readyQueue.count - 1)
-						for childDep in nodes[nIdx].depManifest.dependencies {
-							if rctx.pkgApiHashes.has(childDep) {
-								curHashes[childDep] = rctx.pkgApiHashes[childDep]
+					if !dagFailed {
+						if linkReadyQueue.count > 0 {
+							workKind = 2
+							nIdx = linkReadyQueue[linkReadyQueue.count - 1]
+							linkReadyQueue.remove(linkReadyQueue.count - 1)
+						} else if compileReadyQueue.count > 0 {
+							workKind = 1
+							nIdx = popBestCompile()
+							forceDirty = isCleanNode[nIdx]
+							if pendingDeps[nIdx] == 0 {
+								for childDep in nodes[nIdx].depManifest.dependencies {
+									if rctx.pkgApiHashes.has(childDep) {
+										curHashes[childDep] = rctx.pkgApiHashes[childDep]
+									}
+								}
 							}
 						}
 					}
 					dagMu.unlock()
-					if nIdx < 0 { break }
-					if !runDagNode(nIdx, curHashes) {
+					if workKind == 0 || nIdx < 0 { break }
+					var ok = if workKind == 2: linkDagNode(nIdx) else: compileDagNode(nIdx, curHashes, forceDirty)
+					if !ok {
 						dagMu.lock()
 						dagFailed = true
 						dagCv.broadcast()
@@ -2044,13 +2255,22 @@ func _resolvePackageDeps(
 	return !dagFailed
 }
 
+func _resolvePackageDeps(
+	manifest PackageManifest,
+	searchRepos [String],
+	rctx _PkgResolveCtx
+) Bool {
+	var prep = _prepareDepBuildGraph(manifest, searchRepos, rctx)
+	if !prep.ok { return false }
+	return _executeDepBuildGraph(prep.graph, rctx)
+}
+
 func _makeTargetCompileJob(
 	cFilePath String,
 	outPath String,
 	opts _CCompileOptions
 ) _CCompileJob? {
-	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(opts.release)
+	var compiler = _findCCompilerCached(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return null
@@ -2584,8 +2804,7 @@ func _linkExecutableFromObjs(
 	binOutPath String,
 	opts _CCompileOptions
 ) Bool {
-	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(opts.release)
+	var compiler = _findCCompilerCached(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return false
@@ -2611,7 +2830,7 @@ func _linkExecutableFromObjs(
 	return IO.execute(compiler, args) == 0
 }
 
-func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
+func _compilePackageExecutableObjs(opts _ExecBuildOptions) (ok Bool, objPaths [String]) {
 	var ownInfo = if opts.ownInfo != null: opts.ownInfo else: _FolderGroupInfo()
 	var cCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
 	var dirtyIndices [Int] = []
@@ -2634,10 +2853,10 @@ func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
 
 	if dirtyIndices.count > 0 {
 		_ensureDirRecursive(opts.objDir)
-		var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet) else: loadAndParseSourcesAsync(opts.allSpecs)
+		var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet, opts.allowParallelParse) else: loadAndParseSourcesAsync(opts.allSpecs)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed\n")
-			return false
+			return (ok: false, objPaths: objPaths)
 		}
 		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
 		for p in parsed { withRoot.append(p) }
@@ -2651,13 +2870,29 @@ func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
 		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], opts.buildEnv, dirtyFileSet)
 		if res.errors.count > 0 {
 			_printSemanticErrors(res.errors)
-			return false
+			return (ok: false, objPaths: objPaths)
 		}
 		var targetOS = if opts.buildEnv != null: opts.buildEnv.targetOS else: ""
 		var rootInputs [ModuleSourceInput] = res.files
 
-		var compileJobs [_CCompileJob] = []
-		var runFolderCodegen = (fIdx Int) -> {
+		# Schedule largest folders first to minimize tail latency
+		var si = 0
+		while si < dirtyIndices.count {
+			var sj = si + 1
+			while sj < dirtyIndices.count {
+				var cntI = ownInfo.folderSpecs[ownInfo.folders[dirtyIndices[si]]].count
+				var cntJ = ownInfo.folderSpecs[ownInfo.folders[dirtyIndices[sj]]].count
+				if cntJ > cntI {
+					var tmp = dirtyIndices[si]
+					dirtyIndices[si] = dirtyIndices[sj]
+					dirtyIndices[sj] = tmp
+				}
+				sj += 1
+			}
+			si += 1
+		}
+
+		var runFolderCodegenAndCompile = (fIdx Int) -> {
 			var folder = ownInfo.folders[fIdx]
 			var folderExtRoots [String] = []
 			for er in opts.externalRoots { folderExtRoots.append(er) }
@@ -2671,18 +2906,15 @@ func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
 				folderExtRoots.append("__pkg_root__")
 			}
 			var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, fIdx > 0, targetOS)
-			var out _CCompileJob? = null
-			if _writeOutputTextFile(cPaths[fIdx], cCode) {
-				out = _makeTargetCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug, compileObjOnly: true))
-			}
-			return out
+			if !_writeOutputTextFile(cPaths[fIdx], cCode) { return false }
+			var job = _makeTargetCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug, compileObjOnly: true))
+			if job == null { return false }
+			return _runOneCCompileJob(job, opts.cCompileSem)
 		}
 
 		if dirtyIndices.count <= 1 {
 			for fIdx in dirtyIndices {
-				var job = runFolderCodegen(fIdx)
-				if job == null { return false }
-				compileJobs.append(job)
+				if !runFolderCodegenAndCompile(fIdx) { return (ok: false, objPaths: objPaths) }
 			}
 		} else {
 			var cgWorkers = createPlatform().getMaxConcurrency()
@@ -2704,16 +2936,12 @@ func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
 						}
 						cgMu.unlock()
 						if di < 0 { break }
-						var job = runFolderCodegen(di)
-						if job == null {
+						if !runFolderCodegenAndCompile(di) {
 							cgMu.lock()
 							cgFailed = true
 							cgMu.unlock()
 							break
 						}
-						cgMu.lock()
-						compileJobs.append(job)
-						cgMu.unlock()
 					}
 				})
 				cgThreads.append(th)
@@ -2722,15 +2950,18 @@ func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
 			for th in cgThreads {
 				th.join()
 			}
-			if cgFailed { return false }
-		}
-
-		if !_runCCompileJobsParallel(compileJobs) {
-			return false
+			if cgFailed { return (ok: false, objPaths: objPaths) }
 		}
 	}
 
-	return _linkExecutableFromObjs(objPaths, opts.binOutPath, (cCfg: cCfg, release: opts.release, debug: opts.debug))
+	return (ok: true, objPaths: objPaths)
+}
+
+func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
+	var res = _compilePackageExecutableObjs(opts)
+	if !res.ok { return false }
+	var cCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
+	return _linkExecutableFromObjs(res.objPaths, opts.binOutPath, (cCfg: cCfg, release: opts.release, debug: opts.debug))
 }
 
 func _astHasImports(root Node?) Bool {
@@ -3121,9 +3352,79 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	rctx.targetOS = targetOS
 	rctx.prevDepGraph = _loadDependencyGraph("\{cacheDir}/dependency.wk")
 	rctx.pkgLatestCache = _loadPackageLatestCache("\{cacheDir}/package.wk")
-	if !_resolvePackageDeps(manifest, searchRepos, rctx) {
+
+	var prepGraph = _prepareDepBuildGraph(manifest, searchRepos, rctx)
+	if !prepGraph.ok {
 		return 1
 	}
+
+	var outName = manifest.output
+	if opts.outPath.count > 0 {
+		outName = opts.outPath
+	}
+
+	var ownSpecs = _toSourceFileSpecs(collectPackageSourceFiles(manifest))
+	var allSpecs = _combineSpecs(rctx.depSourceSpecs, ownSpecs)
+	var buildEnv = _makeBuildEnv(opts, manifest)
+
+	var isExecPkg = manifest.pkgType != "library" && manifest.pkgType != "shared" && manifest.pkgType != "static"
+	var binOut = if opts.outPath.count > 0: opts.outPath else: _withExeExt("\{binDir}/\{outName}")
+	var ownInfo = if isExecPkg && ownSpecs.count > 0 && !opts.flags.contains(.emitC): _groupSpecsByFolder(manifest.packageDir, ownSpecs) else: _FolderGroupInfo()
+	var canOverlapExec = isExecPkg && ownSpecs.count > 0 && !opts.flags.contains(.emitC) && !opts.flags.contains(.unity) && opts.config.count == 0 && ownInfo.folders.count > 1 && !Disk.Sync.isFile(binOut) && prepGraph.graph.nodes.count > 0
+
+	var overlappedExecDone = false
+	var overlappedExecOk = false
+	var overlappedExecObjs [String] = []
+	var overlappedExecCachedTs [String: Int] = [:]
+
+	if canOverlapExec {
+		rctx.fileBytesCache = _preloadSourceBytes(ownSpecs, rctx.fileBytesCache)
+		var sharedWorkers = createPlatform().getMaxConcurrency()
+		if sharedWorkers < 1 { sharedWorkers = 1 }
+		var sharedSem = Semaphore(sharedWorkers)
+		var execExtSet [String: Bool] = [:]
+		if rctx.allowPrebuilt {
+			for sp in rctx.depSourceSpecs {
+				execExtSet[sp.filePath] = true
+			}
+		}
+		var execCCfgSnap = _clonePackageCConfig(rctx.cCfg)
+		var execExtRootsSnap [String] = []
+		for er in rctx.externalRoots { execExtRootsSnap.append(er) }
+		var execBytesCache = rctx.fileBytesCache
+		var execThread = Thread(() -> {
+			var res = _compilePackageExecutableObjs((
+				ownInfo: ownInfo,
+				cachedOwnTs: overlappedExecCachedTs,
+				depDirty: true,
+				allSpecs: allSpecs,
+				objDir: objDir,
+				binOutPath: binOut,
+				cCfg: execCCfgSnap,
+				release: opts.flags.contains(.release),
+				debug: opts.flags.contains(.debug),
+				externalRoots: execExtRootsSnap,
+				buildEnv: buildEnv,
+				bytesCache: execBytesCache,
+				extSet: execExtSet,
+				cCompileSem: sharedSem,
+				allowParallelParse: false,
+			))
+			overlappedExecOk = res.ok
+			overlappedExecObjs = res.objPaths
+		})
+		var depsOk = _executeDepBuildGraph(prepGraph.graph, rctx, sharedSem)
+		execThread.join()
+		if !depsOk || !overlappedExecOk {
+			return 1
+		}
+		overlappedExecDone = true
+	} else {
+		if !_executeDepBuildGraph(prepGraph.graph, rctx) {
+			return 1
+		}
+	}
+
 	rctx.nextDepGraph[manifest.id] = manifest.dependencies
 	var anyDepRebuilt = !rctx.prevDepGraph.has(manifest.id) || !_stringListsEqual(rctx.prevDepGraph[manifest.id], manifest.dependencies)
 	if !anyDepRebuilt {
@@ -3136,16 +3437,6 @@ func _runPackageCommand(opts _BuildOptions) Int {
 	}
 	var externalRoots = rctx.externalRoots
 	saveVendorCache(vendorCachePath, rctx.vendorCache)
-
-	var outName = manifest.output
-	if opts.outPath.count > 0 {
-		outName = opts.outPath
-	}
-
-	var ownSpecs = _toSourceFileSpecs(collectPackageSourceFiles(manifest))
-	var allSpecs = _combineSpecs(rctx.depSourceSpecs, ownSpecs)
-
-	var buildEnv = _makeBuildEnv(opts, manifest)
 
 	if manifest.pkgType == "library" || manifest.pkgType == "shared" || manifest.pkgType == "static" {
 		if ownSpecs.count == 0 {
@@ -3229,8 +3520,6 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		print("Emitted C: \{cOut}")
 		return 0
 	}
-	var binOut = if opts.outPath.count > 0: opts.outPath else: _withExeExt("\{binDir}/\{outName}")
-	var ownInfo = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
 	var cachedOwnTs = _loadModuleCache(cacheDir, manifest.id)
 	var curExecDepApiHashes [String: String] = [:]
 	for depId in manifest.dependencies {
@@ -3249,7 +3538,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			}
 		}
 	}
-	var ownDirty = anyDepApiChanged || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity) || opts.config.count > 0
+	var ownDirty = overlappedExecDone || anyDepApiChanged || !Disk.Sync.isFile(binOut) || opts.flags.contains(.unity) || opts.config.count > 0
 	if !ownDirty {
 		for folder in ownInfo.folders {
 			if !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder] {
@@ -3262,46 +3551,52 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		if opts.command != "run" {
 			print("Building executable: \{binOut}")
 		}
-		rctx.fileBytesCache = _preloadSourceBytes(allSpecs, rctx.fileBytesCache)
-		var execExtSet [String: Bool] = [:]
-		if rctx.allowPrebuilt {
-			for sp in rctx.depSourceSpecs {
-				execExtSet[sp.filePath] = true
-			}
-		}
-		if !opts.flags.contains(.unity) && ownInfo.folders.count > 1 && opts.config.count == 0 {
-			if !_compilePackageExecutableIncremental((
-				ownInfo: ownInfo,
-				cachedOwnTs: cachedOwnTs,
-				depDirty: anyDepApiChanged,
-				allSpecs: allSpecs,
-				objDir: objDir,
-				binOutPath: binOut,
-				cCfg: mergedC,
-				release: opts.flags.contains(.release),
-				debug: opts.flags.contains(.debug),
-				externalRoots: externalRoots,
-				buildEnv: buildEnv,
-				bytesCache: rctx.fileBytesCache,
-				extSet: execExtSet,
-			)) {
+		if overlappedExecDone {
+			if !_linkExecutableFromObjs(overlappedExecObjs, binOut, (cCfg: mergedC, release: opts.flags.contains(.release), debug: opts.flags.contains(.debug))) {
 				return 1
 			}
 		} else {
-			if !_compilePackageExecutable((
-				allSpecs: allSpecs,
-				cOutPath: cOut,
-				binOutPath: binOut,
-				cCfg: mergedC,
-				release: opts.flags.contains(.release),
-				debug: opts.flags.contains(.debug),
-				externalRoots: externalRoots,
-				unity: opts.flags.contains(.unity),
-				buildEnv: buildEnv,
-				bytesCache: rctx.fileBytesCache,
-				extSet: execExtSet,
-			)) {
-				return 1
+			rctx.fileBytesCache = _preloadSourceBytes(allSpecs, rctx.fileBytesCache)
+			var execExtSet [String: Bool] = [:]
+			if rctx.allowPrebuilt {
+				for sp in rctx.depSourceSpecs {
+					execExtSet[sp.filePath] = true
+				}
+			}
+			if !opts.flags.contains(.unity) && ownInfo.folders.count > 1 && opts.config.count == 0 {
+				if !_compilePackageExecutableIncremental((
+					ownInfo: ownInfo,
+					cachedOwnTs: cachedOwnTs,
+					depDirty: anyDepApiChanged,
+					allSpecs: allSpecs,
+					objDir: objDir,
+					binOutPath: binOut,
+					cCfg: mergedC,
+					release: opts.flags.contains(.release),
+					debug: opts.flags.contains(.debug),
+					externalRoots: externalRoots,
+					buildEnv: buildEnv,
+					bytesCache: rctx.fileBytesCache,
+					extSet: execExtSet,
+				)) {
+					return 1
+				}
+			} else {
+				if !_compilePackageExecutable((
+					allSpecs: allSpecs,
+					cOutPath: cOut,
+					binOutPath: binOut,
+					cCfg: mergedC,
+					release: opts.flags.contains(.release),
+					debug: opts.flags.contains(.debug),
+					externalRoots: externalRoots,
+					unity: opts.flags.contains(.unity),
+					buildEnv: buildEnv,
+					bytesCache: rctx.fileBytesCache,
+					extSet: execExtSet,
+				)) {
+					return 1
+				}
 			}
 		}
 		_saveModuleCache(cacheDir, manifest.id, ownInfo.folderTimestamps)

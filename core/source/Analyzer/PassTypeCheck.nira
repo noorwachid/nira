@@ -16,10 +16,10 @@ class PassTypeCheck {
 	var materializedTypes [String: SymbolInfo]
 	var materializedFuncs [String: Type]
 	var materializedTopDecls [Node]
-	var checkedTopDecls [String: Bool]
-	var checkingTopDecls [String: Bool]
+	var checkedTopDecls [Int: Bool]
+	var checkingTopDecls [Int: Bool]
 	var invalidFlagsKeys [String: Bool]
-	var knownNodes [Node]
+	var nextNodeId Int
 	var skipBodies Bool
 
 	create(ctx AnalyzerContext) {
@@ -38,22 +38,21 @@ class PassTypeCheck {
 		self.checkedTopDecls = [:]
 		self.checkingTopDecls = [:]
 		self.invalidFlagsKeys = [:]
-		self.knownNodes = []
+		self.nextNodeId = 0
 		self.skipBodies = false
 		self.ctx = ctx
 	}
 
-	func ptrKey(n Node) String {
-		var i = 0
-		while i < knownNodes.count {
-			if knownNodes[i] == n {
-				return "\{i}"
-			}
-			i += 1
+	func nodeKey(n Node) Int {
+		if n.astId == 0 {
+			nextNodeId += 1
+			n.astId = nextNodeId
 		}
-		var idx = knownNodes.count
-		knownNodes.append(n)
-		return "\{idx}"
+		return n.astId
+	}
+
+	func ptrKey(n Node) String {
+		return "\{nodeKey(n)}"
 	}
 
 	func registerModuleTypes(modScope Scope, root Node) {
@@ -354,7 +353,7 @@ class PassTypeCheck {
 			checkTypeDefaults(scope, stmt.typeLiteral.type)
 			return stmt
 		} else if stmt is Block { return checkBlock(scope, stmt, ScopeKind.block) } else if stmt is Decl {
-			var declKey = ptrKey(stmt)
+			var declKey = nodeKey(stmt)
 			if (scope.kind == ScopeKind.global || scope.kind == ScopeKind.module) && checkedTopDecls.has(declKey) {
 				return stmt
 			}
