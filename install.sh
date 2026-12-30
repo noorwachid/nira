@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
 UNAME_S="$(uname -s)"
 case "$UNAME_S" in
 	Linux*)
@@ -41,11 +39,8 @@ if [ "$HOST_PLATFORM" = "windows" ] && [ -z "$USER_PREFIX" ]; then
 	fi
 fi
 
-STAGE_COMPILER="$SCRIPT_DIR/compiler/build/debug/bin/nira${EXE_EXT}"
-BOOTSTRAP_DIR="$SCRIPT_DIR/../nirasea"
-BOOTSTRAP_C="$BOOTSTRAP_DIR/$HOST_PLATFORM/compiler.c"
-BOOTSTRAP_C_LEGACY="$BOOTSTRAP_DIR/compiler.c"
-BOOTSTRAP_REPO="https://github.com/noorwachid/nirasea.git"
+NIRA_REPO="${NIRA_REPO:-https://github.com/noorwachid/nira.git}"
+BOOTSTRAP_REPO="${BOOTSTRAP_REPO:-https://github.com/noorwachid/nirasea.git}"
 
 CC_BIN=""
 if command -v gcc >/dev/null 2>&1; then
@@ -60,30 +55,59 @@ fi
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if [ ! -x "$STAGE_COMPILER" ]; then
-	if command -v nira >/dev/null 2>&1; then
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+	SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+
+REPO_DIR=""
+if [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/compiler/package.wk" ] && [ -d "$SCRIPT_DIR/runtime" ]; then
+	REPO_DIR="$SCRIPT_DIR"
+else
+	if ! command -v git >/dev/null 2>&1; then
+		echo "error: git is required to clone $NIRA_REPO" >&2
+		exit 1
+	fi
+	REPO_DIR="$TMP_DIR/nira"
+	echo "==> Cloning nira repository from $NIRA_REPO..."
+	git clone --depth 1 "$NIRA_REPO" "$REPO_DIR"
+fi
+
+STAGE_COMPILER=""
+LOCAL_DEBUG_COMPILER="$REPO_DIR/compiler/build/debug/bin/nira${EXE_EXT}"
+if [ "${NIRA_BOOTSTRAP:-0}" != "1" ]; then
+	if [ -x "$LOCAL_DEBUG_COMPILER" ]; then
+		STAGE_COMPILER="$LOCAL_DEBUG_COMPILER"
+	elif command -v nira >/dev/null 2>&1; then
 		STAGE_COMPILER="$(command -v nira)"
-	else
-		if [ ! -e "$BOOTSTRAP_DIR" ]; then
-			if ! command -v git >/dev/null 2>&1; then
-				echo "error: git is required to clone $BOOTSTRAP_REPO" >&2
-				exit 1
-			fi
-			echo "==> Cloning nirasea bootstrap compiler to $BOOTSTRAP_DIR..."
-			git clone "$BOOTSTRAP_REPO" "$BOOTSTRAP_DIR"
-		fi
-		if [ ! -f "$BOOTSTRAP_C" ] && [ "$HOST_PLATFORM" = "linux" ] && [ -f "$BOOTSTRAP_C_LEGACY" ]; then
-			BOOTSTRAP_C="$BOOTSTRAP_C_LEGACY"
-		fi
-		if [ -f "$BOOTSTRAP_C" ]; then
-			echo "==> Bootstrapping nira compiler from $BOOTSTRAP_C..."
-			"$CC_BIN" -O2 "$BOOTSTRAP_C" -o "$TMP_DIR/bootstrap-nira${EXE_EXT}" ${LINK_LIBS[@]+"${LINK_LIBS[@]}"}
-			STAGE_COMPILER="$TMP_DIR/bootstrap-nira${EXE_EXT}"
-		else
-			echo "error: bootstrap nira compiler not found at $STAGE_COMPILER, in PATH, or at $BOOTSTRAP_C" >&2
+	fi
+fi
+
+if [ -z "$STAGE_COMPILER" ]; then
+	BOOTSTRAP_DIR="$REPO_DIR/../nirasea"
+	if [ ! -d "$BOOTSTRAP_DIR" ]; then
+		if ! command -v git >/dev/null 2>&1; then
+			echo "error: git is required to clone $BOOTSTRAP_REPO" >&2
 			exit 1
 		fi
+		BOOTSTRAP_DIR="$TMP_DIR/nirasea"
+		echo "==> Cloning nirasea bootstrap compiler from $BOOTSTRAP_REPO..."
+		git clone --depth 1 "$BOOTSTRAP_REPO" "$BOOTSTRAP_DIR"
 	fi
+
+	BOOTSTRAP_C="$BOOTSTRAP_DIR/$HOST_PLATFORM/compiler.c"
+	BOOTSTRAP_C_LEGACY="$BOOTSTRAP_DIR/compiler.c"
+	if [ ! -f "$BOOTSTRAP_C" ] && [ "$HOST_PLATFORM" = "linux" ] && [ -f "$BOOTSTRAP_C_LEGACY" ]; then
+		BOOTSTRAP_C="$BOOTSTRAP_C_LEGACY"
+	fi
+	if [ ! -f "$BOOTSTRAP_C" ]; then
+		echo "error: bootstrap compiler source not found at $BOOTSTRAP_C" >&2
+		exit 1
+	fi
+
+	echo "==> Building bootstrap compiler from $BOOTSTRAP_C..."
+	"$CC_BIN" -O2 "$BOOTSTRAP_C" -o "$TMP_DIR/bootstrap-nira${EXE_EXT}" ${LINK_LIBS[@]+"${LINK_LIBS[@]}"}
+	STAGE_COMPILER="$TMP_DIR/bootstrap-nira${EXE_EXT}"
 fi
 
 INSTALL_ARGS=()
@@ -92,18 +116,23 @@ if [ "$PREFIX" = "/usr/local" ]; then
 fi
 
 echo "==> Building and installing nira compiler..."
-"$STAGE_COMPILER" install ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} "$SCRIPT_DIR/compiler"
+"$STAGE_COMPILER" install ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} "$REPO_DIR/compiler"
+
+BUILT_COMPILER="$REPO_DIR/compiler/build/release/bin/nira${EXE_EXT}"
+if [ -x "$BUILT_COMPILER" ]; then
+	STAGE_COMPILER="$BUILT_COMPILER"
+fi
 
 echo "==> Building and installing nira-ls language server..."
-"$STAGE_COMPILER" install ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} "$SCRIPT_DIR/ls"
+"$STAGE_COMPILER" install ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} "$REPO_DIR/ls"
 
 echo "==> Building and installing nira-test runner..."
-"$STAGE_COMPILER" install ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} "$SCRIPT_DIR/test"
+"$STAGE_COMPILER" install ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"} "$REPO_DIR/test"
 
 echo "==> Installing runtime packages to $RUNTIME_DIR..."
 rm -rf "$RUNTIME_DIR"
 mkdir -p "$RUNTIME_DIR"
-for pkg in "$SCRIPT_DIR"/runtime/*; do
+for pkg in "$REPO_DIR"/runtime/*; do
 	if [ -d "$pkg" ]; then
 		pkg_name="$(basename "$pkg")"
 		mkdir -p "$RUNTIME_DIR/$pkg_name"
@@ -112,9 +141,9 @@ for pkg in "$SCRIPT_DIR"/runtime/*; do
 	fi
 done
 
-if [ -d "$SCRIPT_DIR/test/common" ]; then
+if [ -d "$REPO_DIR/test/common" ]; then
 	mkdir -p "$RUNTIME_DIR/TestSuite"
-	cp -r "$SCRIPT_DIR/test/common"/* "$RUNTIME_DIR/TestSuite/"
+	cp -r "$REPO_DIR/test/common"/* "$RUNTIME_DIR/TestSuite/"
 	rm -rf "$RUNTIME_DIR/TestSuite/build"
 fi
 
