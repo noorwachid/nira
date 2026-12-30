@@ -3,10 +3,14 @@ import Parser
 class PassLowerSyntax {
 	var ctx AnalyzerContext
 	var _unpackCounter Int
+	var skipBodies Bool
+	var genericDepth Int
 
 	create(ctx AnalyzerContext) {
 		self.ctx = ctx
 		self._unpackCounter = 0
+		self.skipBodies = false
+		self.genericDepth = 0
 	}
 
 	func _tupleFieldName(idx Int) String {
@@ -91,22 +95,34 @@ class PassLowerSyntax {
 		if stmt is Block {
 			stmt.body = _lowerStmtList(stmt.body)
 		} else if stmt is FuncDecl {
-			_lowerOptStmt(stmt.body)
+			if !skipBodies || stmt.typeParams.count > 0 || genericDepth > 0 {
+				_lowerOptStmt(stmt.body)
+			}
 		} else if stmt is CreateDecl {
-			_lowerOptStmt(stmt.body)
+			if !skipBodies || genericDepth > 0 {
+				_lowerOptStmt(stmt.body)
+			}
 		} else if stmt is DestroyDecl {
-			_lowerOptStmt(stmt.body)
+			if !skipBodies || genericDepth > 0 {
+				_lowerOptStmt(stmt.body)
+			}
 		} else if stmt is PropertyDecl {
-			_lowerOptStmt(stmt.getterBody)
-			_lowerOptStmt(stmt.setterBody)
+			if !skipBodies || genericDepth > 0 {
+				_lowerOptStmt(stmt.getterBody)
+				_lowerOptStmt(stmt.setterBody)
+			}
 		} else if stmt is ClassDecl {
+			if stmt.typeParams.count > 0 { genericDepth += 1 }
 			for m in stmt.members {
 				_lowerStmt(m)
 			}
+			if stmt.typeParams.count > 0 { genericDepth -= 1 }
 		} else if stmt is StructDecl {
+			if stmt.typeParams.count > 0 { genericDepth += 1 }
 			for m in stmt.members {
 				_lowerStmt(m)
 			}
+			if stmt.typeParams.count > 0 { genericDepth -= 1 }
 		} else if stmt is UnionDecl {
 			for m in stmt.members {
 				_lowerStmt(m)

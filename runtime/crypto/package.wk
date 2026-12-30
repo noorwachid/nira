@@ -17,36 +17,12 @@
 		"source/Rsa/Rsa.nira",
 	],
 
-	platforms: (
-		linux: (
-			c: (
-				sources: [
-					"c/linux_crypto_shim.c",
-				],
-				libraries: [
-					"crypto",
-				],
-			),
-		),
-		macos: (
-			c: (
-				sources: [
-					"c/linux_crypto_shim.c",
-				],
-				libraries: [
-					"crypto",
-				],
-			),
-		),
-		windows: (
-			c: (
-				sources: [
-					"c/linux_crypto_shim.c",
-				],
-				libraries: [
-					"crypto",
-				],
-			),
-		),
+	c: (
+		sources: [
+			"c/crypto_shim.c",
+		],
+		libraries: [
+			"crypto",
+		],
 	),
 )

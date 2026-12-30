@@ -1,5 +1,13 @@
 import Parser
 
+typealias _BindingOptions = (
+	type Type? = null,
+	isParamOrForVar Bool = false,
+	isSelf Bool = false,
+	declNode Node? = null,
+	closureDepth Int = 0,
+)
+
 class _VarBinding {
 	var name String
 	var type Type?
@@ -176,17 +184,10 @@ class PassLowerClosure {
 		return _LexScope(parent, ownerClosure)
 	}
 
-	func newBinding(
-		name String,
-		type Type?,
-		isParamOrForVar Bool,
-		isSelf Bool,
-		declNode Node?,
-		closureDepth Int
-	) _VarBinding {
-		var b = _VarBinding(name, type, isParamOrForVar, isSelf, declNode, closureDepth)
-		b.isValueType = type != null && !(type is UnknownType) && !ctx.isReferenceType(type)
-		if isParamOrForVar {
+	func newBinding(name String, opts _BindingOptions) _VarBinding {
+		var b = _VarBinding(name, opts.type, opts.isParamOrForVar, opts.isSelf, opts.declNode, opts.closureDepth)
+		b.isValueType = opts.type != null && !(opts.type is UnknownType) && !ctx.isReferenceType(opts.type)
+		if opts.isParamOrForVar {
 			b.boxVarName = "__box_\{name}"
 		} else {
 			b.boxVarName = name
@@ -280,7 +281,7 @@ class PassLowerClosure {
 	func predeclareTopLevel(scope _LexScope, stmt Node?) {
 		if stmt == null { return }
 		if stmt is FuncDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is ClassDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is InterfaceDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is StructDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is UnionDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is EnumDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is TypeAliasDecl { scope.nonCaptureSyms[stmt.name] = true } else if stmt is Decl {
-			var b = newBinding(stmt.symbol, stmt.type, false, false, stmt, 0)
+			var b = newBinding(stmt.symbol, (type: stmt.type, declNode: stmt))
 			scope.vars[stmt.symbol] = b
 			declToBinding[nodeKey(stmt)] = b
 		} else if stmt is ForeignDecl {
@@ -309,7 +310,7 @@ class PassLowerClosure {
 		} else if stmt is Decl {
 			analyzeExpr(scope, curClosure, stmt.value)
 			if scope.parent != null {
-				var b = newBinding(stmt.symbol, stmt.type, false, false, stmt, depth)
+				var b = newBinding(stmt.symbol, (type: stmt.type, declNode: stmt, closureDepth: depth))
 				scope.vars[stmt.symbol] = b
 				declToBinding[nodeKey(stmt)] = b
 			}
@@ -343,7 +344,7 @@ class PassLowerClosure {
 					}
 				}
 			}
-			var b = newBinding(stmt.varName, elemType, true, false, stmt, depth)
+			var b = newBinding(stmt.varName, (type: elemType, isParamOrForVar: true, declNode: stmt, closureDepth: depth))
 			fScope.vars[stmt.varName] = b
 			forToBinding[nodeKey(stmt)] = b
 			var fbody = stmt.body
@@ -362,7 +363,7 @@ class PassLowerClosure {
 				var pt Type = ctx.typeUnknown
 				var tl = stmt.params[i].typeLiteral
 				if tl != null && tl.type != null { pt = tl.type }
-				var b = newBinding(stmt.params[i].name, pt, true, false, stmt, depth)
+				var b = newBinding(stmt.params[i].name, (type: pt, isParamOrForVar: true, declNode: stmt, closureDepth: depth))
 				fnScope.vars[stmt.params[i].name] = b
 				funcParamToBinding[paramKey(stmt, i)] = b
 				i += 1
@@ -382,7 +383,7 @@ class PassLowerClosure {
 				var pt Type = ctx.typeUnknown
 				var tl = stmt.params[i].typeLiteral
 				if tl != null && tl.type != null { pt = tl.type }
-				var b = newBinding(stmt.params[i].name, pt, true, false, stmt, depth)
+				var b = newBinding(stmt.params[i].name, (type: pt, isParamOrForVar: true, declNode: stmt, closureDepth: depth))
 				crScope.vars[stmt.params[i].name] = b
 				funcParamToBinding[paramKey(stmt, i)] = b
 				i += 1
@@ -400,7 +401,7 @@ class PassLowerClosure {
 			if stmt.hasSetter && stmt.setterBody != null {
 				var sScope = newScope(scope, curClosure)
 				var pt Type = if stmt.type != null: stmt.type else: (if stmt.typeLiteral != null && stmt.typeLiteral.type != null: stmt.typeLiteral.type else: ctx.typeUnknown)
-				var b = newBinding("value", pt, true, false, stmt, depth)
+				var b = newBinding("value", (type: pt, isParamOrForVar: true, declNode: stmt, closureDepth: depth))
 				sScope.vars["value"] = b
 				propSetterValToBinding[nodeKey(stmt)] = b
 				var sb = stmt.setterBody
@@ -428,7 +429,7 @@ class PassLowerClosure {
 	func analyzeTypeMembers(parentScope _LexScope, members [Node], ownerType Type) {
 		var tScope = newScope(parentScope, null)
 		tScope.ownerSelfType = ownerType
-		var selfBinding = newBinding("self", ownerType, true, true, null, 0)
+		var selfBinding = newBinding("self", (type: ownerType, isParamOrForVar: true, isSelf: true))
 		tScope.vars["self"] = selfBinding
 		for m in members {
 			if m is FuncDecl {
@@ -489,7 +490,7 @@ class PassLowerClosure {
 				} else {
 					pt = ctx.typeUnknown
 				}
-				var pb = newBinding(expr.params[i].name, pt, true, false, expr, info.depth)
+				var pb = newBinding(expr.params[i].name, (type: pt, isParamOrForVar: true, declNode: expr, closureDepth: info.depth))
 				clScope.vars[expr.params[i].name] = pb
 				i += 1
 			}
@@ -553,7 +554,7 @@ class PassLowerClosure {
 		} else if expr is ErrorPropagate { analyzeExpr(scope, curClosure, expr.expr) } else if expr is ErrorOr {
 			analyzeExpr(scope, curClosure, expr.expr)
 			var eScope = newScope(scope, curClosure)
-			var errB = newBinding("error", ctx.typeError, true, false, expr, depth)
+			var errB = newBinding("error", (type: ctx.typeError, isParamOrForVar: true, declNode: expr, closureDepth: depth))
 			eScope.vars["error"] = errB
 			errorOrToBinding[nodeKey(expr)] = errB
 			var h = expr.handler

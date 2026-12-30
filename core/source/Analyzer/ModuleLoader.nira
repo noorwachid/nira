@@ -1,6 +1,7 @@
 import Disk
 import IO
 import Parser
+import Platform
 
 struct SourceFileSpec {
 	var filePath String
@@ -12,8 +13,110 @@ struct SourceFileSpec {
 	}
 }
 
-func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
+func _parseSpecsParallel(
+	specs [SourceFileSpec],
+	rawBytes [[Byte]?],
+	bytesCache [String: [Byte]],
+	extSet [String: Bool],
+	allowParallel Bool = true
+) [ModuleSourceInput] {
+	var n = specs.count
+	if n == 0 { return [] }
+
+	var parsedSlots [ModuleSourceInput?] = []
+	var i = 0
+	while i < n {
+		parsedSlots.append(null)
+		i += 1
+	}
+
+	var workers = if allowParallel: createPlatform().getMaxConcurrency() else: 1
+	if workers < 1 { workers = 1 }
+	if workers > n { workers = n }
+
+	var parseOne = (idx Int, logMu Mutex?) -> {
+		var sp = specs[idx]
+		var bytes [Byte] = []
+		if idx < rawBytes.count {
+			var rb = rawBytes[idx]
+			if rb != null {
+				bytes = rb
+			} else if bytesCache.has(sp.filePath) {
+				bytes = bytesCache[sp.filePath]
+			} else {
+				bytes = Disk.Sync.readFile(sp.filePath)
+			}
+		} else if bytesCache.has(sp.filePath) {
+			bytes = bytesCache[sp.filePath]
+		} else {
+			bytes = Disk.Sync.readFile(sp.filePath)
+		}
+		if bytes.count == 0 { return }
+		var ast = parse(bytes, false) or {
+			if logMu != null { logMu.lock() }
+			print(error.message)
+			if logMu != null { logMu.unlock() }
+			return
+		}
+		parsedSlots[idx] = ModuleSourceInput(sp.filePath, ast, sp.modulePath, extSet.has(sp.filePath))
+	}
+
+	if workers <= 1 || n <= 2 {
+		i = 0
+		while i < n {
+			parseOne(i, null)
+			i += 1
+		}
+	} else {
+		var idxMu = Mutex()
+		var logMu = Mutex()
+		var nextIdx = 0
+		var threads [Thread] = []
+		var w = 0
+		while w < workers {
+			var th = Thread(() -> {
+				while true {
+					var cur = -1
+					idxMu.lock()
+					if nextIdx < n {
+						cur = nextIdx
+						nextIdx += 1
+					}
+					idxMu.unlock()
+					if cur < 0 { break }
+					parseOne(cur, logMu)
+				}
+			})
+			threads.append(th)
+			w += 1
+		}
+		for th in threads {
+			th.join()
+		}
+	}
+
 	var results [ModuleSourceInput] = []
+	i = 0
+	while i < n {
+		var item = parsedSlots[i]
+		if item != null {
+			results.append(item)
+		}
+		i += 1
+	}
+	return results
+}
+
+func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
+	var rawBytes [[Byte]?] = []
+	var readErrors [ModuleSourceInput?] = []
+	var i = 0
+	while i < specs.count {
+		rawBytes.append(null)
+		readErrors.append(null)
+		i += 1
+	}
+
 	var batchSize = 64
 	var idx = 0
 	while idx < specs.count {
@@ -23,8 +126,7 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 		var loaders [Task<[Byte]>] = []
 		var j = idx
 		while j < end {
-			var sp = specs[j]
-			loaders.append(Disk.readFile(sp.filePath))
+			loaders.append(Disk.readFile(specs[j].filePath))
 			j += 1
 		}
 
@@ -35,39 +137,48 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 			var bytes = settled[k].value or {
 				var errMsg = "error: \{error.message}\n"
 				IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
-				results.append(ModuleSourceInput(sp.filePath, null, sp.modulePath))
+				readErrors[idx + k] = ModuleSourceInput(sp.filePath, null, sp.modulePath)
 				k += 1
 				continue
 			}
-			if bytes.count > 0 {
-				var ast = parse(bytes, false) or {
-					print(error.message)
-					k += 1
-					continue
-				}
-				results.append(ModuleSourceInput(sp.filePath, ast, sp.modulePath))
-			}
+			rawBytes[idx + k] = bytes
 			k += 1
 		}
 
 		idx = end
 	}
-	return results
-}
 
-func parseSourcesFromBytesCache(specs [SourceFileSpec], bytesCache [String: [Byte]], extSet [String: Bool] = [:]) [ModuleSourceInput] {
-	var results [ModuleSourceInput] = []
-	for sp in specs {
-		var bytes [Byte] = if bytesCache.has(sp.filePath): bytesCache[sp.filePath] else: Disk.Sync.readFile(sp.filePath)
-		if bytes.count > 0 {
-			var ast = parse(bytes, false) or {
-				print(error.message)
-				continue
-			}
-			results.append(ModuleSourceInput(sp.filePath, ast, sp.modulePath, extSet.has(sp.filePath)))
+	var emptyCache [String: [Byte]] = [:]
+	var emptyExt [String: Bool] = [:]
+	var parsed = _parseSpecsParallel(specs, rawBytes, emptyCache, emptyExt)
+	var hasReadErr = false
+	for re in readErrors {
+		if re != null {
+			hasReadErr = true
+			break
 		}
 	}
-	return results
+	if !hasReadErr { return parsed }
+
+	var parsedByPath [String: ModuleSourceInput] = [:]
+	for p in parsed { parsedByPath[p.filePath] = p }
+	var merged [ModuleSourceInput] = []
+	i = 0
+	while i < specs.count {
+		var re = readErrors[i]
+		if re != null {
+			merged.append(re)
+		} else if parsedByPath.has(specs[i].filePath) {
+			merged.append(parsedByPath[specs[i].filePath])
+		}
+		i += 1
+	}
+	return merged
+}
+
+func parseSourcesFromBytesCache(specs [SourceFileSpec], bytesCache [String: [Byte]], extSet [String: Bool] = [:], allowParallel Bool = true) [ModuleSourceInput] {
+	var emptyRaw [[Byte]?] = []
+	return _parseSpecsParallel(specs, emptyRaw, bytesCache, extSet, allowParallel)
 }
 
 func registerPreloadedModules(ctx AnalyzerContext, moduleFiles [ModuleSourceInput]) {

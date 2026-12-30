@@ -1,5 +1,12 @@
 import Conv
 
+typealias _FuncDeclOptions = (
+	isOpen Bool = false,
+	isOverride Bool = false,
+	allowBodyless Bool = false,
+	modRange Range? = null,
+)
+
 class SyntaxError: Error {
 	var range Range
 
@@ -117,7 +124,7 @@ class Parser {
 				return n
 			}
 			if isSym("func") {
-				var n = parseFuncDecl(false, false, false, false, Range())!
+				var n = parseFuncDecl((:))!
 				n.attributes = attrs
 				return n
 			}
@@ -132,7 +139,7 @@ class Parser {
 				if peekIsSymbol(1, "func") {
 					var openR = get().range
 					advanceSkipNLBound("unexpected end of line")!
-					var n = parseFuncDecl(true, false, false, true, openR)!
+					var n = parseFuncDecl((isOpen: true, modRange: openR))!
 					n.attributes = attrs
 					return n
 				}
@@ -142,14 +149,14 @@ class Parser {
 					var ovR = get().range
 					advanceSkipNLBound("unexpected end of line")!
 					advanceSkipNLBound("unexpected end of line")!
-					var n = parseFuncDecl(true, true, false, true, ovR)!
+					var n = parseFuncDecl((isOpen: true, isOverride: true, modRange: ovR))!
 					n.attributes = attrs
 					return n
 				}
 				if peekIsSymbol(1, "func") {
 					var ovR = get().range
 					advanceSkipNLBound("unexpected end of line")!
-					var n = parseFuncDecl(false, true, false, true, ovR)!
+					var n = parseFuncDecl((isOverride: true, modRange: ovR))!
 					n.attributes = attrs
 					return n
 				}
@@ -741,8 +748,8 @@ class Parser {
 		return (items: params, endR: endR)
 	}
 
-	func parseFuncDecl(isOpen Bool, isOverride Bool, allowBodyless Bool, hasModRange Bool, modRange Range) Node! {
-		var startR = if hasModRange: modRange else: get().range
+	func parseFuncDecl(opts _FuncDeclOptions = (:)) Node! {
+		var startR = if opts.modRange != null: opts.modRange else: get().range
 		advanceSkipNLBound("unexpected end of line")!
 
 		expectKind(TokenKind.symbol, "expect function name")!
@@ -777,12 +784,12 @@ class Parser {
 			var body = parseBlock()!
 			endR = body.range
 			bodyNode = body
-		} else if !allowBodyless {
+		} else if !opts.allowBodyless {
 			var errR = if bound(): get().range else: endR
 			return SyntaxError(errR, "expect function body '{'")
 		}
 
-		return FuncDecl(mergeRange(startR, endR), name, typeParams, params, returnType, canThrow, isOpen, isOverride, bodyNode)
+		return FuncDecl(mergeRange(startR, endR), name, typeParams, params, returnType, canThrow, opts.isOpen, opts.isOverride, bodyNode)
 	}
 
 	func parseCreateDecl() Node! {
@@ -838,20 +845,20 @@ class Parser {
 				} else if isSym("destroy") {
 					member = parseDestroyDecl()!
 				} else if isSym("func") {
-					member = parseFuncDecl(false, false, allowBodyless, false, Range())!
+					member = parseFuncDecl((allowBodyless: allowBodyless))!
 				} else if isSym("open") && peekIsSymbol(1, "func") {
 					var openR = get().range
 					advanceSkipNL()
-					member = parseFuncDecl(true, false, false, true, openR)!
+					member = parseFuncDecl((isOpen: true, modRange: openR))!
 				} else if isSym("override") {
 					var ovR = get().range
 					if peekIsSymbol(1, "open") && peekIsSymbol(2, "func") {
 						advanceSkipNL()
 						advanceSkipNL()
-						member = parseFuncDecl(true, true, false, true, ovR)!
+						member = parseFuncDecl((isOpen: true, isOverride: true, modRange: ovR))!
 					} else if peekIsSymbol(1, "func") {
 						advanceSkipNL()
-						member = parseFuncDecl(false, true, false, true, ovR)!
+						member = parseFuncDecl((isOverride: true, modRange: ovR))!
 					} else {
 						return SyntaxError(get().range, "expect 'func' after 'override'")
 					}
@@ -1039,7 +1046,7 @@ class Parser {
 				} else if isSym("var") {
 					item = parseDeclOrProperty(false)!
 				} else if isSym("func") {
-					item = parseFuncDecl(false, false, true, false, Range())!
+					item = parseFuncDecl((allowBodyless: true))!
 				} else {
 					return SyntaxError(get().range, "unexpected declaration in foreign block")
 				}

@@ -1,5 +1,21 @@
 import Parser
 
+typealias _LowerStmtContext = (
+	r Range,
+	smType Type,
+	baseAsmType Type,
+	isVoidRet Bool,
+	fieldTypes [String: Type],
+	classMembers [Node],
+	cases [SwitchCase],
+	curStateBox Box<Int>,
+	nextStateBox Box<Int>,
+	awaitIdxBox Box<Int>,
+	forIdxBox Box<Int>,
+	loopBreakStates [Int],
+	loopContinueStates [Int],
+)
+
 class PassLowerConcurrency {
 	var ctx AnalyzerContext
 	var _smCounter Int
@@ -345,21 +361,22 @@ class PassLowerConcurrency {
 
 	func _lowerStmtList(
 		stmts [Node],
-		r Range,
-		smType Type,
-		baseAsmType Type,
-		isVoidRet Bool,
-		fieldTypes [String: Type],
-		classMembers [Node],
-		cases [SwitchCase],
-		curStateBox Box<Int>,
 		curStmts [Node],
-		nextStateBox Box<Int>,
-		awaitIdxBox Box<Int>,
-		forIdxBox Box<Int>,
-		loopBreakStates [Int],
-		loopContinueStates [Int]
+		lctx _LowerStmtContext
 	) [Node] {
+		var r = lctx.r
+		var smType = lctx.smType
+		var baseAsmType = lctx.baseAsmType
+		var isVoidRet = lctx.isVoidRet
+		var fieldTypes = lctx.fieldTypes
+		var classMembers = lctx.classMembers
+		var cases = lctx.cases
+		var curStateBox = lctx.curStateBox
+		var nextStateBox = lctx.nextStateBox
+		var awaitIdxBox = lctx.awaitIdxBox
+		var forIdxBox = lctx.forIdxBox
+		var loopBreakStates = lctx.loopBreakStates
+		var loopContinueStates = lctx.loopContinueStates
 		var si = 0
 		while si < stmts.count {
 			var st = stmts[si]
@@ -368,11 +385,7 @@ class PassLowerConcurrency {
 			} else if st is Continue && loopContinueStates.count > 0 {
 				curStmts = _emitJump(st.range, curStmts, smType, loopContinueStates[loopContinueStates.count - 1])
 			} else if st is Block && _hasSuspendPoint(st, loopBreakStates.count > 0) {
-				curStmts = _lowerStmtList(
-					st.body, r, smType, baseAsmType, isVoidRet, fieldTypes, classMembers,
-					cases, curStateBox, curStmts, nextStateBox, awaitIdxBox, forIdxBox,
-					loopBreakStates, loopContinueStates
-				)
+				curStmts = _lowerStmtList(st.body, curStmts, lctx)
 			} else if st is If && _hasSuspendPoint(st, loopBreakStates.count > 0) {
 				var ifN = st as If
 				var thenState = _allocState(nextStateBox)
@@ -390,9 +403,7 @@ class PassLowerConcurrency {
 				curStateBox.value = thenState
 				var thenStmts = _lowerStmtList(
 					if ifN.thenBranch is Block: (ifN.thenBranch as Block).body else: [ifN.thenBranch],
-					r, smType, baseAsmType, isVoidRet, fieldTypes, classMembers,
-					cases, curStateBox, [], nextStateBox, awaitIdxBox, forIdxBox,
-					loopBreakStates, loopContinueStates
+					[], lctx
 				)
 				thenStmts = _emitJump(ifN.range, thenStmts, smType, afterState)
 				_curCases.append(SwitchCase(ifN.range, [IntLiteral(ifN.range, curStateBox.value)], Block(ifN.range, thenStmts)))
@@ -403,9 +414,7 @@ class PassLowerConcurrency {
 					curStateBox.value = elseState
 					var elseStmts = _lowerStmtList(
 						if eb is Block: (eb as Block).body else: [eb],
-						r, smType, baseAsmType, isVoidRet, fieldTypes, classMembers,
-						cases, curStateBox, [], nextStateBox, awaitIdxBox, forIdxBox,
-						loopBreakStates, loopContinueStates
+						[], lctx
 					)
 					elseStmts = _emitJump(ifN.range, elseStmts, smType, afterState)
 					_curCases.append(SwitchCase(ifN.range, [IntLiteral(ifN.range, curStateBox.value)], Block(ifN.range, elseStmts)))
@@ -435,9 +444,7 @@ class PassLowerConcurrency {
 				curStateBox.value = bodyState
 				var bodyStmts = _lowerStmtList(
 					if wh.body is Block: (wh.body as Block).body else: [wh.body],
-					r, smType, baseAsmType, isVoidRet, fieldTypes, classMembers,
-					cases, curStateBox, [], nextStateBox, awaitIdxBox, forIdxBox,
-					loopBreakStates, loopContinueStates
+					[], lctx
 				)
 				loopBreakStates.remove(loopBreakStates.count - 1)
 				loopContinueStates.remove(loopContinueStates.count - 1)
@@ -539,9 +546,7 @@ class PassLowerConcurrency {
 				curStateBox.value = bodyState
 				var bodyStmts = _lowerStmtList(
 					if fr.body is Block: (fr.body as Block).body else: [fr.body],
-					r, smType, baseAsmType, isVoidRet, fieldTypes, classMembers,
-					cases, curStateBox, [], nextStateBox, awaitIdxBox, forIdxBox,
-					loopBreakStates, loopContinueStates
+					[], lctx
 				)
 				loopBreakStates.remove(loopBreakStates.count - 1)
 				loopContinueStates.remove(loopContinueStates.count - 1)
@@ -740,11 +745,21 @@ class PassLowerConcurrency {
 		var forIdxBox = Box<Int>(0)
 		var loopBreakStates [Int] = []
 		var loopContinueStates [Int] = []
-		var curStmts = _lowerStmtList(
-			body.body, r, smType, baseAsmType, isVoidRet, fieldTypes, _curClassMembers,
-			_curCases, curStateBox, [], nextStateBox, awaitIdxBox, forIdxBox,
-			loopBreakStates, loopContinueStates
-		)
+		var curStmts = _lowerStmtList(body.body, [], (
+			r: r,
+			smType: smType,
+			baseAsmType: baseAsmType,
+			isVoidRet: isVoidRet,
+			fieldTypes: fieldTypes,
+			classMembers: _curClassMembers,
+			cases: _curCases,
+			curStateBox: curStateBox,
+			nextStateBox: nextStateBox,
+			awaitIdxBox: awaitIdxBox,
+			forIdxBox: forIdxBox,
+			loopBreakStates: loopBreakStates,
+			loopContinueStates: loopContinueStates,
+		))
 
 		if isVoidRet {
 			var sEnd = ID(r, "self"); sEnd.type = smType

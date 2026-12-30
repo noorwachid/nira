@@ -1,5 +1,11 @@
 import Parser
 
+typealias _ProcessBlockOptions = (
+	isLoop Bool = false,
+	isFuncBoundary Bool = false,
+	initialVars [_RcVar] = [],
+)
+
 class _RcVar {
 	var name String
 	var type Type?
@@ -454,7 +460,7 @@ class PassRefCount {
 				h.body = processStmtList(h.body, true, h.range)
 				scopeStack.remove(scopeStack.count - 1)
 			} else {
-				var ph = processBlock(h, false, false)
+				var ph = processBlock(h)
 				if ph != null { eo.handler = ph }
 			}
 			return expr
@@ -681,7 +687,7 @@ class PassRefCount {
 	func makeOwnedBranch(branch Node?) Node? {
 		if branch == null { return null }
 		if branch is Block {
-			return processBlock(branch, false, false)
+			return processBlock(branch)
 		}
 		if branch is ParenExpr {
 			var ne = makeOwnedBranch(branch.expr)
@@ -743,7 +749,7 @@ class PassRefCount {
 				processTopDecl(s)
 				state.stmts.append(s)
 			} else if s is Block {
-				var pb = processBlock(s, false, false)
+				var pb = processBlock(s)
 				if pb != null { state.stmts.append(pb) }
 			} else if s is Decl {
 				var dv = s.value
@@ -881,7 +887,7 @@ class PassRefCount {
 				state.stmts.append(s)
 				popTempVars(state, s.range)
 			} else if s is While {
-				var nb = processBlock(s.body, true, false)
+				var nb = processBlock(s.body, (isLoop: true))
 				if nb != null { s.body = nb }
 				state.stmts.append(s)
 			} else if s is For {
@@ -915,7 +921,7 @@ class PassRefCount {
 				if elemType != null && isManaged(elemType) {
 					loopVars.append(_RcVar(s.varName, elemType))
 				}
-				var nb = processBlock(s.body, true, false, loopVars)
+				var nb = processBlock(s.body, (isLoop: true, initialVars: loopVars))
 				if nb != null { s.body = nb }
 				state.stmts.append(s)
 				popTempVars(state, s.range)
@@ -955,7 +961,7 @@ class PassRefCount {
 	func processBranchStmt(branch Node?) Node? {
 		if branch == null { return null }
 		if branch is Block {
-			return processBlock(branch, false, false)
+			return processBlock(branch)
 		}
 		var single [Node] = [branch]
 		scopeStack.append(_RcScope(false, false, []))
@@ -965,13 +971,13 @@ class PassRefCount {
 		return Block(branch.range, res)
 	}
 
-	func processBlock(blockNode Node?, isLoop Bool, isFuncBoundary Bool, initialVars [_RcVar] = []) Node? {
+	func processBlock(blockNode Node?, opts _ProcessBlockOptions = (:)) Node? {
 		if blockNode == null { return null }
 		if !(blockNode is Block) {
 			return processBranchStmt(blockNode)
 		}
 		var blk = blockNode as Block
-		scopeStack.append(_RcScope(isLoop, isFuncBoundary, initialVars))
+		scopeStack.append(_RcScope(opts.isLoop, opts.isFuncBoundary, opts.initialVars))
 		blk.body = processStmtList(blk.body, true, blk.range)
 		scopeStack.remove(scopeStack.count - 1)
 		return blockNode
@@ -1039,18 +1045,18 @@ class PassRefCount {
 		if node == null { return }
 		if node is FuncDecl {
 			if node.typeParams.count > 0 { return }
-			var pb = processBlock(node.body, false, true, collectManagedParams(node.params))
+			var pb = processBlock(node.body, (isFuncBoundary: true, initialVars: collectManagedParams(node.params)))
 			if pb != null { node.body = pb }
 		} else if node is CreateDecl {
-			var pb = processBlock(node.body, false, true, collectManagedParams(node.params))
+			var pb = processBlock(node.body, (isFuncBoundary: true, initialVars: collectManagedParams(node.params)))
 			if pb != null { node.body = pb }
 		} else if node is DestroyDecl {
-			var pb = processBlock(node.body, false, true)
+			var pb = processBlock(node.body, (isFuncBoundary: true))
 			if pb != null { node.body = pb }
 		} else if node is PropertyDecl {
 			var gb = node.getterBody
 			if node.hasGetter && gb != null {
-				node.getterBody = processBlock(gb, false, true)
+				node.getterBody = processBlock(gb, (isFuncBoundary: true))
 			}
 			var sb = node.setterBody
 			if node.hasSetter && sb != null {
@@ -1059,7 +1065,7 @@ class PassRefCount {
 				if isManaged(pt) {
 					setterVars.append(_RcVar("value", pt))
 				}
-				node.setterBody = processBlock(sb, false, true, setterVars)
+				node.setterBody = processBlock(sb, (isFuncBoundary: true, initialVars: setterVars))
 			}
 		} else if node is ClassDecl {
 			if node.typeParams.count > 0 { return }

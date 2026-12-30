@@ -1,6 +1,37 @@
 import Nira.Parser
 import Nira.Analyzer
 
+typealias _ClassCreatorEmitOptions = (
+	inner String = "",
+	m String = "",
+	dName String = "",
+	isClos Bool = false,
+	cl ClassDecl? = null,
+	curOwnerType Type? = null,
+	cr CreateDecl? = null,
+	inheritedCtorBaseM String = "",
+	altName String = "",
+	skipBody Bool = false,
+	splitMode Bool = false,
+)
+
+typealias _StructCreatorEmitOptions = (
+	inner String = "",
+	m String = "",
+	st StructDecl? = null,
+	cr CreateDecl? = null,
+	altName String = "",
+	skipBody Bool = false,
+	splitMode Bool = false,
+)
+
+typealias _MutHelperOptions = (
+	extraParamsDecl String = "",
+	extraArgsPass String = "",
+	callArgs String = "",
+	isUnique Bool = false,
+)
+
 func _isCBuiltinScalar(s String) Bool {
 	return s == "Int" || s == "Int8" || s == "Int16" || s == "Int32" || s == "Int64" ||
 		s == "UInt8" || s == "UInt16" || s == "UInt32" || s == "UInt64" ||
@@ -2822,7 +2853,7 @@ class _CGen {
 					}
 				}
 			} else if mem is PropertyDecl {
-				emitPropertyImpl(inner, m, true, mem as PropertyDecl, skipBody)
+				emitPropertyImpl(inner, m, mem as PropertyDecl, skipBody)
 			}
 		}
 
@@ -2879,24 +2910,52 @@ class _CGen {
 				else { break }
 			}
 		}
-		emitClassCreator(inner, m, dName, isClos, cl, curOwnerType, cr, inheritedCtorBaseM, "", skipBody, splitMode)
+		emitClassCreator((
+			inner: inner,
+			m: m,
+			dName: dName,
+			isClos: isClos,
+			cl: cl,
+			curOwnerType: curOwnerType,
+			cr: cr,
+			inheritedCtorBaseM: inheritedCtorBaseM,
+			skipBody: skipBody,
+			splitMode: splitMode,
+		))
 		for mem in cl.members {
 			if mem is CreateDecl && (mem as CreateDecl).name.count > 0 {
 				var acr = mem as CreateDecl
-				emitClassCreator(inner, m, dName, isClos, cl, curOwnerType, acr, "", acr.name, skipBody, splitMode)
+				emitClassCreator((
+					inner: inner,
+					m: m,
+					dName: dName,
+					isClos: isClos,
+					cl: cl,
+					curOwnerType: curOwnerType,
+					cr: acr,
+					altName: acr.name,
+					skipBody: skipBody,
+					splitMode: splitMode,
+				))
 			}
 		}
 
 		curClass = null
 	}
 
-	func emitClassCreator(inner String, m String, dName String, isClos Bool, cl ClassDecl, curOwnerType Type?, cr CreateDecl?, inheritedCtorBaseM String, altName String, skipBody Bool, splitMode Bool) {
-		var crThrows = if cr != null: cr.canThrow else: false
-		var errRetType Type? = if crThrows: ErrorType(curOwnerType) else: curOwnerType
+	func emitClassCreator(opts _ClassCreatorEmitOptions) {
+		var cl = opts.cl
+		if cl == null { return }
+		var inner = opts.inner
+		var m = opts.m
+		var dName = opts.dName
+		var crRef = opts.cr
+		var crThrows = if crRef != null: crRef.canThrow else: false
+		var errRetType Type? = if crThrows: ErrorType(opts.curOwnerType) else: opts.curOwnerType
 		var retCType = "\{m}*"
 		if crThrows { retCType = cType(errRetType) }
 
-		var suffix = if altName.count > 0: "_\{altName}" else: ""
+		var suffix = if opts.altName.count > 0: "_\{opts.altName}" else: ""
 		var cName = "Nrc\{inner}\{suffix}"
 		var nName = "Nrn\{inner}\{suffix}"
 
@@ -2904,7 +2963,6 @@ class _CGen {
 		if crThrows { cHead = cType(ErrorType(null)) }
 		var cSig = "\{cHead} \{cName}(\{m}* Nr_self"
 		var nSig = "\{retCType} \{nName}("
-		var crRef = cr
 		if crRef != null {
 			var p = 0
 			while p < crRef.params.count {
@@ -2923,8 +2981,8 @@ class _CGen {
 		cSig.append(")")
 		nSig.append(")")
 
-		var ctorWeak = if splitMode && cl.materializedTypeArgs.count > 0: "__attribute__((weak)) " else: ""
-		if skipBody {
+		var ctorWeak = if opts.splitMode && cl.materializedTypeArgs.count > 0: "__attribute__((weak)) " else: ""
+		if opts.skipBody {
 			outDecls.append("extern \{cSig};\nextern \{nSig};\n\n")
 		} else {
 			outDecls.append("\{ctorWeak}\{cSig};\n\{ctorWeak}\{nSig};\n\n")
@@ -2942,8 +3000,8 @@ class _CGen {
 					}
 				}
 			}
-			if crRef != null && inheritedCtorBaseM.count > 0 {
-				outFuncs.append("    Nrc\{innerDeclName(inheritedCtorBaseM)}((\{inheritedCtorBaseM}*)Nr_self")
+			if crRef != null && opts.inheritedCtorBaseM.count > 0 {
+				outFuncs.append("    Nrc\{innerDeclName(opts.inheritedCtorBaseM)}((\{opts.inheritedCtorBaseM}*)Nr_self")
 				for p in crRef.params {
 					var pVar = if p.isGenerated: "Nry\{p.name}" else: "Nr_\{p.name}"
 					outFuncs.append(", \{pVar}")
@@ -2965,7 +3023,7 @@ class _CGen {
 			outFuncs.append("    ((NrxObject*)_obj)->weak_count = 1;\n")
 			outFuncs.append("    ((NrxObject*)_obj)->type_info = &Nrti_\{m};\n")
 			outFuncs.append("    ((NrxObject*)_obj)->destroy_fn = \{dName};\n")
-			if isClos {
+			if opts.isClos {
 				outFuncs.append("    _obj->_call = (void*)Nrm\{inner}_call;\n")
 			} else if classNeedsVTable(m) {
 				var root = findRootBaseClass(m)
@@ -3072,7 +3130,7 @@ class _CGen {
 					outFuncs.append("}\n\n")
 				}
 			} else if mem is PropertyDecl {
-				emitPropertyImpl(inner, m, false, mem as PropertyDecl, skipBody)
+				emitPropertyImpl(inner, m, mem as PropertyDecl, skipBody)
 			}
 		}
 
@@ -3083,24 +3141,28 @@ class _CGen {
 				break
 			}
 		}
-		emitStructCreator(inner, m, st, cr, "", skipBody, splitMode)
+		emitStructCreator((inner: inner, m: m, st: st, cr: cr, skipBody: skipBody, splitMode: splitMode))
 		for mem in st.members {
 			if mem is CreateDecl && (mem as CreateDecl).name.count > 0 {
 				var acr = mem as CreateDecl
-				emitStructCreator(inner, m, st, acr, acr.name, skipBody, splitMode)
+				emitStructCreator((inner: inner, m: m, st: st, cr: acr, altName: acr.name, skipBody: skipBody, splitMode: splitMode))
 			}
 		}
 		curStruct = null
 	}
 
-	func emitStructCreator(inner String, m String, st StructDecl, cr CreateDecl?, altName String, skipBody Bool, splitMode Bool) {
-		var suffix = if altName.count > 0: "_\{altName}" else: ""
+	func emitStructCreator(opts _StructCreatorEmitOptions) {
+		var st = opts.st
+		if st == null { return }
+		var inner = opts.inner
+		var m = opts.m
+		var crRef = opts.cr
+		var suffix = if opts.altName.count > 0: "_\{opts.altName}" else: ""
 		var cName = "Nrc\{inner}\{suffix}"
-		var crThrows = if cr != null: cr.canThrow else: false
+		var crThrows = if crRef != null: crRef.canThrow else: false
 		var curOwnerType Type? = if st.type != null: st.type else: UnitType(st.name)
 		var retCType = if crThrows: cType(ErrorType(curOwnerType)) else: m
 		var cSig = "\{retCType} \{cName}("
-		var crRef = cr
 		if crRef != null && crRef.params.count > 0 {
 			var p = 0
 			while p < crRef.params.count {
@@ -3114,8 +3176,8 @@ class _CGen {
 			cSig.append("void")
 		}
 		cSig.append(")")
-		var ctorWeak = if splitMode && st.materializedTypeArgs.count > 0: "__attribute__((weak)) " else: ""
-		if skipBody {
+		var ctorWeak = if opts.splitMode && st.materializedTypeArgs.count > 0: "__attribute__((weak)) " else: ""
+		if opts.skipBody {
 			outDecls.append("extern \{cSig};\n\n")
 		} else {
 			outDecls.append("\{ctorWeak}\{cSig};\n\n")
@@ -3146,7 +3208,7 @@ class _CGen {
 		}
 	}
 
-	func emitPropertyImpl(inner String, ownerMangled String, isClass Bool, prop PropertyDecl, skipBody Bool = false) {
+	func emitPropertyImpl(inner String, ownerMangled String, prop PropertyDecl, skipBody Bool = false) {
 		var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
 		var gb = prop.getterBody
 		if prop.hasGetter && gb != null {
@@ -5004,21 +5066,21 @@ class _CGen {
 		return res
 	}
 
-	func emitArrMutHelper(arrM String, target Node, tt Type?, fnSuffix String, extraParamsDecl String, extraArgsPass String, callArgs String, isUnique Bool = false) String {
-		var commaCall = if callArgs.count > 0: ", \{callArgs}" else: ""
-		var commaPass = if extraArgsPass.count > 0: ", \{extraArgsPass}" else: ""
+	func emitArrMutHelper(arrM String, target Node, tt Type?, fnSuffix String, opts _MutHelperOptions) String {
+		var commaCall = if opts.callArgs.count > 0: ", \{opts.callArgs}" else: ""
+		var commaPass = if opts.extraArgsPass.count > 0: ", \{opts.extraArgsPass}" else: ""
 		if isSubscriptBasedLValue(target) {
 			var lv = emitMutLValueExpr(target)
-			var ptr = if isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
+			var ptr = if opts.isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
 			return "\{arrM}\{fnSuffix}(\{ptr}\{commaCall})"
 		}
 		if isAddressableLValue(target) {
 			var lv = emitLValue(target)
-			var ptr = if isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
+			var ptr = if opts.isUnique: "&(\{lv})" else: "\{arrM}_uniq(&(\{lv}))"
 			return "\{arrM}\{fnSuffix}(\{ptr}\{commaCall})"
 		}
 		var hName = "NryArrMut_\{nextTmp()}"
-		var sig = "static void \{hName}(\{arrM} a\{extraParamsDecl})"
+		var sig = "static void \{hName}(\{arrM} a\{opts.extraParamsDecl})"
 		extraProtos.append("\{sig};\n")
 		extraHelpers.append("\{sig} { \{arrM}\{fnSuffix}(\{arrM}_uniq(&a)\{commaPass}); ")
 		var rel = emitReleaseStmt(tt, "a")
@@ -5027,10 +5089,10 @@ class _CGen {
 		return "\{hName}(\{emitExpr(target)}\{commaCall})"
 	}
 
-	func emitStringMutHelper(fnBase String, target Node, extraParamsDecl String, extraArgsPass String, callArgs String, isUnique Bool) String {
-		var fnName = if isUnique: "\{fnBase}Unique" else: fnBase
-		var commaCall = if callArgs.count > 0: ", \{callArgs}" else: ""
-		var commaPass = if extraArgsPass.count > 0: ", \{extraArgsPass}" else: ""
+	func emitStringMutHelper(fnBase String, target Node, opts _MutHelperOptions) String {
+		var fnName = if opts.isUnique: "\{fnBase}Unique" else: fnBase
+		var commaCall = if opts.callArgs.count > 0: ", \{opts.callArgs}" else: ""
+		var commaPass = if opts.extraArgsPass.count > 0: ", \{opts.extraArgsPass}" else: ""
 		if isSubscriptBasedLValue(target) {
 			return "\{fnName}(&(\{emitMutLValueExpr(target)})\{commaCall})"
 		}
@@ -5038,8 +5100,8 @@ class _CGen {
 			return "\{fnName}(&(\{emitLValue(target)})\{commaCall})"
 		}
 		var hName = "NryStrMut_\{nextTmp()}"
-		extraProtos.append("static void \{hName}(Nr_String s\{extraParamsDecl});\n")
-		extraHelpers.append("static void \{hName}(Nr_String s\{extraParamsDecl}) { \{fnBase}(&s\{commaPass}); Nrrr6String(s); }\n\n")
+		extraProtos.append("static void \{hName}(Nr_String s\{opts.extraParamsDecl});\n")
+		extraHelpers.append("static void \{hName}(Nr_String s\{opts.extraParamsDecl}) { \{fnBase}(&s\{commaPass}); Nrrr6String(s); }\n\n")
 		return "\{hName}(\{emitExpr(target)}\{commaCall})"
 	}
 
@@ -5799,16 +5861,16 @@ class _CGen {
 
 			if isStringType(tt) {
 				if baseCallee.member == "append" && c.args.count == 1 {
-					return emitStringMutHelper("NrxStringAppend", baseCallee.target, ", Nr_String other", "other", emitExpr(c.args[0]), c.isUniqueTarget)
+					return emitStringMutHelper("NrxStringAppend", baseCallee.target, (extraParamsDecl: ", Nr_String other", extraArgsPass: "other", callArgs: emitExpr(c.args[0]), isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "insert" && c.args.count == 2 {
-					return emitStringMutHelper("NrxStringInsert", baseCallee.target, ", Nr_Int idx, Nr_String other", "idx, other", "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", c.isUniqueTarget)
+					return emitStringMutHelper("NrxStringInsert", baseCallee.target, (extraParamsDecl: ", Nr_Int idx, Nr_String other", extraArgsPass: "idx, other", callArgs: "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "remove" && c.args.count == 2 {
-					return emitStringMutHelper("NrxStringRemove", baseCallee.target, ", Nr_Int idx, Nr_Int len", "idx, len", "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", c.isUniqueTarget)
+					return emitStringMutHelper("NrxStringRemove", baseCallee.target, (extraParamsDecl: ", Nr_Int idx, Nr_Int len", extraArgsPass: "idx, len", callArgs: "\{emitExpr(c.args[0])}, \{emitExpr(c.args[1])}", isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
-					return emitStringMutHelper("NrxStringClear", baseCallee.target, "", "", "", c.isUniqueTarget)
+					return emitStringMutHelper("NrxStringClear", baseCallee.target, (isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "slice" && c.args.count == 2 {
 					return "NrxStringSlice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
@@ -6047,17 +6109,17 @@ class _CGen {
 				var arrM = cType(tt)
 				if baseCallee.member == "append" && c.args.count == 1 {
 					var valExpr = wrapAssignValue(elT, c.args[0], emitExpr(c.args[0]))
-					return emitArrMutHelper(arrM, baseCallee.target, tt, "_append", ", \{cDeclVar(elT, "v")}", "v", valExpr, c.isUniqueTarget)
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_append", (extraParamsDecl: ", \{cDeclVar(elT, "v")}", extraArgsPass: "v", callArgs: valExpr, isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "insert" && c.args.count == 2 {
 					var valExpr = wrapAssignValue(elT, c.args[1], emitExpr(c.args[1]))
-					return emitArrMutHelper(arrM, baseCallee.target, tt, "_insert", ", Nr_Int idx, \{cDeclVar(elT, "v")}", "idx, v", "\{emitExpr(c.args[0])}, \{valExpr}", c.isUniqueTarget)
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_insert", (extraParamsDecl: ", Nr_Int idx, \{cDeclVar(elT, "v")}", extraArgsPass: "idx, v", callArgs: "\{emitExpr(c.args[0])}, \{valExpr}", isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "remove" && c.args.count == 1 {
-					return emitArrMutHelper(arrM, baseCallee.target, tt, "_remove", ", Nr_Int idx", "idx", emitExpr(c.args[0]), c.isUniqueTarget)
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_remove", (extraParamsDecl: ", Nr_Int idx", extraArgsPass: "idx", callArgs: emitExpr(c.args[0]), isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "clear" && c.args.count == 0 {
-					return emitArrMutHelper(arrM, baseCallee.target, tt, "_clear", "", "", "", c.isUniqueTarget)
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_clear", (isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "find" && c.args.count == 1 {
 					var elemC = cType(elT)
@@ -6090,7 +6152,7 @@ class _CGen {
 					return "\{arrM}_slice(\{emitExpr(baseCallee.target)}, \{emitExpr(c.args[0])}, \{emitExpr(c.args[1])})"
 				}
 				if baseCallee.member == "reverse" && c.args.count == 0 {
-					return emitArrMutHelper(arrM, baseCallee.target, tt, "_reverse", "", "", "", c.isUniqueTarget)
+					return emitArrMutHelper(arrM, baseCallee.target, tt, "_reverse", (isUnique: c.isUniqueTarget))
 				}
 				if baseCallee.member == "reversed" && c.args.count == 0 {
 					return "\{arrM}_reversed(\{emitExpr(baseCallee.target)})"
@@ -6106,7 +6168,7 @@ class _CGen {
 							extraProtos.append("static void \{mutName}(\{arrM}* a);\n")
 							extraHelpers.append("static void \{mutName}(\{arrM}* a) { if (!a->heap || a->heap->count <= 1) return; \{qs.qsName}(a->heap->items, 0, (Nr_Int)a->heap->count - 1); }\n\n")
 						}
-						return emitArrMutHelper(arrM, baseCallee.target, tt, suffix, "", "", "", c.isUniqueTarget)
+						return emitArrMutHelper(arrM, baseCallee.target, tt, suffix, (isUnique: c.isUniqueTarget))
 					} else {
 						var suffix = "_sort_cl_\{encodeTypeInner(cmpArg.type)}"
 						var mutName = "\{arrM}\{suffix}"
@@ -6115,7 +6177,7 @@ class _CGen {
 							extraProtos.append("static void \{mutName}(\{arrM}* a, \{qs.clC} cmp);\n")
 							extraHelpers.append("static void \{mutName}(\{arrM}* a, \{qs.clC} cmp) { if (!a->heap || a->heap->count <= 1) return; \{qs.qsName}(a->heap->items, 0, (Nr_Int)a->heap->count - 1, cmp); }\n\n")
 						}
-						return emitArrMutHelper(arrM, baseCallee.target, tt, suffix, ", \{qs.clC} cmp", "cmp", qs.fnExpr, c.isUniqueTarget)
+						return emitArrMutHelper(arrM, baseCallee.target, tt, suffix, (extraParamsDecl: ", \{qs.clC} cmp", extraArgsPass: "cmp", callArgs: qs.fnExpr, isUnique: c.isUniqueTarget))
 					}
 				}
 				if baseCallee.member == "sorted" && (c.args.count == 0 || c.args.count == 1) {
@@ -6801,24 +6863,31 @@ class _CGen {
 		}
 	}
 
-	func _detectRuntimeFeatures(body String) CRuntimeFeatures {
+	func _anyBufContains(bufs [String], pat String) Bool {
+		for buf in bufs {
+			if buf.count >= pat.count && buf.contains(pat) { return true }
+		}
+		return false
+	}
+
+	func _detectRuntimeFeaturesFromBuffers(bufs [String]) CRuntimeFeatures {
 		var f = CRuntimeFeatures()
-		f.usesReflection = hasReflection || body.contains("NrxReflect") || body.contains("Nr_Mirror") || body.contains("NrxAnyArray")
-		f.usesAsync = body.contains("NrM1x13TaskScheduler") || body.contains("NrxTaskRunUntil") || body.contains("NrxThreadPoolSubmit") || body.contains("NrxAsyncHeader") || body.contains("NrxAsyncVTable") || body.contains("Nrm_AsyncIO_")
-		f.usesConcurrency = f.usesAsync || body.contains("Nr_Thread") || body.contains("Nrn_Thread_") || body.contains("Nrm_Thread_") || body.contains("Nr_Mutex") || body.contains("Nrn_Mutex") || body.contains("Nrm_Mutex_") || body.contains("Nr_ConditionVariable") || body.contains("Nrn_ConditionVariable") || body.contains("Nrm_ConditionVariable_") || body.contains("Nr_RwLock") || body.contains("Nrn_RwLock") || body.contains("Nrm_RwLock_") || body.contains("Nr_Semaphore") || body.contains("Nrn_Semaphore") || body.contains("Nrm_Semaphore_") || body.contains("Nr_WaitGroup") || body.contains("Nrn_WaitGroup") || body.contains("Nrm_WaitGroup_") || body.contains("Nr_Barrier") || body.contains("Nrn_Barrier") || body.contains("Nrm_Barrier_") || body.contains("pthread_")
-		f.usesDynamicLib = f.usesConcurrency || body.contains("NrxDynamicLibrary") || body.contains("dlopen") || body.contains("dlsym") || body.contains("LoadLibrary")
-		f.usesTaskStatus = f.usesAsync || body.contains("Nr_TaskStatus")
-		f.usesByteBuffer = f.usesAsync || body.contains("Nr_ByteBuffer") || body.contains("Nrn_ByteBuffer") || body.contains("NrxCToByteBuffer") || body.contains("NrxCBufferPointer") || body.contains("NrxByteBuffer")
-		f.usesError = f.usesReflection || f.usesAsync || body.contains("Nr_Error") || body.contains("Nrn_Error") || body.contains("Nrti_Nr_Error")
-		f.usesAny = f.usesReflection || f.usesAsync || body.contains("Nr_Any") || body.contains("NrxAny") || body.contains("Nrra3Any") || body.contains("Nrrr3Any")
-		f.usesWeakRef = body.contains("NrxWeak")
-		f.usesFlags = body.contains("NrxFlagsCount")
-		f.usesRange = body.contains("NrxRange")
-		f.usesObject = f.usesWeakRef || f.usesError || f.usesByteBuffer || f.usesConcurrency || f.usesAsync || body.contains("NrxObject") || body.contains("NrxRetain") || body.contains("NrxRelease")
-		f.usesTypeInfo = f.usesObject || f.usesAny || f.usesReflection || f.usesError || body.contains("NrxTypeInfo") || body.contains("NrxIsSubclass")
-		f.usesStringEdit = f.usesReflection || body.contains("NrxStringSet") || body.contains("NrxStringClear") || body.contains("NrxStringAppend") || body.contains("NrxStringInsert") || body.contains("NrxStringRemove") || body.contains("NrxStringSlice") || body.contains("NrxStringStartsWith") || body.contains("NrxStringEndsWith") || body.contains("NrxStringFind") || body.contains("NrxStringContains") || body.contains("NrxStringReplace") || body.contains("NrxStringCompare") || body.contains("NrxStringEq") || body.contains("NrxStringFromFloat") || body.contains("NrxStringFromBool") || body.contains("NrxStringFromNull") || body.contains("NrxCToString") || body.contains("NrxCFromCString") || body.contains("NrxStringGet") || body.contains("NrxStringCstr") || body.contains("NrxStringCow")
-		f.usesString = f.usesStringEdit || f.usesError || f.usesReflection || f.usesAsync || body.contains("Nr_String") || body.contains("NrxString") || body.contains("NrxConstString") || body.contains("Nr_print") || body.contains("Nrra6String") || body.contains("Nrrr6String") || body.contains("NrxStringFromInt") || body.contains("NrxStringConcat2")
-		f.usesAtomics = f.usesObject || f.usesWeakRef || f.usesString || body.contains("NrxAtomic")
+		f.usesReflection = hasReflection || _anyBufContains(bufs, "NrxReflect") || _anyBufContains(bufs, "Nr_Mirror") || _anyBufContains(bufs, "NrxAnyArray")
+		f.usesAsync = _anyBufContains(bufs, "NrM1x13TaskScheduler") || _anyBufContains(bufs, "NrxTaskRunUntil") || _anyBufContains(bufs, "NrxThreadPoolSubmit") || _anyBufContains(bufs, "NrxAsyncHeader") || _anyBufContains(bufs, "NrxAsyncVTable") || _anyBufContains(bufs, "Nrm_AsyncIO_")
+		f.usesConcurrency = f.usesAsync || _anyBufContains(bufs, "Nr_Thread") || _anyBufContains(bufs, "Nrn_Thread_") || _anyBufContains(bufs, "Nrm_Thread_") || _anyBufContains(bufs, "Nr_Mutex") || _anyBufContains(bufs, "Nrn_Mutex") || _anyBufContains(bufs, "Nrm_Mutex_") || _anyBufContains(bufs, "Nr_ConditionVariable") || _anyBufContains(bufs, "Nrn_ConditionVariable") || _anyBufContains(bufs, "Nrm_ConditionVariable_") || _anyBufContains(bufs, "Nr_RwLock") || _anyBufContains(bufs, "Nrn_RwLock") || _anyBufContains(bufs, "Nrm_RwLock_") || _anyBufContains(bufs, "Nr_Semaphore") || _anyBufContains(bufs, "Nrn_Semaphore") || _anyBufContains(bufs, "Nrm_Semaphore_") || _anyBufContains(bufs, "Nr_WaitGroup") || _anyBufContains(bufs, "Nrn_WaitGroup") || _anyBufContains(bufs, "Nrm_WaitGroup_") || _anyBufContains(bufs, "Nr_Barrier") || _anyBufContains(bufs, "Nrn_Barrier") || _anyBufContains(bufs, "Nrm_Barrier_") || _anyBufContains(bufs, "pthread_")
+		f.usesDynamicLib = f.usesConcurrency || _anyBufContains(bufs, "NrxDynamicLibrary") || _anyBufContains(bufs, "dlopen") || _anyBufContains(bufs, "dlsym") || _anyBufContains(bufs, "LoadLibrary")
+		f.usesTaskStatus = f.usesAsync || _anyBufContains(bufs, "Nr_TaskStatus")
+		f.usesByteBuffer = f.usesAsync || _anyBufContains(bufs, "Nr_ByteBuffer") || _anyBufContains(bufs, "Nrn_ByteBuffer") || _anyBufContains(bufs, "NrxCToByteBuffer") || _anyBufContains(bufs, "NrxCBufferPointer") || _anyBufContains(bufs, "NrxByteBuffer")
+		f.usesError = f.usesReflection || f.usesAsync || _anyBufContains(bufs, "Nr_Error") || _anyBufContains(bufs, "Nrn_Error") || _anyBufContains(bufs, "Nrti_Nr_Error")
+		f.usesAny = f.usesReflection || f.usesAsync || _anyBufContains(bufs, "Nr_Any") || _anyBufContains(bufs, "NrxAny") || _anyBufContains(bufs, "Nrra3Any") || _anyBufContains(bufs, "Nrrr3Any")
+		f.usesWeakRef = _anyBufContains(bufs, "NrxWeak")
+		f.usesFlags = _anyBufContains(bufs, "NrxFlagsCount")
+		f.usesRange = _anyBufContains(bufs, "NrxRange")
+		f.usesObject = f.usesWeakRef || f.usesError || f.usesByteBuffer || f.usesConcurrency || f.usesAsync || _anyBufContains(bufs, "NrxObject") || _anyBufContains(bufs, "NrxRetain") || _anyBufContains(bufs, "NrxRelease")
+		f.usesTypeInfo = f.usesObject || f.usesAny || f.usesReflection || f.usesError || _anyBufContains(bufs, "NrxTypeInfo") || _anyBufContains(bufs, "NrxIsSubclass")
+		f.usesStringEdit = f.usesReflection || _anyBufContains(bufs, "NrxStringSet") || _anyBufContains(bufs, "NrxStringClear") || _anyBufContains(bufs, "NrxStringAppend") || _anyBufContains(bufs, "NrxStringInsert") || _anyBufContains(bufs, "NrxStringRemove") || _anyBufContains(bufs, "NrxStringSlice") || _anyBufContains(bufs, "NrxStringStartsWith") || _anyBufContains(bufs, "NrxStringEndsWith") || _anyBufContains(bufs, "NrxStringFind") || _anyBufContains(bufs, "NrxStringContains") || _anyBufContains(bufs, "NrxStringReplace") || _anyBufContains(bufs, "NrxStringCompare") || _anyBufContains(bufs, "NrxStringEq") || _anyBufContains(bufs, "NrxStringFromFloat") || _anyBufContains(bufs, "NrxStringFromBool") || _anyBufContains(bufs, "NrxStringFromNull") || _anyBufContains(bufs, "NrxCToString") || _anyBufContains(bufs, "NrxCFromCString") || _anyBufContains(bufs, "NrxStringGet") || _anyBufContains(bufs, "NrxStringCstr") || _anyBufContains(bufs, "NrxStringCow")
+		f.usesString = f.usesStringEdit || f.usesError || f.usesReflection || f.usesAsync || _anyBufContains(bufs, "Nr_String") || _anyBufContains(bufs, "NrxString") || _anyBufContains(bufs, "NrxConstString") || _anyBufContains(bufs, "Nr_print") || _anyBufContains(bufs, "Nrra6String") || _anyBufContains(bufs, "Nrrr6String") || _anyBufContains(bufs, "NrxStringFromInt") || _anyBufContains(bufs, "NrxStringConcat2")
+		f.usesAtomics = f.usesObject || f.usesWeakRef || f.usesString || _anyBufContains(bufs, "NrxAtomic")
 		return f
 	}
 
@@ -6832,20 +6901,17 @@ class _CGen {
 			emitReflectionMetadata()
 		}
 
-		var body = ""
-		body.append(outTypes.s)
-		body.append(typeProtos.s)
-		body.append(outDecls.s)
-		body.append(extraProtos.s)
-		body.append("\n")
-		body.append(outGlobals.s)
-		body.append("\n")
-		body.append(typeHelpers.s)
-		body.append(extraHelpers.s)
-		body.append(outFuncs.s)
-		body.append(outMain.s)
-
-		var feat = _detectRuntimeFeatures(body)
+		var feat = _detectRuntimeFeaturesFromBuffers([
+			outTypes.s,
+			typeProtos.s,
+			outDecls.s,
+			extraProtos.s,
+			outGlobals.s,
+			typeHelpers.s,
+			extraHelpers.s,
+			outFuncs.s,
+			outMain.s,
+		])
 		var preamble = emitCPreamble(feat)
 		var asyncProtos = if feat.usesConcurrency: emitAsyncProtos(targetOS) else: ""
 		var asyncHelpers = if feat.usesConcurrency: emitAsyncHelpers(targetOS) else: ""

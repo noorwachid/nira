@@ -5,11 +5,15 @@ class PassResolve {
 	var importedScopes [Scope]
 	var importedPaths [[String]]
 	var loopDepth Int
+	var skipBodies Bool
+	var genericDepth Int
 
 	create(ctx AnalyzerContext) {
 		self.importedScopes = []
 		self.importedPaths = []
 		self.loopDepth = 0
+		self.skipBodies = false
+		self.genericDepth = 0
 		self.ctx = ctx
 	}
 
@@ -514,10 +518,12 @@ class PassResolve {
 			}
 		}
 
-		var savedLoop = loopDepth
-		loopDepth = 0
-		fn.body = visitBlockBodyWithExistingScope(fnScope, fn.body)
-		loopDepth = savedLoop
+		if !skipBodies || fn.typeParams.count > 0 || genericDepth > 0 {
+			var savedLoop = loopDepth
+			loopDepth = 0
+			fn.body = visitBlockBodyWithExistingScope(fnScope, fn.body)
+			loopDepth = savedLoop
+		}
 		return node
 	}
 
@@ -539,19 +545,23 @@ class PassResolve {
 			}
 		}
 
-		var savedLoop = loopDepth
-		loopDepth = 0
-		cr.body = visitBlockBodyWithExistingScope(crScope, cr.body)
-		loopDepth = savedLoop
+		if !skipBodies || genericDepth > 0 {
+			var savedLoop = loopDepth
+			loopDepth = 0
+			cr.body = visitBlockBodyWithExistingScope(crScope, cr.body)
+			loopDepth = savedLoop
+		}
 		return node
 	}
 
 	func visitDestroyDecl(scope Scope, node Node) Node {
 		var ds = node as DestroyDecl
-		var savedLoop = loopDepth
-		loopDepth = 0
-		ds.body = visitBlock(scope, ds.body, ScopeKind.function)
-		loopDepth = savedLoop
+		if !skipBodies || genericDepth > 0 {
+			var savedLoop = loopDepth
+			loopDepth = 0
+			ds.body = visitBlock(scope, ds.body, ScopeKind.function)
+			loopDepth = savedLoop
+		}
 		return node
 	}
 
@@ -560,19 +570,21 @@ class PassResolve {
 		if prop.typeLiteral != null {
 			validateTypeLiteral(scope, prop.typeLiteral)
 		}
-		var savedLoop = loopDepth
-		loopDepth = 0
-		if prop.hasGetter && prop.getterBody != null {
-			prop.getterBody = visitBlock(scope, prop.getterBody, ScopeKind.function)
+		if !skipBodies || genericDepth > 0 {
+			var savedLoop = loopDepth
+			loopDepth = 0
+			if prop.hasGetter && prop.getterBody != null {
+				prop.getterBody = visitBlock(scope, prop.getterBody, ScopeKind.function)
+			}
+			if prop.hasSetter && prop.setterBody != null {
+				var setScope = Scope(ScopeKind.function, scope)
+				var valSym = SymbolInfo("value", SymbolKind.param, prop.range)
+				if prop.typeLiteral != null { valSym.type = prop.typeLiteral.type }
+				setScope.define(valSym)
+				prop.setterBody = visitBlockBodyWithExistingScope(setScope, prop.setterBody)
+			}
+			loopDepth = savedLoop
 		}
-		if prop.hasSetter && prop.setterBody != null {
-			var setScope = Scope(ScopeKind.function, scope)
-			var valSym = SymbolInfo("value", SymbolKind.param, prop.range)
-			if prop.typeLiteral != null { valSym.type = prop.typeLiteral.type }
-			setScope.define(valSym)
-			prop.setterBody = visitBlockBodyWithExistingScope(setScope, prop.setterBody)
-		}
-		loopDepth = savedLoop
 		return node
 	}
 
@@ -617,11 +629,13 @@ class PassResolve {
 			}
 		}
 
+		if cl.typeParams.count > 0 { genericDepth += 1 }
 		var i = 0
 		while i < cl.members.count {
 			cl.members[i] = visitStmt(typeScope, cl.members[i])
 			i += 1
 		}
+		if cl.typeParams.count > 0 { genericDepth -= 1 }
 		return node
 	}
 
@@ -650,11 +664,13 @@ class PassResolve {
 		for tp in st.typeParams {
 			typeScope.define(SymbolInfo(tp, SymbolKind.genericParam, st.range))
 		}
+		if st.typeParams.count > 0 { genericDepth += 1 }
 		var i = 0
 		while i < st.members.count {
 			st.members[i] = visitStmt(typeScope, st.members[i])
 			i += 1
 		}
+		if st.typeParams.count > 0 { genericDepth -= 1 }
 		return node
 	}
 

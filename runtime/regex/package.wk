@@ -7,36 +7,12 @@
 		"source/Regex.nira",
 	],
 
-	platforms: (
-		linux: (
-			c: (
-				sources: [
-					"c/linux_regex_shim.c",
-				],
-				libraries: [
-					"pcre2-8",
-				],
-			),
-		),
-		macos: (
-			c: (
-				sources: [
-					"c/linux_regex_shim.c",
-				],
-				libraries: [
-					"pcre2-8",
-				],
-			),
-		),
-		windows: (
-			c: (
-				sources: [
-					"c/linux_regex_shim.c",
-				],
-				libraries: [
-					"pcre2-8",
-				],
-			),
-		),
+	c: (
+		sources: [
+			"c/regex_shim.c",
+		],
+		libraries: [
+			"pcre2-8",
+		],
 	),
 )

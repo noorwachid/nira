@@ -12,37 +12,20 @@
 		"source/Tls.nira",
 	],
 
+	c: (
+		sources: [
+			"c/tls_shim.c",
+		],
+		libraries: [
+			"ssl",
+			"crypto",
+		],
+	),
+
 	platforms: (
-		linux: (
-			c: (
-				sources: [
-					"c/linux_tls_shim.c",
-				],
-				libraries: [
-					"ssl",
-					"crypto",
-				],
-			),
-		),
-		macos: (
-			c: (
-				sources: [
-					"c/linux_tls_shim.c",
-				],
-				libraries: [
-					"ssl",
-					"crypto",
-				],
-			),
-		),
 		windows: (
 			c: (
-				sources: [
-					"c/linux_tls_shim.c",
-				],
 				libraries: [
-					"ssl",
-					"crypto",
 					"ws2_32",
 				],
 			),

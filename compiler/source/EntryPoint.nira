@@ -93,6 +93,34 @@ typealias _BuildOptions = (
 	config [String: BuildConfigValue] = [:],
 )
 
+typealias _CCompileOptions = (
+	cCfg PackageCConfig? = null,
+	release Bool = false,
+	debug Bool = false,
+	compileObjOnly Bool = false,
+	okMessage String = "",
+	linkLibs [String] = [],
+)
+
+typealias _SharedLibBuildOptions = (
+	depId String = "",
+	manifest PackageManifest? = null,
+	ownSpecs [SourceFileSpec] = [],
+	allSpecs [SourceFileSpec] = [],
+	cacheDir String = "",
+	objDir String = "",
+	soOut String = "",
+	externalRoots [String] = [],
+	cCfg PackageCConfig? = null,
+	release Bool = false,
+	debug Bool = false,
+	depRebuilt Bool = false,
+	bytesCache [String: [Byte]] = [:],
+	depApiHashes [String: String] = [:],
+	cachedApiHash String = "",
+	logMu Mutex? = null,
+)
+
 func _isWindowsHost() Bool {
 	return createPlatform().getOS() == "windows"
 }
@@ -225,11 +253,11 @@ func _compileCSourceWithFlags(
 	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
 }
 
-func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], release Bool, debug Bool, cCfg PackageCConfig? = null) Bool {
+func _compileCWithExecv(cCode String, outBinPath String, opts _CCompileOptions) Bool {
 	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(release)
+	var compiler = cCompiler.findCCompiler(opts.release)
 	if compiler.count == 0 {
-		if release {
+		if opts.release {
 			_writeErr("error: no optimizing C compiler found (tried gcc, clang)\n")
 		} else {
 			_writeErr("error: no C compiler found (tried tcc, gcc, clang)\n")
@@ -237,15 +265,16 @@ func _compileCWithExecv(cCode String, outBinPath String, linkLibs [String], rele
 		return false
 	}
 	var args [String] = ["-x", "c", "-", "-o", outBinPath]
-	if release { args.append("-O2") } else { args.append("-O0") }
-	if debug { args.append("-g") }
+	if opts.release { args.append("-O2") } else { args.append("-O0") }
+	if opts.debug { args.append("-g") }
+	var cCfg = opts.cCfg
 	if cCfg != null {
 		for fl in cCfg.flags { args.append(fl) }
 		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 		for cs in cCfg.sources { args.append(cs) }
 	}
 	if _needsLibM() { args.append("-lm") }
-	for lib in linkLibs { args.append("-l\{lib}") }
+	for lib in opts.linkLibs { args.append("-l\{lib}") }
 	if cCfg != null {
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}
@@ -287,7 +316,7 @@ func _emitOutput(
 		var targetOS = _resolveTargetOS(opts)
 		var cCode = if singleFile: generateCCodeSingle(files[0].root, importedFiles, [], false, targetOS) else: generateCCode(files, importedFiles, [], false, targetOS)
 		var binOut = if opts.outPath.count == 0: _withExeExt("a.out") else: opts.outPath
-		return if _compileCWithExecv(cCode, binOut, opts.linkLibs, opts.flags.contains(.release), opts.flags.contains(.debug), cCfg): 0 else: 1
+		return if _compileCWithExecv(cCode, binOut, (linkLibs: opts.linkLibs, release: opts.flags.contains(.release), debug: opts.flags.contains(.debug), cCfg: cCfg)): 0 else: 1
 	}
 	return 0
 }
@@ -474,6 +503,24 @@ class _FolderGroupInfo {
 		self.latestTimestamp = 0
 	}
 }
+
+typealias _ExecBuildOptions = (
+	ownInfo _FolderGroupInfo? = null,
+	cachedOwnTs [String: Int] = [:],
+	depDirty Bool = false,
+	allSpecs [SourceFileSpec] = [],
+	cOutPath String = "",
+	objDir String = "",
+	binOutPath String = "",
+	cCfg PackageCConfig? = null,
+	release Bool = false,
+	debug Bool = false,
+	externalRoots [String] = [],
+	unity Bool = false,
+	buildEnv BuildEnvironment? = null,
+	bytesCache [String: [Byte]] = [:],
+	extSet [String: Bool] = [:],
+)
 
 func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo {
 	var info = _FolderGroupInfo()
@@ -930,12 +977,10 @@ func _runCCompileJobsParallel(jobs [_CCompileJob]) Bool {
 func _makePicObjCompileJob(
 	cFilePath String,
 	objPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool
+	opts _CCompileOptions
 ) _CCompileJob? {
 	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(release)
+	var compiler = cCompiler.findCCompiler(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return null
@@ -946,24 +991,25 @@ func _makePicObjCompileJob(
 	args.append(cFilePath)
 	args.append("-o")
 	args.append(objPath)
-	if release { args.append("-O2") } else { args.append("-O0") }
-	if debug { args.append("-g") }
-	for fl in cCfg.flags {
-		if fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,") { continue }
-		args.append(fl)
+	if opts.release { args.append("-O2") } else { args.append("-O0") }
+	if opts.debug { args.append("-g") }
+	var cCfg = opts.cCfg
+	if cCfg != null {
+		for fl in cCfg.flags {
+			if fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,") { continue }
+			args.append(fl)
+		}
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	}
-	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	return _CCompileJob(compiler, args)
 }
 
 func _compileCFileToPicObj(
 	cFilePath String,
 	objPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool
+	opts _CCompileOptions
 ) Bool {
-	var job = _makePicObjCompileJob(cFilePath, objPath, cCfg, release, debug)
+	var job = _makePicObjCompileJob(cFilePath, objPath, opts)
 	if job == null { return false }
 	return IO.execute(job.program, job.args) == 0
 }
@@ -971,13 +1017,10 @@ func _compileCFileToPicObj(
 func _makeSharedLibLinkJob(
 	objPaths [String],
 	outSoPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	okMessage String = ""
+	opts _CCompileOptions
 ) _CCompileJob? {
 	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(release)
+	var compiler = cCompiler.findCCompiler(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return null
@@ -986,45 +1029,42 @@ func _makeSharedLibLinkJob(
 	if _needsPicFlag() { args.append("-fPIC") }
 	args.append("-shared")
 	for obj in objPaths { args.append(obj) }
-	for cs in cCfg.sources { args.append(cs) }
+	var cCfg = opts.cCfg
+	if cCfg != null {
+		for cs in cCfg.sources { args.append(cs) }
+	}
 	args.append("-o")
 	args.append(outSoPath)
-	if release { args.append("-O2") } else { args.append("-O0") }
-	if debug { args.append("-g") }
-	for fl in cCfg.flags { args.append(fl) }
-	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if opts.release { args.append("-O2") } else { args.append("-O0") }
+	if opts.debug { args.append("-g") }
+	if cCfg != null {
+		for fl in cCfg.flags { args.append(fl) }
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	}
 	if _needsLibM() { args.append("-lm") }
-	for lib in cCfg.libraries { args.append("-l\{lib}") }
-	return _CCompileJob(compiler, args, "", okMessage)
+	if cCfg != null {
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
+	return _CCompileJob(compiler, args, "", opts.okMessage)
 }
 
 func _linkSharedLibFromObjs(
 	objPaths [String],
 	outSoPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool
+	opts _CCompileOptions
 ) Bool {
-	var job = _makeSharedLibLinkJob(objPaths, outSoPath, cCfg, release, debug)
+	var job = _makeSharedLibLinkJob(objPaths, outSoPath, opts)
 	if job == null { return false }
 	return IO.execute(job.program, job.args) == 0
 }
 
 func _buildSharedLibraryPackageIncremental(
-	manifest PackageManifest,
-	ownSpecs [SourceFileSpec],
-	allSpecs [SourceFileSpec],
-	cacheDir String,
-	objDir String,
-	soOut String,
-	externalRoots [String],
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	depRebuilt Bool
+	opts _SharedLibBuildOptions
 ) (ok Bool, rebuilt Bool, info _FolderGroupInfo) {
-	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
-	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
+	var manifest = if opts.manifest != null: opts.manifest else: PackageManifest()
+	var cCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
+	var info = _groupSpecsByFolder(manifest.packageDir, opts.ownSpecs)
+	var cachedTs = _loadModuleCache(opts.cacheDir, manifest.id)
 	var dirtyFolders [String: Bool] = [:]
 	var anyDirty = false
 	var objPaths [String] = []
@@ -1032,29 +1072,39 @@ func _buildSharedLibraryPackageIncremental(
 
 	for folder in info.folders {
 		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
-		var objPath = "\{objDir}/\{modName}.o"
-		var cPath = "\{objDir}/\{modName}.c"
+		var objPath = "\{opts.objDir}/\{modName}.o"
+		var cPath = "\{opts.objDir}/\{modName}.c"
 		objPaths.append(objPath)
 		cPaths.append(cPath)
-		var isDirty = depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		var isDirty = opts.depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
 		dirtyFolders[folder] = isDirty
 		if isDirty { anyDirty = true }
 	}
 
-	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
+	var needRelink = anyDirty || !Disk.Sync.isFile(opts.soOut)
 	if needRelink {
-		print("Building dependency library: \{soOut}")
+		print("Building dependency library: \{opts.soOut}")
 	}
 	if anyDirty {
-		_ensureDirRecursive(objDir)
-		var parsed = loadAndParseSourcesAsync(allSpecs)
+		_ensureDirRecursive(opts.objDir)
+		var parsed = loadAndParseSourcesAsync(opts.allSpecs)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed for library\n")
 			return (ok: false, rebuilt: false, info: info)
 		}
 		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
 		for p in parsed { withRoot.append(p) }
-		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [])
+		var dirtyFileSet [String: Bool] = [:]
+		if anyDirty {
+			for folder in info.folders {
+				if dirtyFolders[folder] {
+					for sp in info.folderSpecs[folder] {
+						dirtyFileSet[sp.filePath] = true
+					}
+				}
+			}
+		}
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], null, dirtyFileSet)
 		if res.errors.count > 0 {
 			_printSemanticErrors(res.errors)
 			return (ok: false, rebuilt: false, info: info)
@@ -1067,7 +1117,7 @@ func _buildSharedLibraryPackageIncremental(
 			var folder = info.folders[fIdx]
 			if dirtyFolders[folder] {
 				var folderExtRoots [String] = []
-				for er in externalRoots { folderExtRoots.append(er) }
+				for er in opts.externalRoots { folderExtRoots.append(er) }
 				for otherFolder in info.folders {
 					if otherFolder == folder { continue }
 					for sp in info.folderSpecs[otherFolder] {
@@ -1082,7 +1132,7 @@ func _buildSharedLibraryPackageIncremental(
 				if !_writeOutputTextFile(cPaths[fIdx], cCode) {
 					return (ok: false, rebuilt: false, info: info)
 				}
-				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug))
 				if job == null {
 					return (ok: false, rebuilt: false, info: info)
 				}
@@ -1096,12 +1146,12 @@ func _buildSharedLibraryPackageIncremental(
 	}
 
 	if needRelink {
-		if !_linkSharedLibFromObjs(objPaths, soOut, cCfg, release, debug) {
+		if !_linkSharedLibFromObjs(objPaths, opts.soOut, (cCfg: cCfg, release: opts.release, debug: opts.debug)) {
 			return (ok: false, rebuilt: false, info: info)
 		}
 	}
 
-	_saveModuleCache(cacheDir, manifest.id, info.folderTimestamps)
+	_saveModuleCache(opts.cacheDir, manifest.id, info.folderTimestamps)
 	return (ok: true, rebuilt: needRelink, info: info)
 }
 
@@ -1304,7 +1354,7 @@ func _prepareCPackageIncremental(
 			for inc in depManifest.c.includeDirectories { cUnitCfg.includeDirectories.append(joinPackagePath(depDir, inc)) }
 			for inc in rctx.cCfg.includeDirectories { cUnitCfg.includeDirectories.append(inc) }
 			for fl in depManifest.c.flags { cUnitCfg.flags.append(fl) }
-			var job = _makeTargetCompileJob(fullCSrc, objPath, cUnitCfg, rctx.release, rctx.debug, true)
+			var job = _makeTargetCompileJob(fullCSrc, objPath, (cCfg: cUnitCfg, release: rctx.release, debug: rctx.debug, compileObjOnly: true))
 			if job == null {
 				return (ok: false, pending: null, jobs: compileJobs)
 			}
@@ -1322,26 +1372,13 @@ func _prepareCPackageIncremental(
 }
 
 func _prepareSharedLibraryPackageIncremental(
-	depId String,
-	manifest PackageManifest,
-	ownSpecs [SourceFileSpec],
-	allSpecs [SourceFileSpec],
-	cacheDir String,
-	objDir String,
-	soOut String,
-	externalRoots [String],
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	depRebuilt Bool,
-	bytesCache [String: [Byte]] = [:],
-	depApiHashes [String: String] = [:],
-	cachedApiHash String = "",
-	logMu Mutex? = null
+	opts _SharedLibBuildOptions
 ) (ok Bool, pending _PendingSharedBuild?, jobs [_CCompileJob]) {
 	var compileJobs [_CCompileJob] = []
-	var info = _groupSpecsByFolder(manifest.packageDir, ownSpecs)
-	var cachedTs = _loadModuleCache(cacheDir, manifest.id)
+	var manifest = if opts.manifest != null: opts.manifest else: PackageManifest()
+	var cCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
+	var info = _groupSpecsByFolder(manifest.packageDir, opts.ownSpecs)
+	var cachedTs = _loadModuleCache(opts.cacheDir, manifest.id)
 	var dirtyFolders [String: Bool] = [:]
 	var anyDirty = false
 	var objPaths [String] = []
@@ -1349,47 +1386,58 @@ func _prepareSharedLibraryPackageIncremental(
 
 	for folder in info.folders {
 		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
-		var objPath = "\{objDir}/\{modName}.o"
-		var cPath = "\{objDir}/\{modName}.c"
+		var objPath = "\{opts.objDir}/\{modName}.o"
+		var cPath = "\{opts.objDir}/\{modName}.c"
 		objPaths.append(objPath)
 		cPaths.append(cPath)
-		var isDirty = depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
+		var isDirty = opts.depRebuilt || !Disk.Sync.isFile(objPath) || !cachedTs.has(folder) || cachedTs[folder] != info.folderTimestamps[folder]
 		dirtyFolders[folder] = isDirty
 		if isDirty { anyDirty = true }
 	}
 
-	var needRelink = anyDirty || !Disk.Sync.isFile(soOut)
+	var logMu = opts.logMu
+	var needRelink = anyDirty || !Disk.Sync.isFile(opts.soOut)
 	if needRelink {
 		if logMu != null { logMu.lock() }
-		print("Building dependency library: \{soOut}")
+		print("Building dependency library: \{opts.soOut}")
 		if logMu != null { logMu.unlock() }
 	}
-	var outApiHash = cachedApiHash
+	var outApiHash = opts.cachedApiHash
 	if anyDirty || outApiHash.count == 0 {
-		_ensureDirRecursive(objDir)
+		_ensureDirRecursive(opts.objDir)
 		var ownFileSet [String: Bool] = [:]
-		for sp in ownSpecs { ownFileSet[sp.filePath] = true }
+		for sp in opts.ownSpecs { ownFileSet[sp.filePath] = true }
 		var extSet [String: Bool] = [:]
-		for sp in allSpecs {
+		for sp in opts.allSpecs {
 			if !ownFileSet.has(sp.filePath) {
 				extSet[sp.filePath] = true
 			}
 		}
-		var parsed = parseSourcesFromBytesCache(allSpecs, bytesCache, extSet)
+		var parsed = parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, extSet, logMu == null)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed for library\n")
 			return (ok: false, pending: null, jobs: compileJobs)
 		}
 		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
 		for p in parsed { withRoot.append(p) }
-		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [])
+		var dirtyFileSet [String: Bool] = [:]
+		if anyDirty {
+			for folder in info.folders {
+				if dirtyFolders[folder] {
+					for sp in info.folderSpecs[folder] {
+						dirtyFileSet[sp.filePath] = true
+					}
+				}
+			}
+		}
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], null, dirtyFileSet)
 		if res.errors.count > 0 {
 			if logMu != null { logMu.lock() }
 			_printSemanticErrors(res.errors)
 			if logMu != null { logMu.unlock() }
 			return (ok: false, pending: null, jobs: compileJobs)
 		}
-		outApiHash = _computePackageApiHash(res.importedFiles, ownFileSet, cCfg, bytesCache)
+		outApiHash = _computePackageApiHash(res.importedFiles, ownFileSet, cCfg, opts.bytesCache)
 		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
 
 		if anyDirty {
@@ -1405,7 +1453,7 @@ func _prepareSharedLibraryPackageIncremental(
 			var runFolderCodegen = (fIdx Int) -> {
 				var folder = info.folders[fIdx]
 				var folderExtRoots [String] = []
-				for er in externalRoots { folderExtRoots.append(er) }
+				for er in opts.externalRoots { folderExtRoots.append(er) }
 				for otherFolder in info.folders {
 					if otherFolder == folder { continue }
 					for sp in info.folderSpecs[otherFolder] {
@@ -1418,7 +1466,7 @@ func _prepareSharedLibraryPackageIncremental(
 				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
 				var out _CCompileJob? = null
 				if _writeOutputTextFile(cPaths[fIdx], cCode) {
-					out = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+					out = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug))
 				}
 				return out
 			}
@@ -1476,7 +1524,7 @@ func _prepareSharedLibraryPackageIncremental(
 		}
 	}
 
-	return (ok: true, pending: _PendingSharedBuild(depId, manifest, soOut, objPaths, cCfg, needRelink, info, outApiHash, depApiHashes), jobs: compileJobs)
+	return (ok: true, pending: _PendingSharedBuild(opts.depId, manifest, opts.soOut, objPaths, cCfg, needRelink, info, outApiHash, opts.depApiHashes), jobs: compileJobs)
 }
 
 class _DepBuildGraph {
@@ -1848,24 +1896,24 @@ func _resolvePackageDeps(
 		if rctx.allowPrebuilt && node.depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
 			var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
 			var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}\{_sharedLibExt()}"
-			var prepShared = _prepareSharedLibraryPackageIncremental(
-				depId,
-				depManifest,
-				node.depSpecs,
-				node.allSpecsSnapshot,
-				rctx.cacheDir,
-				depObjDir,
-				depSoOut,
-				node.externalRootsSnapshot,
-				node.cCfgSnapshot,
-				rctx.release,
-				rctx.debug,
-				anyChildApiChanged,
-				rctx.fileBytesCache,
-				curDepApiHashes,
-				checkedCache.apiHash,
-				logMu
-			)
+			var prepShared = _prepareSharedLibraryPackageIncremental((
+				depId: depId,
+				manifest: depManifest,
+				ownSpecs: node.depSpecs,
+				allSpecs: node.allSpecsSnapshot,
+				cacheDir: rctx.cacheDir,
+				objDir: depObjDir,
+				soOut: depSoOut,
+				externalRoots: node.externalRootsSnapshot,
+				cCfg: node.cCfgSnapshot,
+				release: rctx.release,
+				debug: rctx.debug,
+				depRebuilt: anyChildApiChanged,
+				bytesCache: rctx.fileBytesCache,
+				depApiHashes: curDepApiHashes,
+				cachedApiHash: checkedCache.apiHash,
+				logMu: logMu,
+			))
 			if !prepShared.ok || prepShared.pending == null {
 				return false
 			}
@@ -1880,7 +1928,7 @@ func _resolvePackageDeps(
 					libDirEnsured = true
 				}
 				dagMu.unlock()
-				var linkJob = _makeSharedLibLinkJob(ps.objPaths, ps.depSoOut, ps.cCfg, rctx.release, rctx.debug, "")
+				var linkJob = _makeSharedLibLinkJob(ps.objPaths, ps.depSoOut, (cCfg: ps.cCfg, release: rctx.release, debug: rctx.debug))
 				if linkJob == null {
 					return false
 				}
@@ -1999,40 +2047,42 @@ func _resolvePackageDeps(
 func _makeTargetCompileJob(
 	cFilePath String,
 	outPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	compileObjOnly Bool
+	opts _CCompileOptions
 ) _CCompileJob? {
 	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(release)
+	var compiler = cCompiler.findCCompiler(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return null
 	}
 	var args [String] = []
-	if compileObjOnly {
+	if opts.compileObjOnly {
 		if _needsPicFlag() { args.append("-fPIC") }
 		args.append("-c")
 	}
 	args.append(cFilePath)
-	if !compileObjOnly {
+	var cCfg = opts.cCfg
+	if !opts.compileObjOnly && cCfg != null {
 		for cs in cCfg.sources {
 			args.append(cs)
 		}
 	}
 	args.append("-o")
 	args.append(outPath)
-	if release { args.append("-O2") } else { args.append("-O0") }
-	if debug { args.append("-g") }
-	for fl in cCfg.flags {
-		if compileObjOnly && (fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,")) { continue }
-		args.append(fl)
+	if opts.release { args.append("-O2") } else { args.append("-O0") }
+	if opts.debug { args.append("-g") }
+	if cCfg != null {
+		for fl in cCfg.flags {
+			if opts.compileObjOnly && (fl.startsWith("-l") || fl.startsWith("-L") || fl.startsWith("-Wl,")) { continue }
+			args.append(fl)
+		}
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	}
-	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
-	if !compileObjOnly {
+	if !opts.compileObjOnly {
 		if _needsLibM() { args.append("-lm") }
-		for lib in cCfg.libraries { args.append("-l\{lib}") }
+		if cCfg != null {
+			for lib in cCfg.libraries { args.append("-l\{lib}") }
+		}
 	}
 	return _CCompileJob(compiler, args)
 }
@@ -2040,12 +2090,9 @@ func _makeTargetCompileJob(
 func _compileCFileToTarget(
 	cFilePath String,
 	outPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	compileObjOnly Bool
+	opts _CCompileOptions
 ) Bool {
-	var job = _makeTargetCompileJob(cFilePath, outPath, cCfg, release, debug, compileObjOnly)
+	var job = _makeTargetCompileJob(cFilePath, outPath, opts)
 	if job == null { return false }
 	return IO.execute(job.program, job.args) == 0
 }
@@ -2053,12 +2100,10 @@ func _compileCFileToTarget(
 func _compileSharedLib(
 	cFilePath String,
 	outSoPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool
+	opts _CCompileOptions
 ) Bool {
 	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(release)
+	var compiler = cCompiler.findCCompiler(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return false
@@ -2067,15 +2112,22 @@ func _compileSharedLib(
 	if _needsPicFlag() { args.append("-fPIC") }
 	args.append("-shared")
 	args.append(cFilePath)
-	for cs in cCfg.sources { args.append(cs) }
+	var cCfg = opts.cCfg
+	if cCfg != null {
+		for cs in cCfg.sources { args.append(cs) }
+	}
 	args.append("-o")
 	args.append(outSoPath)
-	if release { args.append("-O2") } else { args.append("-O0") }
-	if debug { args.append("-g") }
-	for fl in cCfg.flags { args.append(fl) }
-	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if opts.release { args.append("-O2") } else { args.append("-O0") }
+	if opts.debug { args.append("-g") }
+	if cCfg != null {
+		for fl in cCfg.flags { args.append(fl) }
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	}
 	if _needsLibM() { args.append("-lm") }
-	for lib in cCfg.libraries { args.append("-l\{lib}") }
+	if cCfg != null {
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
 	return IO.execute(compiler, args) == 0
 }
 
@@ -2084,9 +2136,7 @@ func _buildSharedLibraryPackage(
 	cOut String,
 	soOut String,
 	externalRoots [String],
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool
+	opts _CCompileOptions
 ) Bool {
 	var parsed = loadAndParseSourcesAsync(specs)
 	if parsed.count == 0 {
@@ -2103,7 +2153,7 @@ func _buildSharedLibraryPackage(
 	var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
 	var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true)
 	if !_writeOutputTextFile(cOut, cCode) { return false }
-	return _compileSharedLib(cOut, soOut, cCfg, release, debug)
+	return _compileSharedLib(cOut, soOut, opts)
 }
 
 func _resolveLocalIncludePath(incName String, baseDir String, includeDirs [String]) String {
@@ -2498,90 +2548,72 @@ func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 	return out
 }
 
-func _compilePackageExecutable(
-	allSpecs [SourceFileSpec],
-	cOutPath String,
-	binOutPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	externalRoots [String] = [],
-	unity Bool = false,
-	buildEnv BuildEnvironment? = null,
-	bytesCache [String: [Byte]] = [:],
-	extSet [String: Bool] = [:]
-) Bool {
-	var parsed = if bytesCache.count > 0: parseSourcesFromBytesCache(allSpecs, bytesCache, extSet) else: loadAndParseSourcesAsync(allSpecs)
+func _compilePackageExecutable(opts _ExecBuildOptions) Bool {
+	var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet) else: loadAndParseSourcesAsync(opts.allSpecs)
 	if parsed.count == 0 {
 		_writeErr("error: no source files parsed\n")
 		return false
 	}
-	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null, [], buildEnv)
+	var res = analyzeModuleWithDiagnostics(parsed, ".", AstStage.refCount, null, [], opts.buildEnv)
 	if res.errors.count > 0 {
 		_printSemanticErrors(res.errors)
 		return false
 	}
-	var targetOS = if buildEnv != null: buildEnv.targetOS else: ""
+	var targetOS = if opts.buildEnv != null: opts.buildEnv.targetOS else: ""
 	var cCode = if res.files.count == 1:
-		generateCCodeSingle(res.files[0].root, res.importedFiles, externalRoots, false, targetOS)
+		generateCCodeSingle(res.files[0].root, res.importedFiles, opts.externalRoots, false, targetOS)
 	else:
-		generateCCode(res.files, res.importedFiles, externalRoots, false, targetOS)
-	var compileCfg = cCfg
-	if unity {
-		cCode = _packUnityCSource(cCode, cCfg)
+		generateCCode(res.files, res.importedFiles, opts.externalRoots, false, targetOS)
+	var baseCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
+	var compileCfg = baseCfg
+	if opts.unity {
+		cCode = _packUnityCSource(cCode, baseCfg)
 		compileCfg = PackageCConfig()
-		compileCfg.libraries = cCfg.libraries
-		compileCfg.includeDirectories = cCfg.includeDirectories
-		compileCfg.flags = cCfg.flags
+		compileCfg.libraries = baseCfg.libraries
+		compileCfg.includeDirectories = baseCfg.includeDirectories
+		compileCfg.flags = baseCfg.flags
 	}
-	if !_writeOutputTextFile(cOutPath, cCode) {
+	if !_writeOutputTextFile(opts.cOutPath, cCode) {
 		return false
 	}
-	return _compileCFileToTarget(cOutPath, binOutPath, compileCfg, release, debug, false)
+	return _compileCFileToTarget(opts.cOutPath, opts.binOutPath, (cCfg: compileCfg, release: opts.release, debug: opts.debug))
 }
 
 func _linkExecutableFromObjs(
 	objPaths [String],
 	binOutPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool
+	opts _CCompileOptions
 ) Bool {
 	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(release)
+	var compiler = cCompiler.findCCompiler(opts.release)
 	if compiler.count == 0 {
 		_writeErr("error: no C compiler found\n")
 		return false
 	}
 	var args [String] = []
 	for o in objPaths { args.append(o) }
-	for cs in cCfg.sources { args.append(cs) }
+	var cCfg = opts.cCfg
+	if cCfg != null {
+		for cs in cCfg.sources { args.append(cs) }
+	}
 	args.append("-o")
 	args.append(binOutPath)
-	if release { args.append("-O2") } else { args.append("-O0") }
-	if debug { args.append("-g") }
-	for fl in cCfg.flags { args.append(fl) }
-	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if opts.release { args.append("-O2") } else { args.append("-O0") }
+	if opts.debug { args.append("-g") }
+	if cCfg != null {
+		for fl in cCfg.flags { args.append(fl) }
+		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	}
 	if _needsLibM() { args.append("-lm") }
-	for lib in cCfg.libraries { args.append("-l\{lib}") }
+	if cCfg != null {
+		for lib in cCfg.libraries { args.append("-l\{lib}") }
+	}
 	return IO.execute(compiler, args) == 0
 }
 
-func _compilePackageExecutableIncremental(
-	ownInfo _FolderGroupInfo,
-	cachedOwnTs [String: Int],
-	depDirty Bool,
-	allSpecs [SourceFileSpec],
-	objDir String,
-	binOutPath String,
-	cCfg PackageCConfig,
-	release Bool,
-	debug Bool,
-	externalRoots [String],
-	buildEnv BuildEnvironment? = null,
-	bytesCache [String: [Byte]] = [:],
-	extSet [String: Bool] = [:]
-) Bool {
+func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
+	var ownInfo = if opts.ownInfo != null: opts.ownInfo else: _FolderGroupInfo()
+	var cCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
 	var dirtyIndices [Int] = []
 	var objPaths [String] = []
 	var cPaths [String] = []
@@ -2589,11 +2621,11 @@ func _compilePackageExecutableIncremental(
 	while fi < ownInfo.folders.count {
 		var folder = ownInfo.folders[fi]
 		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
-		var objPath = "\{objDir}/\{modName}.o"
-		var cPath = "\{objDir}/\{modName}.c"
+		var objPath = "\{opts.objDir}/\{modName}.o"
+		var cPath = "\{opts.objDir}/\{modName}.c"
 		objPaths.append(objPath)
 		cPaths.append(cPath)
-		var isDirty = depDirty || !Disk.Sync.isFile(objPath) || !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder]
+		var isDirty = opts.depDirty || !Disk.Sync.isFile(objPath) || !opts.cachedOwnTs.has(folder) || opts.cachedOwnTs[folder] != ownInfo.folderTimestamps[folder]
 		if isDirty {
 			dirtyIndices.append(fi)
 		}
@@ -2601,27 +2633,34 @@ func _compilePackageExecutableIncremental(
 	}
 
 	if dirtyIndices.count > 0 {
-		_ensureDirRecursive(objDir)
-		var parsed = if bytesCache.count > 0: parseSourcesFromBytesCache(allSpecs, bytesCache, extSet) else: loadAndParseSourcesAsync(allSpecs)
+		_ensureDirRecursive(opts.objDir)
+		var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet) else: loadAndParseSourcesAsync(opts.allSpecs)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed\n")
 			return false
 		}
 		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
 		for p in parsed { withRoot.append(p) }
-		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], buildEnv)
+		var dirtyFileSet [String: Bool] = [:]
+		for fIdx in dirtyIndices {
+			var folder = ownInfo.folders[fIdx]
+			for sp in ownInfo.folderSpecs[folder] {
+				dirtyFileSet[sp.filePath] = true
+			}
+		}
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], opts.buildEnv, dirtyFileSet)
 		if res.errors.count > 0 {
 			_printSemanticErrors(res.errors)
 			return false
 		}
-		var targetOS = if buildEnv != null: buildEnv.targetOS else: ""
+		var targetOS = if opts.buildEnv != null: opts.buildEnv.targetOS else: ""
 		var rootInputs [ModuleSourceInput] = res.files
 
 		var compileJobs [_CCompileJob] = []
 		var runFolderCodegen = (fIdx Int) -> {
 			var folder = ownInfo.folders[fIdx]
 			var folderExtRoots [String] = []
-			for er in externalRoots { folderExtRoots.append(er) }
+			for er in opts.externalRoots { folderExtRoots.append(er) }
 			for otherFolder in ownInfo.folders {
 				if otherFolder == folder { continue }
 				for sp in ownInfo.folderSpecs[otherFolder] {
@@ -2634,7 +2673,7 @@ func _compilePackageExecutableIncremental(
 			var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, fIdx > 0, targetOS)
 			var out _CCompileJob? = null
 			if _writeOutputTextFile(cPaths[fIdx], cCode) {
-				out = _makeTargetCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug, true)
+				out = _makeTargetCompileJob(cPaths[fIdx], objPaths[fIdx], (cCfg: cCfg, release: opts.release, debug: opts.debug, compileObjOnly: true))
 			}
 			return out
 		}
@@ -2691,7 +2730,7 @@ func _compilePackageExecutableIncremental(
 		}
 	}
 
-	return _linkExecutableFromObjs(objPaths, binOutPath, cCfg, release, debug)
+	return _linkExecutableFromObjs(objPaths, opts.binOutPath, (cCfg: cCfg, release: opts.release, debug: opts.debug))
 }
 
 func _astHasImports(root Node?) Bool {
@@ -3136,26 +3175,26 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			var objOut = "\{objDir}/\{outName}.o"
 			var aOut = "\{libDir}/lib\{outName}.a"
 			print("Building static library: \{aOut}")
-			if !_compileCFileToTarget(cOut, objOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), true) { return 1 }
+			if !_compileCFileToTarget(cOut, objOut, (cCfg: mergedC, release: opts.flags.contains(.release), debug: opts.flags.contains(.debug), compileObjOnly: true)) { return 1 }
 			var arArgs [String] = ["rcs", aOut, objOut]
 			if IO.execute("ar", arArgs) != 0 { return 1 }
 			return 0
 		}
 		var soOut = "\{libDir}/lib\{outName}\{_sharedLibExt()}"
 		print("Building shared library: \{soOut}")
-		var libBuildRes = _buildSharedLibraryPackageIncremental(
-			manifest,
-			ownSpecs,
-			allSpecs,
-			cacheDir,
-			objDir,
-			soOut,
-			externalRoots,
-			mergedC,
-			opts.flags.contains(.release),
-			opts.flags.contains(.debug),
-			anyDepRebuilt
-		)
+		var libBuildRes = _buildSharedLibraryPackageIncremental((
+			manifest: manifest,
+			ownSpecs: ownSpecs,
+			allSpecs: allSpecs,
+			cacheDir: cacheDir,
+			objDir: objDir,
+			soOut: soOut,
+			externalRoots: externalRoots,
+			cCfg: mergedC,
+			release: opts.flags.contains(.release),
+			debug: opts.flags.contains(.debug),
+			depRebuilt: anyDepRebuilt,
+		))
 		if !libBuildRes.ok {
 			return 1
 		}
@@ -3231,11 +3270,37 @@ func _runPackageCommand(opts _BuildOptions) Int {
 			}
 		}
 		if !opts.flags.contains(.unity) && ownInfo.folders.count > 1 && opts.config.count == 0 {
-			if !_compilePackageExecutableIncremental(ownInfo, cachedOwnTs, anyDepApiChanged, allSpecs, objDir, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, buildEnv, rctx.fileBytesCache, execExtSet) {
+			if !_compilePackageExecutableIncremental((
+				ownInfo: ownInfo,
+				cachedOwnTs: cachedOwnTs,
+				depDirty: anyDepApiChanged,
+				allSpecs: allSpecs,
+				objDir: objDir,
+				binOutPath: binOut,
+				cCfg: mergedC,
+				release: opts.flags.contains(.release),
+				debug: opts.flags.contains(.debug),
+				externalRoots: externalRoots,
+				buildEnv: buildEnv,
+				bytesCache: rctx.fileBytesCache,
+				extSet: execExtSet,
+			)) {
 				return 1
 			}
 		} else {
-			if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), buildEnv, rctx.fileBytesCache, execExtSet) {
+			if !_compilePackageExecutable((
+				allSpecs: allSpecs,
+				cOutPath: cOut,
+				binOutPath: binOut,
+				cCfg: mergedC,
+				release: opts.flags.contains(.release),
+				debug: opts.flags.contains(.debug),
+				externalRoots: externalRoots,
+				unity: opts.flags.contains(.unity),
+				buildEnv: buildEnv,
+				bytesCache: rctx.fileBytesCache,
+				extSet: execExtSet,
+			)) {
 				return 1
 			}
 		}
