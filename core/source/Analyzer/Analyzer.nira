@@ -90,8 +90,16 @@ func analyzeModuleWithDiagnostics(
 	typePass.populateModuleSignatures(ctx.rootScope, rootAsts)
 
 	for m in ctx.loadedModules {
-		typePass.checkModuleFiles(m.scope, m.astRoots, m.filePaths)
+		if m.ownAstRoots.count > 0 {
+			typePass.skipBodies = false
+			typePass.checkModuleFiles(m.scope, m.ownAstRoots, m.ownFilePaths)
+		}
+		if m.extAstRoots.count > 0 {
+			typePass.skipBodies = true
+			typePass.checkModuleFiles(m.scope, m.extAstRoots, m.extFilePaths)
+		}
 	}
+	typePass.skipBodies = false
 	typePass.checkModuleFiles(ctx.rootScope, rootAsts, rootPaths)
 
 	var matDecls = typePass.getMaterializedTopDecls()

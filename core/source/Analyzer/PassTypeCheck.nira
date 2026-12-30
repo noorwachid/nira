@@ -20,6 +20,7 @@ class PassTypeCheck {
 	var checkingTopDecls [String: Bool]
 	var invalidFlagsKeys [String: Bool]
 	var knownNodes [Node]
+	var skipBodies Bool
 
 	create(ctx AnalyzerContext) {
 		self.currentOwnerType = null
@@ -38,6 +39,7 @@ class PassTypeCheck {
 		self.checkingTopDecls = [:]
 		self.invalidFlagsKeys = [:]
 		self.knownNodes = []
+		self.skipBodies = false
 		self.ctx = ctx
 	}
 
@@ -755,20 +757,27 @@ class PassTypeCheck {
 		var fnType = buildFuncType(fnScope, fn)
 		fn.type = fnType
 
+		var taskInner = unwrapTaskInnerType(fnScope, (fnType as ClosureType).returnType)
+		if taskInner != null {
+			var isVoidTask = taskInner is UnitType && taskInner.symbol == "Void"
+			if isVoidTask {
+				ensureMaterializedType(fnScope, GenericType(UnitType("Task"), [ctx.typeBool]), fn.range)
+			}
+		}
+		if skipBodies {
+			return node
+		}
+
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
 		var savedInFn = inFunction
 
 		currentReturnType = (fnType as ClosureType).returnType
 		currentCanThrow = fn.canThrow
-		var taskInner = unwrapTaskInnerType(fnScope, currentReturnType)
 		if taskInner != null {
 			var isVoidTask = taskInner is UnitType && taskInner.symbol == "Void"
 			currentReturnType = ErrorType(if isVoidTask: null else: taskInner)
 			currentCanThrow = true
-			if isVoidTask {
-				ensureMaterializedType(fnScope, GenericType(UnitType("Task"), [ctx.typeBool]), fn.range)
-			}
 		}
 		inFunction = true
 		var checkedBody = checkBlockWithScope(fnScope, fn.body)
@@ -797,6 +806,9 @@ class PassTypeCheck {
 			var ps = SymbolInfo(p.name, SymbolKind.param, p.range)
 			ps.type = pt
 			crScope.define(ps)
+		}
+		if skipBodies {
+			return node
 		}
 
 		var savedRet = currentReturnType
@@ -979,6 +991,9 @@ class PassTypeCheck {
 	}
 
 	func checkDestroyDecl(scope Scope, node Node) Node {
+		if skipBodies {
+			return node
+		}
 		var ds = node as DestroyDecl
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
@@ -1006,6 +1021,9 @@ class PassTypeCheck {
 			ensureMaterializedType(scope, propType, prop.typeLiteral.range)
 		}
 		prop.type = propType
+		if skipBodies {
+			return node
+		}
 
 		var savedRet = currentReturnType
 		var savedThrow = currentCanThrow
@@ -3077,7 +3095,10 @@ class PassTypeCheck {
 			var baseSym = ctx.resolveTypeSymbol(t.baseType, scope)
 			if baseSym != null && (baseSym.kind == SymbolKind.class || baseSym.kind == SymbolKind.struct) &&
 				baseSym.declNode != null {
+				var savedSkip = skipBodies
+				skipBodies = false
 				materializeType(scope, baseSym, t.args, range)
+				skipBodies = savedSkip
 			}
 		} else if t is OptionalType {
 			ensureMaterializedType(scope, t.inner, range)

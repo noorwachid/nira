@@ -1393,33 +1393,85 @@ func _prepareSharedLibraryPackageIncremental(
 		var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
 
 		if anyDirty {
-			var fIdx = 0
-			while fIdx < info.folders.count {
+			var dirtyIndices [Int] = []
+			var fi = 0
+			while fi < info.folders.count {
+				if dirtyFolders[info.folders[fi]] {
+					dirtyIndices.append(fi)
+				}
+				fi += 1
+			}
+			var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
+			var runFolderCodegen = (fIdx Int) -> {
 				var folder = info.folders[fIdx]
-				if dirtyFolders[folder] {
-					var folderExtRoots [String] = []
-					for er in externalRoots { folderExtRoots.append(er) }
-					for otherFolder in info.folders {
-						if otherFolder == folder { continue }
-						for sp in info.folderSpecs[otherFolder] {
-							folderExtRoots.append(sp.filePath)
-						}
+				var folderExtRoots [String] = []
+				for er in externalRoots { folderExtRoots.append(er) }
+				for otherFolder in info.folders {
+					if otherFolder == folder { continue }
+					for sp in info.folderSpecs[otherFolder] {
+						folderExtRoots.append(sp.filePath)
 					}
-					if fIdx > 0 {
-						folderExtRoots.append("__pkg_root__")
-					}
-					var rootInputs [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", rootNode, [])]
-					var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
-					if !_writeOutputTextFile(cPaths[fIdx], cCode) {
-						return (ok: false, pending: null, jobs: compileJobs)
-					}
-					var job = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				}
+				if fIdx > 0 {
+					folderExtRoots.append("__pkg_root__")
+				}
+				var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, true)
+				var out _CCompileJob? = null
+				if _writeOutputTextFile(cPaths[fIdx], cCode) {
+					out = _makePicObjCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug)
+				}
+				return out
+			}
+
+			if dirtyIndices.count <= 1 {
+				for fIdx in dirtyIndices {
+					var job = runFolderCodegen(fIdx)
 					if job == null {
 						return (ok: false, pending: null, jobs: compileJobs)
 					}
 					compileJobs.append(job)
 				}
-				fIdx += 1
+			} else {
+				var cgWorkers = createPlatform().getMaxConcurrency()
+				if cgWorkers < 1 { cgWorkers = 1 }
+				if cgWorkers > dirtyIndices.count { cgWorkers = dirtyIndices.count }
+				var cgMu = Mutex()
+				var nextCg = 0
+				var cgFailed = false
+				var cgThreads [Thread] = []
+				var w = 0
+				while w < cgWorkers {
+					var th = Thread(() -> {
+						while true {
+							var di = -1
+							cgMu.lock()
+							if !cgFailed && nextCg < dirtyIndices.count {
+								di = dirtyIndices[nextCg]
+								nextCg += 1
+							}
+							cgMu.unlock()
+							if di < 0 { break }
+							var job = runFolderCodegen(di)
+							if job == null {
+								cgMu.lock()
+								cgFailed = true
+								cgMu.unlock()
+								break
+							}
+							cgMu.lock()
+							compileJobs.append(job)
+							cgMu.unlock()
+						}
+					})
+					cgThreads.append(th)
+					w += 1
+				}
+				for th in cgThreads {
+					th.join()
+				}
+				if cgFailed {
+					return (ok: false, pending: null, jobs: compileJobs)
+				}
 			}
 		}
 	}
@@ -1685,252 +1737,263 @@ func _resolvePackageDeps(
 		rctx.fileBytesCache = _preloadSourceBytes(preloadSpecs, rctx.fileBytesCache)
 	}
 
-	var built [String: Bool] = [:]
-	var builtCount = 0
+	if nodes.count == 0 { return true }
+
+	var pendingDeps [Int] = []
+	var dependents [[Int]] = []
+	var ni = 0
+	while ni < nodes.count {
+		pendingDeps.append(0)
+		dependents.append([])
+		ni += 1
+	}
+	ni = 0
+	while ni < nodes.count {
+		var seenD [String: Bool] = [:]
+		for childDep in nodes[ni].depManifest.dependencies {
+			if nodeById.has(childDep) && !seenD.has(childDep) {
+				seenD[childDep] = true
+				var pIdx = nodeById[childDep]
+				if pIdx != ni {
+					pendingDeps[ni] += 1
+					dependents[pIdx].append(ni)
+				}
+			}
+		}
+		ni += 1
+	}
+
+	var readyQueue [Int] = []
+	ni = 0
+	while ni < nodes.count {
+		if pendingDeps[ni] == 0 {
+			readyQueue.append(ni)
+		}
+		ni += 1
+	}
+
+	var dagMu = Mutex()
+	var dagCv = ConditionVariable()
 	var logMu = Mutex()
-	while builtCount < nodes.count {
-		var wave [_DepBuildNode] = []
-		for node in nodes {
-			if built.has(node.depId) { continue }
-			var ready = true
-			for childDep in node.depManifest.dependencies {
-				if nodeById.has(childDep) && !built.has(childDep) {
-					ready = false
-					break
-				}
-			}
-			if ready {
-				wave.append(node)
-			}
-		}
-		if wave.count == 0 {
-			for node in nodes {
-				if !built.has(node.depId) {
-					wave.append(node)
-					break
-				}
-			}
-		}
+	var libDirEnsured = false
+	var finishedCount = 0
+	var dagFailed = false
 
-		var waveTasks [_WaveTask] = []
-		for node in wave {
-			var depId = node.depId
-			var depManifest = node.depManifest
-			var curDepApiHashes [String: String] = [:]
+	var runDagNode = (nodeIdx Int, curDepApiHashes [String: String]) -> {
+		var node = nodes[nodeIdx]
+		var depId = node.depId
+		var depManifest = node.depManifest
+		var checkedCache = _loadPackageCheckedCache(rctx.cacheDir, depManifest.id)
+		var anyChildApiChanged = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies) || !checkedCache.valid
+		if !anyChildApiChanged {
 			for childDep in depManifest.dependencies {
-				if rctx.pkgApiHashes.has(childDep) {
-					curDepApiHashes[childDep] = rctx.pkgApiHashes[childDep]
+				var curH = if curDepApiHashes.has(childDep): curDepApiHashes[childDep] else: ""
+				if !checkedCache.depApiHashes.has(childDep) || checkedCache.depApiHashes[childDep] != curH {
+					anyChildApiChanged = true
+					break
 				}
 			}
-			var checkedCache = _loadPackageCheckedCache(rctx.cacheDir, depManifest.id)
-			var anyChildApiChanged = !rctx.prevDepGraph.has(depId) || !_stringListsEqual(rctx.prevDepGraph[depId], depManifest.dependencies) || !checkedCache.valid
-			if !anyChildApiChanged {
-				for childDep in depManifest.dependencies {
-					var curH = if curDepApiHashes.has(childDep): curDepApiHashes[childDep] else: ""
-					if !checkedCache.depApiHashes.has(childDep) || checkedCache.depApiHashes[childDep] != curH {
-						anyChildApiChanged = true
-						break
-					}
-				}
-			}
-			waveTasks.append(_WaveTask(node, anyChildApiChanged, curDepApiHashes, checkedCache.apiHash))
 		}
 
-		var waveCompileJobs [_CCompileJob] = []
-		var pendingCBuilds [_PendingCBuild] = []
-		var pendingSharedBuilds [_PendingSharedBuild] = []
-		var headerOnlyHashes [String: String] = [:]
-		var headerOnlyLatest [String: Int] = [:]
-		var prepFailed = false
+		var outApiHash = ""
+		var outLatestTs = 0
+		var outRebuilt = false
+		var hasHeaderOnly = false
+		var pendingC _PendingCBuild? = null
+		var pendingS _PendingSharedBuild? = null
 
-		var maxWorkers = createPlatform().getMaxConcurrency()
-		if maxWorkers < 1 { maxWorkers = 1 }
-		if maxWorkers > waveTasks.count { maxWorkers = waveTasks.count }
-
-		var taskMu = Mutex()
-		var nextTaskIdx = 0
-		var threads [Thread] = []
-
-		var runTask = (task _WaveTask) -> {
-			var node = task.node
-			var depId = node.depId
-			var depManifest = node.depManifest
-			var anyChildRebuilt = task.anyChildApiChanged
-
-			if depManifest.pkgType == "c" {
-				if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
-					var prepC = _prepareCPackageIncremental(depId, depManifest, node.depDir, node.depWk, rctx, anyChildRebuilt)
-					if !prepC.ok || prepC.pending == null {
-						return false
-					}
-					if prepC.pending.needArchive {
-						logMu.lock()
-						print("Building C library: \{prepC.pending.cArchiveOut}")
-						logMu.unlock()
-					}
-					prepC.pending.depApiHashes = task.depApiHashes
-					taskMu.lock()
-					for j in prepC.jobs { waveCompileJobs.append(j) }
-					pendingCBuilds.append(prepC.pending)
-					taskMu.unlock()
-				} else {
-					var manifestTs = Disk.Sync.getModifiedTime(node.depWk)
-					var headerTs = _collectLatestCHeaderTimestamp(node.depDir, depManifest)
-					var latestTs = if manifestTs > headerTs: manifestTs else: headerTs
-					taskMu.lock()
-					headerOnlyLatest[depId] = latestTs
-					headerOnlyHashes[depId] = "\{latestTs}"
-					taskMu.unlock()
-				}
-			}
-
-			if rctx.allowPrebuilt && node.depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
-				var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
-				var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}\{_sharedLibExt()}"
-				var prepShared = _prepareSharedLibraryPackageIncremental(
-					depId,
-					depManifest,
-					node.depSpecs,
-					node.allSpecsSnapshot,
-					rctx.cacheDir,
-					depObjDir,
-					depSoOut,
-					node.externalRootsSnapshot,
-					node.cCfgSnapshot,
-					rctx.release,
-					rctx.debug,
-					anyChildRebuilt,
-					rctx.fileBytesCache,
-					task.depApiHashes,
-					task.cachedApiHash,
-					logMu
-				)
-				if !prepShared.ok || prepShared.pending == null {
+		if depManifest.pkgType == "c" {
+			if depManifest.c.sources.count > 0 && rctx.allowPrebuilt {
+				var prepC = _prepareCPackageIncremental(depId, depManifest, node.depDir, node.depWk, rctx, anyChildApiChanged)
+				if !prepC.ok || prepC.pending == null {
 					return false
 				}
-				taskMu.lock()
-				for j in prepShared.jobs { waveCompileJobs.append(j) }
-				pendingSharedBuilds.append(prepShared.pending)
-				taskMu.unlock()
-			}
-			return true
-		}
-
-		if maxWorkers <= 1 {
-			for task in waveTasks {
-				if !runTask(task) {
-					prepFailed = true
-					break
+				var pc = prepC.pending
+				pc.depApiHashes = curDepApiHashes
+				if pc.needArchive {
+					logMu.lock()
+					print("Building C library: \{pc.cArchiveOut}")
+					logMu.unlock()
 				}
-			}
-		} else {
-			var w = 0
-			while w < maxWorkers {
-				var th = Thread(() -> {
-					while true {
-						var idx = -1
-						taskMu.lock()
-						if !prepFailed && nextTaskIdx < waveTasks.count {
-							idx = nextTaskIdx
-							nextTaskIdx += 1
-						}
-						taskMu.unlock()
-						if idx < 0 { break }
-						if !runTask(waveTasks[idx]) {
-							taskMu.lock()
-							prepFailed = true
-							taskMu.unlock()
-							break
-						}
+				if !_runCCompileJobsParallel(prepC.jobs) {
+					return false
+				}
+				if pc.needArchive {
+					dagMu.lock()
+					if !libDirEnsured {
+						_ensureDirRecursive(rctx.libDir)
+						libDirEnsured = true
 					}
-				})
-				threads.append(th)
-				w += 1
-			}
-			for th in threads {
-				th.join()
-			}
-		}
-
-		if prepFailed {
-			return false
-		}
-
-		if !_runCCompileJobsParallel(waveCompileJobs) {
-			return false
-		}
-
-		var waveLinkJobs [_CCompileJob] = []
-		var ensuredLibDir = false
-		for pc in pendingCBuilds {
-			if pc.needArchive {
-				if !ensuredLibDir {
-					_ensureDirRecursive(rctx.libDir)
-					ensuredLibDir = true
+					dagMu.unlock()
+					var arArgs [String] = ["rcs", pc.cArchiveOut]
+					for o in pc.cObjs { arArgs.append(o) }
+					var preRm = if pc.archiveExists: pc.cArchiveOut else: ""
+					if !_runCCompileJobsParallel([_CCompileJob("ar", arArgs, preRm, "")]) {
+						return false
+					}
+					outRebuilt = true
 				}
-				var arArgs [String] = ["rcs", pc.cArchiveOut]
-				for o in pc.cObjs { arArgs.append(o) }
-				var preRm = if pc.archiveExists: pc.cArchiveOut else: ""
-				waveLinkJobs.append(_CCompileJob("ar", arArgs, preRm, ""))
+				pendingC = pc
+				outLatestTs = pc.latestTs
+				outApiHash = "\{pc.latestTs}:\{pc.cObjs.count}"
+			} else {
+				var manifestTs = Disk.Sync.getModifiedTime(node.depWk)
+				var headerTs = _collectLatestCHeaderTimestamp(node.depDir, depManifest)
+				outLatestTs = if manifestTs > headerTs: manifestTs else: headerTs
+				outApiHash = "\{outLatestTs}"
+				hasHeaderOnly = true
 			}
 		}
-		for ps in pendingSharedBuilds {
+
+		if rctx.allowPrebuilt && node.depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
+			var depObjDir = "\{rctx.objDirBase}/\{depManifest.id}"
+			var depSoOut = "\{rctx.libDir}/lib\{depManifest.output}\{_sharedLibExt()}"
+			var prepShared = _prepareSharedLibraryPackageIncremental(
+				depId,
+				depManifest,
+				node.depSpecs,
+				node.allSpecsSnapshot,
+				rctx.cacheDir,
+				depObjDir,
+				depSoOut,
+				node.externalRootsSnapshot,
+				node.cCfgSnapshot,
+				rctx.release,
+				rctx.debug,
+				anyChildApiChanged,
+				rctx.fileBytesCache,
+				curDepApiHashes,
+				checkedCache.apiHash,
+				logMu
+			)
+			if !prepShared.ok || prepShared.pending == null {
+				return false
+			}
+			var ps = prepShared.pending
+			if !_runCCompileJobsParallel(prepShared.jobs) {
+				return false
+			}
 			if ps.needRelink {
-				if !ensuredLibDir {
+				dagMu.lock()
+				if !libDirEnsured {
 					_ensureDirRecursive(rctx.libDir)
-					ensuredLibDir = true
+					libDirEnsured = true
 				}
+				dagMu.unlock()
 				var linkJob = _makeSharedLibLinkJob(ps.objPaths, ps.depSoOut, ps.cCfg, rctx.release, rctx.debug, "")
 				if linkJob == null {
 					return false
 				}
-				waveLinkJobs.append(linkJob)
-			}
-		}
-
-		if !_runCCompileJobsParallel(waveLinkJobs) {
-			return false
-		}
-
-		for node in wave {
-			if headerOnlyLatest.has(node.depId) {
-				var lTs = headerOnlyLatest[node.depId]
-				if rctx.pkgLatestCache.has(node.depManifest.id) && rctx.pkgLatestCache[node.depManifest.id] != lTs {
-					rctx.rebuiltPackages[node.depId] = true
+				if !_runCCompileJobsParallel([linkJob]) {
+					return false
 				}
-				rctx.pkgLatestCache[node.depManifest.id] = lTs
-				rctx.pkgApiHashes[node.depId] = headerOnlyHashes[node.depId]
+				outRebuilt = true
 			}
+			pendingS = ps
+			outApiHash = ps.apiHash
 		}
 
-		for pc in pendingCBuilds {
+		dagMu.lock()
+		if hasHeaderOnly {
+			if rctx.pkgLatestCache.has(depManifest.id) && rctx.pkgLatestCache[depManifest.id] != outLatestTs {
+				rctx.rebuiltPackages[depId] = true
+			}
+			rctx.pkgLatestCache[depManifest.id] = outLatestTs
+			rctx.pkgApiHashes[depId] = outApiHash
+		}
+		if pendingC != null {
+			var pc = pendingC
 			if rctx.cacheDir.count > 0 {
 				_saveModuleCache(rctx.cacheDir, pc.depManifestId, pc.nextCache)
 			}
 			rctx.pkgLatestCache[pc.depManifestId] = pc.latestTs
-			var cApiHash = "\{pc.latestTs}:\{pc.cObjs.count}"
-			rctx.pkgApiHashes[pc.depId] = cApiHash
-			_savePackageCheckedCache(rctx.cacheDir, pc.depManifestId, cApiHash, pc.depApiHashes)
-			if pc.needArchive {
+			rctx.pkgApiHashes[pc.depId] = outApiHash
+			_savePackageCheckedCache(rctx.cacheDir, pc.depManifestId, outApiHash, pc.depApiHashes)
+			if outRebuilt {
 				rctx.rebuiltPackages[pc.depId] = true
 			}
 		}
-		for ps in pendingSharedBuilds {
+		if pendingS != null {
+			var ps = pendingS
 			_saveModuleCache(rctx.cacheDir, ps.depManifest.id, ps.info.folderTimestamps)
 			rctx.pkgLatestCache = _updatePackageLatestEntry(rctx.pkgLatestCache, ps.depManifest.id, ps.info)
 			rctx.pkgApiHashes[ps.depId] = ps.apiHash
 			_savePackageCheckedCache(rctx.cacheDir, ps.depManifest.id, ps.apiHash, ps.depApiHashes)
-			if ps.needRelink {
+			if outRebuilt {
 				rctx.rebuiltPackages[ps.depId] = true
 			}
 		}
+		for depIdx in dependents[nodeIdx] {
+			pendingDeps[depIdx] -= 1
+			if pendingDeps[depIdx] == 0 {
+				readyQueue.append(depIdx)
+			}
+		}
+		finishedCount += 1
+		dagCv.broadcast()
+		dagMu.unlock()
+		return true
+	}
 
-		for node in wave {
-			built[node.depId] = true
-			builtCount += 1
+	var maxWorkers = createPlatform().getMaxConcurrency()
+	if maxWorkers < 1 { maxWorkers = 1 }
+	if maxWorkers > nodes.count { maxWorkers = nodes.count }
+
+	if maxWorkers <= 1 {
+		while readyQueue.count > 0 && !dagFailed {
+			var nIdx = readyQueue[readyQueue.count - 1]
+			readyQueue.remove(readyQueue.count - 1)
+			var curHashes [String: String] = [:]
+			for childDep in nodes[nIdx].depManifest.dependencies {
+				if rctx.pkgApiHashes.has(childDep) {
+					curHashes[childDep] = rctx.pkgApiHashes[childDep]
+				}
+			}
+			if !runDagNode(nIdx, curHashes) {
+				dagFailed = true
+				break
+			}
+		}
+	} else {
+		var dagThreads [Thread] = []
+		var w = 0
+		while w < maxWorkers {
+			var th = Thread(() -> {
+				while true {
+					var nIdx = -1
+					var curHashes [String: String] = [:]
+					dagMu.lock()
+					while readyQueue.count == 0 && finishedCount < nodes.count && !dagFailed {
+						dagCv.wait(dagMu)
+					}
+					if !dagFailed && readyQueue.count > 0 {
+						nIdx = readyQueue[readyQueue.count - 1]
+						readyQueue.remove(readyQueue.count - 1)
+						for childDep in nodes[nIdx].depManifest.dependencies {
+							if rctx.pkgApiHashes.has(childDep) {
+								curHashes[childDep] = rctx.pkgApiHashes[childDep]
+							}
+						}
+					}
+					dagMu.unlock()
+					if nIdx < 0 { break }
+					if !runDagNode(nIdx, curHashes) {
+						dagMu.lock()
+						dagFailed = true
+						dagCv.broadcast()
+						dagMu.unlock()
+						break
+					}
+				}
+			})
+			dagThreads.append(th)
+			w += 1
+		}
+		for th in dagThreads {
+			th.join()
 		}
 	}
-	return true
+	return !dagFailed
 }
 
 func _makeTargetCompileJob(
@@ -2477,6 +2540,160 @@ func _compilePackageExecutable(
 	return _compileCFileToTarget(cOutPath, binOutPath, compileCfg, release, debug, false)
 }
 
+func _linkExecutableFromObjs(
+	objPaths [String],
+	binOutPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool
+) Bool {
+	var cCompiler = createCompiler()
+	var compiler = cCompiler.findCCompiler(release)
+	if compiler.count == 0 {
+		_writeErr("error: no C compiler found\n")
+		return false
+	}
+	var args [String] = []
+	for o in objPaths { args.append(o) }
+	for cs in cCfg.sources { args.append(cs) }
+	args.append("-o")
+	args.append(binOutPath)
+	if release { args.append("-O2") } else { args.append("-O0") }
+	if debug { args.append("-g") }
+	for fl in cCfg.flags { args.append(fl) }
+	for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
+	if _needsLibM() { args.append("-lm") }
+	for lib in cCfg.libraries { args.append("-l\{lib}") }
+	return IO.execute(compiler, args) == 0
+}
+
+func _compilePackageExecutableIncremental(
+	ownInfo _FolderGroupInfo,
+	cachedOwnTs [String: Int],
+	depDirty Bool,
+	allSpecs [SourceFileSpec],
+	objDir String,
+	binOutPath String,
+	cCfg PackageCConfig,
+	release Bool,
+	debug Bool,
+	externalRoots [String],
+	buildEnv BuildEnvironment? = null,
+	bytesCache [String: [Byte]] = [:],
+	extSet [String: Bool] = [:]
+) Bool {
+	var dirtyIndices [Int] = []
+	var objPaths [String] = []
+	var cPaths [String] = []
+	var fi = 0
+	while fi < ownInfo.folders.count {
+		var folder = ownInfo.folders[fi]
+		var modName = _sanitizeCacheName(if folder == ".": "root" else: folder)
+		var objPath = "\{objDir}/\{modName}.o"
+		var cPath = "\{objDir}/\{modName}.c"
+		objPaths.append(objPath)
+		cPaths.append(cPath)
+		var isDirty = depDirty || !Disk.Sync.isFile(objPath) || !cachedOwnTs.has(folder) || cachedOwnTs[folder] != ownInfo.folderTimestamps[folder]
+		if isDirty {
+			dirtyIndices.append(fi)
+		}
+		fi += 1
+	}
+
+	if dirtyIndices.count > 0 {
+		_ensureDirRecursive(objDir)
+		var parsed = if bytesCache.count > 0: parseSourcesFromBytesCache(allSpecs, bytesCache, extSet) else: loadAndParseSourcesAsync(allSpecs)
+		if parsed.count == 0 {
+			_writeErr("error: no source files parsed\n")
+			return false
+		}
+		var withRoot [ModuleSourceInput] = [ModuleSourceInput("__pkg_root__", Source(Range(), []), [])]
+		for p in parsed { withRoot.append(p) }
+		var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null, [], buildEnv)
+		if res.errors.count > 0 {
+			_printSemanticErrors(res.errors)
+			return false
+		}
+		var targetOS = if buildEnv != null: buildEnv.targetOS else: ""
+		var rootInputs [ModuleSourceInput] = res.files
+
+		var compileJobs [_CCompileJob] = []
+		var runFolderCodegen = (fIdx Int) -> {
+			var folder = ownInfo.folders[fIdx]
+			var folderExtRoots [String] = []
+			for er in externalRoots { folderExtRoots.append(er) }
+			for otherFolder in ownInfo.folders {
+				if otherFolder == folder { continue }
+				for sp in ownInfo.folderSpecs[otherFolder] {
+					folderExtRoots.append(sp.filePath)
+				}
+			}
+			if fIdx > 0 {
+				folderExtRoots.append("__pkg_root__")
+			}
+			var cCode = generateCCode(rootInputs, res.importedFiles, folderExtRoots, fIdx > 0, targetOS)
+			var out _CCompileJob? = null
+			if _writeOutputTextFile(cPaths[fIdx], cCode) {
+				out = _makeTargetCompileJob(cPaths[fIdx], objPaths[fIdx], cCfg, release, debug, true)
+			}
+			return out
+		}
+
+		if dirtyIndices.count <= 1 {
+			for fIdx in dirtyIndices {
+				var job = runFolderCodegen(fIdx)
+				if job == null { return false }
+				compileJobs.append(job)
+			}
+		} else {
+			var cgWorkers = createPlatform().getMaxConcurrency()
+			if cgWorkers < 1 { cgWorkers = 1 }
+			if cgWorkers > dirtyIndices.count { cgWorkers = dirtyIndices.count }
+			var cgMu = Mutex()
+			var nextCg = 0
+			var cgFailed = false
+			var cgThreads [Thread] = []
+			var w = 0
+			while w < cgWorkers {
+				var th = Thread(() -> {
+					while true {
+						var di = -1
+						cgMu.lock()
+						if !cgFailed && nextCg < dirtyIndices.count {
+							di = dirtyIndices[nextCg]
+							nextCg += 1
+						}
+						cgMu.unlock()
+						if di < 0 { break }
+						var job = runFolderCodegen(di)
+						if job == null {
+							cgMu.lock()
+							cgFailed = true
+							cgMu.unlock()
+							break
+						}
+						cgMu.lock()
+						compileJobs.append(job)
+						cgMu.unlock()
+					}
+				})
+				cgThreads.append(th)
+				w += 1
+			}
+			for th in cgThreads {
+				th.join()
+			}
+			if cgFailed { return false }
+		}
+
+		if !_runCCompileJobsParallel(compileJobs) {
+			return false
+		}
+	}
+
+	return _linkExecutableFromObjs(objPaths, binOutPath, cCfg, release, debug)
+}
+
 func _astHasImports(root Node?) Bool {
 	if root == null || !(root is Source) { return false }
 	var src = root as Source
@@ -3013,8 +3230,14 @@ func _runPackageCommand(opts _BuildOptions) Int {
 				execExtSet[sp.filePath] = true
 			}
 		}
-		if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), buildEnv, rctx.fileBytesCache, execExtSet) {
-			return 1
+		if !opts.flags.contains(.unity) && ownInfo.folders.count > 1 && opts.config.count == 0 {
+			if !_compilePackageExecutableIncremental(ownInfo, cachedOwnTs, anyDepApiChanged, allSpecs, objDir, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, buildEnv, rctx.fileBytesCache, execExtSet) {
+				return 1
+			}
+		} else {
+			if !_compilePackageExecutable(allSpecs, cOut, binOut, mergedC, opts.flags.contains(.release), opts.flags.contains(.debug), externalRoots, opts.flags.contains(.unity), buildEnv, rctx.fileBytesCache, execExtSet) {
+				return 1
+			}
 		}
 		_saveModuleCache(cacheDir, manifest.id, ownInfo.folderTimestamps)
 		_savePackageCheckedCache(cacheDir, manifest.id, "exec", curExecDepApiHashes)
