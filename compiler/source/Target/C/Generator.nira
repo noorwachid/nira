@@ -2644,9 +2644,6 @@ class _CGen {
 				typeHelpers.append("static \{valsArrM} \{m}_values(\{m} h) {\n    \{valsArrM} res = { NULL };\n    if (!h.heap || h.heap->count == 0) return res;\n    res.heap = \{valsHeapM}_alloc(h.heap->count);\n    for (Nr_Int i = h.heap->first_index; i != -1; i = h.heap->buckets[i].next_idx) {\n        res.heap->items[res.heap->count++] = \{emitRetainExpr(valT, "h.heap->buckets[i].val")};\n    }\n    return res;\n}\n\n")
 			}
 		}
-
-		typeProtos.append(emitAsyncProtos(targetOS))
-		typeHelpers.append(emitAsyncHelpers(targetOS))
 	}
 
 	# ---- Function / Class / Struct Method Emission ----
@@ -6804,9 +6801,29 @@ class _CGen {
 		}
 	}
 
+	func _detectRuntimeFeatures(body String) CRuntimeFeatures {
+		var f = CRuntimeFeatures()
+		f.usesReflection = hasReflection || body.contains("NrxReflect") || body.contains("Nr_Mirror") || body.contains("NrxAnyArray")
+		f.usesAsync = body.contains("NrM1x13TaskScheduler") || body.contains("NrxTaskRunUntil") || body.contains("NrxThreadPoolSubmit") || body.contains("NrxAsyncHeader") || body.contains("NrxAsyncVTable") || body.contains("Nrm_AsyncIO_")
+		f.usesConcurrency = f.usesAsync || body.contains("Nr_Thread") || body.contains("Nrn_Thread_") || body.contains("Nrm_Thread_") || body.contains("Nr_Mutex") || body.contains("Nrn_Mutex") || body.contains("Nrm_Mutex_") || body.contains("Nr_ConditionVariable") || body.contains("Nrn_ConditionVariable") || body.contains("Nrm_ConditionVariable_") || body.contains("Nr_RwLock") || body.contains("Nrn_RwLock") || body.contains("Nrm_RwLock_") || body.contains("Nr_Semaphore") || body.contains("Nrn_Semaphore") || body.contains("Nrm_Semaphore_") || body.contains("Nr_WaitGroup") || body.contains("Nrn_WaitGroup") || body.contains("Nrm_WaitGroup_") || body.contains("Nr_Barrier") || body.contains("Nrn_Barrier") || body.contains("Nrm_Barrier_") || body.contains("pthread_")
+		f.usesDynamicLib = f.usesConcurrency || body.contains("NrxDynamicLibrary") || body.contains("dlopen") || body.contains("dlsym") || body.contains("LoadLibrary")
+		f.usesTaskStatus = f.usesAsync || body.contains("Nr_TaskStatus")
+		f.usesByteBuffer = f.usesAsync || body.contains("Nr_ByteBuffer") || body.contains("Nrn_ByteBuffer") || body.contains("NrxCToByteBuffer") || body.contains("NrxCBufferPointer") || body.contains("NrxByteBuffer")
+		f.usesError = f.usesReflection || f.usesAsync || body.contains("Nr_Error") || body.contains("Nrn_Error") || body.contains("Nrti_Nr_Error")
+		f.usesAny = f.usesReflection || f.usesAsync || body.contains("Nr_Any") || body.contains("NrxAny") || body.contains("Nrra3Any") || body.contains("Nrrr3Any")
+		f.usesWeakRef = body.contains("NrxWeak")
+		f.usesFlags = body.contains("NrxFlagsCount")
+		f.usesRange = body.contains("NrxRange")
+		f.usesObject = f.usesWeakRef || f.usesError || f.usesByteBuffer || f.usesConcurrency || f.usesAsync || body.contains("NrxObject") || body.contains("NrxRetain") || body.contains("NrxRelease")
+		f.usesTypeInfo = f.usesObject || f.usesAny || f.usesReflection || f.usesError || body.contains("NrxTypeInfo") || body.contains("NrxIsSubclass")
+		f.usesStringEdit = f.usesReflection || body.contains("NrxStringSet") || body.contains("NrxStringClear") || body.contains("NrxStringAppend") || body.contains("NrxStringInsert") || body.contains("NrxStringRemove") || body.contains("NrxStringSlice") || body.contains("NrxStringStartsWith") || body.contains("NrxStringEndsWith") || body.contains("NrxStringFind") || body.contains("NrxStringContains") || body.contains("NrxStringReplace") || body.contains("NrxStringCompare") || body.contains("NrxStringEq") || body.contains("NrxStringFromFloat") || body.contains("NrxStringFromBool") || body.contains("NrxStringFromNull") || body.contains("NrxCToString") || body.contains("NrxCFromCString") || body.contains("NrxStringGet") || body.contains("NrxStringCstr") || body.contains("NrxStringCow")
+		f.usesString = f.usesStringEdit || f.usesError || f.usesReflection || f.usesAsync || body.contains("Nr_String") || body.contains("NrxString") || body.contains("NrxConstString") || body.contains("Nr_print") || body.contains("Nrra6String") || body.contains("Nrrr6String") || body.contains("NrxStringFromInt") || body.contains("NrxStringConcat2")
+		f.usesAtomics = f.usesObject || f.usesWeakRef || f.usesString || body.contains("NrxAtomic")
+		return f
+	}
+
 	func generate() String {
 		discoverAll()
-		var preamble = emitCPreamble()
 		emitEnums()
 		emitAllDeclsAndFuncs()
 		emitAllTypeDefs()
@@ -6815,17 +6832,37 @@ class _CGen {
 			emitReflectionMetadata()
 		}
 
+		var body = ""
+		body.append(outTypes.s)
+		body.append(typeProtos.s)
+		body.append(outDecls.s)
+		body.append(extraProtos.s)
+		body.append("\n")
+		body.append(outGlobals.s)
+		body.append("\n")
+		body.append(typeHelpers.s)
+		body.append(extraHelpers.s)
+		body.append(outFuncs.s)
+		body.append(outMain.s)
+
+		var feat = _detectRuntimeFeatures(body)
+		var preamble = emitCPreamble(feat)
+		var asyncProtos = if feat.usesConcurrency: emitAsyncProtos(targetOS) else: ""
+		var asyncHelpers = if feat.usesConcurrency: emitAsyncHelpers(targetOS) else: ""
+
 		var full = ""
 		full.append("// Generated by Nira C Code Generator\n")
 		full.append(preamble)
 		full.append(outTypes.s)
 		full.append(typeProtos.s)
+		full.append(asyncProtos)
 		full.append(outDecls.s)
 		full.append(extraProtos.s)
 		full.append("\n")
 		full.append(outGlobals.s)
 		full.append("\n")
 		full.append(typeHelpers.s)
+		full.append(asyncHelpers)
 		full.append(extraHelpers.s)
 		full.append(outFuncs.s)
 		if isLibrary {
@@ -6836,7 +6873,9 @@ class _CGen {
 			}
 		} else {
 			full.append("int main(int argc, char** argv) {\n    NrxCliArgc = argc; NrxCliArgv = argv;\n")
-			full.append(emitRuntimeMainInit(targetOS))
+			if feat.usesAsync {
+				full.append(emitRuntimeMainInit(targetOS))
+			}
 			full.append(outMain.s)
 			full.append("    return 0;\n}\n")
 		}

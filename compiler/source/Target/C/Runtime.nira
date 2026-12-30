@@ -13,7 +13,45 @@ func createRuntime(targetOS String = "") Runtime {
 	return LinuxRuntime()
 }
 
-func emitCPreamble() String {
+class CRuntimeFeatures {
+	var usesTypeInfo Bool
+	var usesAny Bool
+	var usesObject Bool
+	var usesAtomics Bool
+	var usesWeakRef Bool
+	var usesRange Bool
+	var usesString Bool
+	var usesStringEdit Bool
+	var usesTaskStatus Bool
+	var usesFlags Bool
+	var usesError Bool
+	var usesByteBuffer Bool
+	var usesReflection Bool
+	var usesAsync Bool
+	var usesConcurrency Bool
+	var usesDynamicLib Bool
+
+	create() {
+		self.usesTypeInfo = false
+		self.usesAny = false
+		self.usesObject = false
+		self.usesAtomics = false
+		self.usesWeakRef = false
+		self.usesRange = false
+		self.usesString = false
+		self.usesStringEdit = false
+		self.usesTaskStatus = false
+		self.usesFlags = false
+		self.usesError = false
+		self.usesByteBuffer = false
+		self.usesReflection = false
+		self.usesAsync = false
+		self.usesConcurrency = false
+		self.usesDynamicLib = false
+	}
+}
+
+func emitCPreamble(feat CRuntimeFeatures) String {
 	var b = ""
 	b.append("#if defined(_WIN32)\n")
 	b.append("#define NRX_WEAK_DATA __declspec(selectany)\n")
@@ -49,144 +87,166 @@ func emitCPreamble() String {
 	b.append("typedef double Nr_Float64;\n")
 	b.append("typedef void Nr_Void;\n")
 	b.append("typedef void* Nr_Null;\n\n")
-	b.append("typedef struct Nr_Thread Nr_Thread;\n")
-	b.append("typedef struct Nr_Mutex Nr_Mutex;\n")
-	b.append("typedef struct Nr_ConditionVariable Nr_ConditionVariable;\n")
-	b.append("typedef struct Nr_RwLock Nr_RwLock;\n")
-	b.append("typedef struct Nr_Semaphore Nr_Semaphore;\n")
-	b.append("typedef struct Nr_WaitGroup Nr_WaitGroup;\n")
-	b.append("typedef struct Nr_Barrier Nr_Barrier;\n")
-	b.append("typedef struct NrxDynamicLibrary NrxDynamicLibrary;\n\n")
-	b.append("typedef struct NrxReflectType NrxReflectType;\n")
-	b.append("typedef struct NrxTypeInfo NrxTypeInfo;\n")
-	b.append("struct NrxTypeInfo {\n")
-	b.append("    const NrxTypeInfo* parent;\n")
-	b.append("    const NrxReflectType* reflect;\n")
-	b.append("};\n\n")
-	b.append("static inline bool NrxIsSubclass(const NrxTypeInfo* child, const NrxTypeInfo* parent) {\n")
-	b.append("    while (child != NULL) {\n")
-	b.append("        if (child == parent) return true;\n")
-	b.append("        child = child->parent;\n")
-	b.append("    }\n")
-	b.append("    return false;\n")
-	b.append("}\n\n")
-	b.append("typedef struct NrxAnyType NrxAnyType;\n")
-	b.append("struct NrxAnyType {\n")
-	b.append("    const NrxTypeInfo* class_info;\n")
-	b.append("    bool is_inline;\n")
-	b.append("    uint64_t size;\n")
-	b.append("    void (*retain)(uint64_t* payload);\n")
-	b.append("    void (*release)(uint64_t* payload);\n")
-	b.append("    const NrxReflectType* reflect;\n")
-	b.append("};\n\n")
-	b.append("typedef struct Nr_Any {\n")
-	b.append("    const NrxAnyType* tag;\n")
-	b.append("    uint64_t payload;\n")
-	b.append("} Nr_Any;\n\n")
-	b.append("static inline Nr_Any Nrra3Any(Nr_Any a) {\n")
-	b.append("    if (a.tag) {\n")
-	b.append("        if (a.tag->is_inline) {\n")
-	b.append("            if (a.tag->retain) a.tag->retain(&a.payload);\n")
-	b.append("        } else {\n")
-	b.append("            void* copy = malloc((size_t)a.tag->size);\n")
-	b.append("            memcpy(copy, (void*)(uintptr_t)a.payload, (size_t)a.tag->size);\n")
-	b.append("            a.payload = (uint64_t)(uintptr_t)copy;\n")
-	b.append("            if (a.tag->retain) a.tag->retain(&a.payload);\n")
-	b.append("        }\n")
-	b.append("    }\n")
-	b.append("    return a;\n")
-	b.append("}\n\n")
-	b.append("static inline void Nrrr3Any(Nr_Any a) {\n")
-	b.append("    if (a.tag) {\n")
-	b.append("        if (a.tag->release) a.tag->release(&a.payload);\n")
-	b.append("        if (!a.tag->is_inline) free((void*)(uintptr_t)a.payload);\n")
-	b.append("    }\n")
-	b.append("}\n\n")
-	b.append("static inline bool NrxAnyIsClass(Nr_Any a, const NrxAnyType* exactTag, const NrxTypeInfo* targetClass) {\n")
-	b.append("    if (!a.tag) return false;\n")
-	b.append("    if (a.tag == exactTag) return true;\n")
-	b.append("    return a.tag->class_info != NULL && NrxIsSubclass(a.tag->class_info, targetClass);\n")
-	b.append("}\n\n")
-	b.append("typedef struct NrxObject NrxObject;\n")
-	b.append("typedef void (*NrxDestroyFn)(NrxObject*);\n")
-	b.append("struct NrxObject {\n")
-	b.append("    int64_t strong_count;\n")
-	b.append("    int64_t weak_count;\n")
-	b.append("    const NrxTypeInfo* type_info;\n")
-	b.append("    NrxDestroyFn destroy_fn;\n")
-	b.append("};\n\n")
-	b.append("#if defined(__TINYC__)\n")
-	b.append("#include <stdatomic.h>\n")
-	b.append("#define NrxAtomicAdd(ptr, val) (atomic_fetch_add((_Atomic(__typeof__(*(ptr)))*)(ptr), (val)) + (val))\n")
-	b.append("#define NrxAtomicSub(ptr, val) (atomic_fetch_sub((_Atomic(__typeof__(*(ptr)))*)(ptr), (val)) - (val))\n")
-	b.append("#define NrxAtomicAddRelaxed(ptr, val) (atomic_fetch_add_explicit((_Atomic(__typeof__(*(ptr)))*)(ptr), (val), memory_order_relaxed) + (val))\n")
-	b.append("#define NrxAtomicSubAcqRel(ptr, val) (atomic_fetch_sub_explicit((_Atomic(__typeof__(*(ptr)))*)(ptr), (val), memory_order_acq_rel) - (val))\n")
-	b.append("#define NrxAtomicLoad(ptr) atomic_load((_Atomic(__typeof__(*(ptr)))*)(ptr))\n")
-	b.append("#define NrxAtomicStore(ptr, val) atomic_store((_Atomic(__typeof__(*(ptr)))*)(ptr), (val))\n")
-	b.append("#define NrxAtomicSwap(ptr, val) atomic_exchange((_Atomic(__typeof__(*(ptr)))*)(ptr), (val))\n")
-	b.append("#define NrxAtomicCompareExchange(ptr, expected, desired) ({ __typeof__(*(ptr)) _exp = (expected); (Nr_Bool)atomic_compare_exchange_strong((_Atomic(__typeof__(*(ptr)))*)(ptr), &_exp, (desired)); })\n")
-	b.append("#else\n")
-	b.append("#define NrxAtomicAdd(ptr, val) __atomic_add_fetch((ptr), (val), __ATOMIC_SEQ_CST)\n")
-	b.append("#define NrxAtomicSub(ptr, val) __atomic_sub_fetch((ptr), (val), __ATOMIC_SEQ_CST)\n")
-	b.append("#define NrxAtomicAddRelaxed(ptr, val) __atomic_add_fetch((ptr), (val), __ATOMIC_RELAXED)\n")
-	b.append("#define NrxAtomicSubAcqRel(ptr, val) __atomic_sub_fetch((ptr), (val), __ATOMIC_ACQ_REL)\n")
-	b.append("#define NrxAtomicLoad(ptr) __atomic_load_n((ptr), __ATOMIC_SEQ_CST)\n")
-	b.append("#define NrxAtomicStore(ptr, val) __atomic_store_n((ptr), (val), __ATOMIC_SEQ_CST)\n")
-	b.append("#define NrxAtomicSwap(ptr, val) __atomic_exchange_n((ptr), (val), __ATOMIC_SEQ_CST)\n")
-	b.append("#define NrxAtomicCompareExchange(ptr, expected, desired) ({ __typeof__(*(ptr)) _exp = (expected); (Nr_Bool)__atomic_compare_exchange_n((ptr), &_exp, (desired), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); })\n")
-	b.append("#endif\n\n")
-	b.append("static inline void* NrxRetain(void* ptr) {\n")
-	b.append("    if (ptr) {\n")
-	b.append("        NrxObject* obj = (NrxObject*)ptr;\n")
-	b.append("        NrxAtomicAddRelaxed(&obj->strong_count, 1);\n")
-	b.append("    }\n")
-	b.append("    return ptr;\n")
-	b.append("}\n\n")
-	b.append("static inline void NrxRelease(void* ptr) {\n")
-	b.append("    if (ptr) {\n")
-	b.append("        NrxObject* obj = (NrxObject*)ptr;\n")
-	b.append("        if (NrxAtomicSubAcqRel(&obj->strong_count, 1) == 0) {\n")
-	b.append("            if (obj->destroy_fn) obj->destroy_fn(obj);\n")
-	b.append("            if (NrxAtomicSubAcqRel(&obj->weak_count, 1) == 0) free(obj);\n")
-	b.append("        }\n")
-	b.append("    }\n")
-	b.append("}\n\n")
-	b.append("typedef struct NrxWeakRef {\n")
-	b.append("    NrxObject* ptr;\n")
-	b.append("} NrxWeakRef;\n\n")
-	b.append("static inline NrxWeakRef NrxWeakCreate(void* ptr) {\n")
-	b.append("    NrxWeakRef w;\n")
-	b.append("    w.ptr = (NrxObject*)ptr;\n")
-	b.append("    if (w.ptr) NrxAtomicAddRelaxed(&w.ptr->weak_count, 1);\n")
-	b.append("    return w;\n")
-	b.append("}\n\n")
-	b.append("static inline NrxWeakRef NrxWeakRetain(NrxWeakRef w) {\n")
-	b.append("    if (w.ptr) NrxAtomicAddRelaxed(&w.ptr->weak_count, 1);\n")
-	b.append("    return w;\n")
-	b.append("}\n\n")
-	b.append("static inline void NrxWeakRelease(NrxWeakRef w) {\n")
-	b.append("    if (w.ptr && NrxAtomicSubAcqRel(&w.ptr->weak_count, 1) == 0) free(w.ptr);\n")
-	b.append("}\n\n")
-	b.append("static inline void* NrxWeakLock(NrxWeakRef w) {\n")
-	b.append("    if (!w.ptr) return NULL;\n")
-	b.append("    int64_t count = NrxAtomicLoad(&w.ptr->strong_count);\n")
-	b.append("    while (count > 0) {\n")
-	b.append("        if (NrxAtomicCompareExchange(&w.ptr->strong_count, count, count + 1)) {\n")
-	b.append("            return (void*)w.ptr;\n")
-	b.append("        }\n")
-	b.append("        count = NrxAtomicLoad(&w.ptr->strong_count);\n")
-	b.append("    }\n")
-	b.append("    return NULL;\n")
-	b.append("}\n\n")
-	b.append("static inline Nr_Bool NrxWeakIsAlive(NrxWeakRef w) {\n")
-	b.append("    return w.ptr != NULL && NrxAtomicLoad(&w.ptr->strong_count) > 0;\n")
-	b.append("}\n\n")
-	b.append("typedef struct NrxRange {\n")
-	b.append("    Nr_Int start;\n")
-	b.append("    Nr_Int end;\n")
-	b.append("    Nr_Bool inclusive;\n")
-	b.append("} NrxRange;\n\n")
-	b.append("typedef struct NrxHeapString {\n")
+	if feat.usesConcurrency {
+		b.append("typedef struct Nr_Thread Nr_Thread;\n")
+		b.append("typedef struct Nr_Mutex Nr_Mutex;\n")
+		b.append("typedef struct Nr_ConditionVariable Nr_ConditionVariable;\n")
+		b.append("typedef struct Nr_RwLock Nr_RwLock;\n")
+		b.append("typedef struct Nr_Semaphore Nr_Semaphore;\n")
+		b.append("typedef struct Nr_WaitGroup Nr_WaitGroup;\n")
+		b.append("typedef struct Nr_Barrier Nr_Barrier;\n")
+	}
+	if feat.usesDynamicLib {
+		b.append("typedef struct NrxDynamicLibrary NrxDynamicLibrary;\n")
+		if !feat.usesConcurrency {
+			b.append("#if !defined(_WIN32)\n#include <dlfcn.h>\n#endif\n")
+		}
+	}
+	if feat.usesTypeInfo || feat.usesReflection {
+		b.append("typedef struct NrxReflectType NrxReflectType;\n")
+		b.append("typedef struct NrxTypeInfo NrxTypeInfo;\n")
+		b.append("struct NrxTypeInfo {\n")
+		b.append("    const NrxTypeInfo* parent;\n")
+		b.append("    const NrxReflectType* reflect;\n")
+		b.append("};\n\n")
+		b.append("static inline bool NrxIsSubclass(const NrxTypeInfo* child, const NrxTypeInfo* parent) {\n")
+		b.append("    while (child != NULL) {\n")
+		b.append("        if (child == parent) return true;\n")
+		b.append("        child = child->parent;\n")
+		b.append("    }\n")
+		b.append("    return false;\n")
+		b.append("}\n\n")
+	}
+	if feat.usesAny {
+		b.append("typedef struct NrxAnyType NrxAnyType;\n")
+		b.append("struct NrxAnyType {\n")
+		b.append("    const NrxTypeInfo* class_info;\n")
+		b.append("    bool is_inline;\n")
+		b.append("    uint64_t size;\n")
+		b.append("    void (*retain)(uint64_t* payload);\n")
+		b.append("    void (*release)(uint64_t* payload);\n")
+		b.append("    const NrxReflectType* reflect;\n")
+		b.append("};\n\n")
+		b.append("typedef struct Nr_Any {\n")
+		b.append("    const NrxAnyType* tag;\n")
+		b.append("    uint64_t payload;\n")
+		b.append("} Nr_Any;\n\n")
+		b.append("static inline Nr_Any Nrra3Any(Nr_Any a) {\n")
+		b.append("    if (a.tag) {\n")
+		b.append("        if (a.tag->is_inline) {\n")
+		b.append("            if (a.tag->retain) a.tag->retain(&a.payload);\n")
+		b.append("        } else {\n")
+		b.append("            void* copy = malloc((size_t)a.tag->size);\n")
+		b.append("            memcpy(copy, (void*)(uintptr_t)a.payload, (size_t)a.tag->size);\n")
+		b.append("            a.payload = (uint64_t)(uintptr_t)copy;\n")
+		b.append("            if (a.tag->retain) a.tag->retain(&a.payload);\n")
+		b.append("        }\n")
+		b.append("    }\n")
+		b.append("    return a;\n")
+		b.append("}\n\n")
+		b.append("static inline void Nrrr3Any(Nr_Any a) {\n")
+		b.append("    if (a.tag) {\n")
+		b.append("        if (a.tag->release) a.tag->release(&a.payload);\n")
+		b.append("        if (!a.tag->is_inline) free((void*)(uintptr_t)a.payload);\n")
+		b.append("    }\n")
+		b.append("}\n\n")
+		b.append("static inline bool NrxAnyIsClass(Nr_Any a, const NrxAnyType* exactTag, const NrxTypeInfo* targetClass) {\n")
+		b.append("    if (!a.tag) return false;\n")
+		b.append("    if (a.tag == exactTag) return true;\n")
+		b.append("    return a.tag->class_info != NULL && NrxIsSubclass(a.tag->class_info, targetClass);\n")
+		b.append("}\n\n")
+	}
+	if feat.usesObject {
+		b.append("typedef struct NrxObject NrxObject;\n")
+		b.append("typedef void (*NrxDestroyFn)(NrxObject*);\n")
+		b.append("struct NrxObject {\n")
+		b.append("    int64_t strong_count;\n")
+		b.append("    int64_t weak_count;\n")
+		b.append("    const NrxTypeInfo* type_info;\n")
+		b.append("    NrxDestroyFn destroy_fn;\n")
+		b.append("};\n\n")
+	}
+	if feat.usesAtomics {
+		b.append("#if defined(__TINYC__)\n")
+		b.append("#include <stdatomic.h>\n")
+		b.append("#define NrxAtomicAdd(ptr, val) (atomic_fetch_add((_Atomic(__typeof__(*(ptr)))*)(ptr), (val)) + (val))\n")
+		b.append("#define NrxAtomicSub(ptr, val) (atomic_fetch_sub((_Atomic(__typeof__(*(ptr)))*)(ptr), (val)) - (val))\n")
+		b.append("#define NrxAtomicAddRelaxed(ptr, val) (atomic_fetch_add_explicit((_Atomic(__typeof__(*(ptr)))*)(ptr), (val), memory_order_relaxed) + (val))\n")
+		b.append("#define NrxAtomicSubAcqRel(ptr, val) (atomic_fetch_sub_explicit((_Atomic(__typeof__(*(ptr)))*)(ptr), (val), memory_order_acq_rel) - (val))\n")
+		b.append("#define NrxAtomicLoad(ptr) atomic_load((_Atomic(__typeof__(*(ptr)))*)(ptr))\n")
+		b.append("#define NrxAtomicStore(ptr, val) atomic_store((_Atomic(__typeof__(*(ptr)))*)(ptr), (val))\n")
+		b.append("#define NrxAtomicSwap(ptr, val) atomic_exchange((_Atomic(__typeof__(*(ptr)))*)(ptr), (val))\n")
+		b.append("#define NrxAtomicCompareExchange(ptr, expected, desired) ({ __typeof__(*(ptr)) _exp = (expected); (Nr_Bool)atomic_compare_exchange_strong((_Atomic(__typeof__(*(ptr)))*)(ptr), &_exp, (desired)); })\n")
+		b.append("#else\n")
+		b.append("#define NrxAtomicAdd(ptr, val) __atomic_add_fetch((ptr), (val), __ATOMIC_SEQ_CST)\n")
+		b.append("#define NrxAtomicSub(ptr, val) __atomic_sub_fetch((ptr), (val), __ATOMIC_SEQ_CST)\n")
+		b.append("#define NrxAtomicAddRelaxed(ptr, val) __atomic_add_fetch((ptr), (val), __ATOMIC_RELAXED)\n")
+		b.append("#define NrxAtomicSubAcqRel(ptr, val) __atomic_sub_fetch((ptr), (val), __ATOMIC_ACQ_REL)\n")
+		b.append("#define NrxAtomicLoad(ptr) __atomic_load_n((ptr), __ATOMIC_SEQ_CST)\n")
+		b.append("#define NrxAtomicStore(ptr, val) __atomic_store_n((ptr), (val), __ATOMIC_SEQ_CST)\n")
+		b.append("#define NrxAtomicSwap(ptr, val) __atomic_exchange_n((ptr), (val), __ATOMIC_SEQ_CST)\n")
+		b.append("#define NrxAtomicCompareExchange(ptr, expected, desired) ({ __typeof__(*(ptr)) _exp = (expected); (Nr_Bool)__atomic_compare_exchange_n((ptr), &_exp, (desired), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); })\n")
+		b.append("#endif\n\n")
+	}
+	if feat.usesObject {
+		b.append("static inline void* NrxRetain(void* ptr) {\n")
+		b.append("    if (ptr) {\n")
+		b.append("        NrxObject* obj = (NrxObject*)ptr;\n")
+		b.append("        NrxAtomicAddRelaxed(&obj->strong_count, 1);\n")
+		b.append("    }\n")
+		b.append("    return ptr;\n")
+		b.append("}\n\n")
+		b.append("static inline void NrxRelease(void* ptr) {\n")
+		b.append("    if (ptr) {\n")
+		b.append("        NrxObject* obj = (NrxObject*)ptr;\n")
+		b.append("        if (NrxAtomicSubAcqRel(&obj->strong_count, 1) == 0) {\n")
+		b.append("            if (obj->destroy_fn) obj->destroy_fn(obj);\n")
+		b.append("            if (NrxAtomicSubAcqRel(&obj->weak_count, 1) == 0) free(obj);\n")
+		b.append("        }\n")
+		b.append("    }\n")
+		b.append("}\n\n")
+	}
+	if feat.usesWeakRef {
+		b.append("typedef struct NrxWeakRef {\n")
+		b.append("    NrxObject* ptr;\n")
+		b.append("} NrxWeakRef;\n\n")
+		b.append("static inline NrxWeakRef NrxWeakCreate(void* ptr) {\n")
+		b.append("    NrxWeakRef w;\n")
+		b.append("    w.ptr = (NrxObject*)ptr;\n")
+		b.append("    if (w.ptr) NrxAtomicAddRelaxed(&w.ptr->weak_count, 1);\n")
+		b.append("    return w;\n")
+		b.append("}\n\n")
+		b.append("static inline NrxWeakRef NrxWeakRetain(NrxWeakRef w) {\n")
+		b.append("    if (w.ptr) NrxAtomicAddRelaxed(&w.ptr->weak_count, 1);\n")
+		b.append("    return w;\n")
+		b.append("}\n\n")
+		b.append("static inline void NrxWeakRelease(NrxWeakRef w) {\n")
+		b.append("    if (w.ptr && NrxAtomicSubAcqRel(&w.ptr->weak_count, 1) == 0) free(w.ptr);\n")
+		b.append("}\n\n")
+		b.append("static inline void* NrxWeakLock(NrxWeakRef w) {\n")
+		b.append("    if (!w.ptr) return NULL;\n")
+		b.append("    int64_t count = NrxAtomicLoad(&w.ptr->strong_count);\n")
+		b.append("    while (count > 0) {\n")
+		b.append("        if (NrxAtomicCompareExchange(&w.ptr->strong_count, count, count + 1)) {\n")
+		b.append("            return (void*)w.ptr;\n")
+		b.append("        }\n")
+		b.append("        count = NrxAtomicLoad(&w.ptr->strong_count);\n")
+		b.append("    }\n")
+		b.append("    return NULL;\n")
+		b.append("}\n\n")
+		b.append("static inline Nr_Bool NrxWeakIsAlive(NrxWeakRef w) {\n")
+		b.append("    return w.ptr != NULL && NrxAtomicLoad(&w.ptr->strong_count) > 0;\n")
+		b.append("}\n\n")
+	}
+	if feat.usesRange {
+		b.append("typedef struct NrxRange {\n")
+		b.append("    Nr_Int start;\n")
+		b.append("    Nr_Int end;\n")
+		b.append("    Nr_Bool inclusive;\n")
+		b.append("} NrxRange;\n\n")
+	}
+	if feat.usesString {
+		b.append("typedef struct NrxHeapString {\n")
 	b.append("    uint64_t ref_count;\n")
 	b.append("    uint64_t count;\n")
 	b.append("    uint64_t capacity;\n")
@@ -244,6 +304,8 @@ func emitCPreamble() String {
 	b.append("static inline void Nrrr6String(Nr_String s) {\n")
 	b.append("    if ((s.meta >> 6) == 2 && s.heap && NrxAtomicSubAcqRel(&s.heap->ref_count, 1) == 0) free(s.heap);\n")
 	b.append("}\n\n")
+	}
+	if feat.usesTaskStatus {
 	b.append("typedef enum Nr_TaskStatus {\n")
 	b.append("    Nr_TaskStatus_created = 0,\n")
 	b.append("    Nr_TaskStatus_started = 1,\n")
@@ -252,6 +314,8 @@ func emitCPreamble() String {
 	b.append("    Nr_TaskStatus_canceled = 4,\n")
 	b.append("    Nr_TaskStatus_completed = 5\n")
 	b.append("} Nr_TaskStatus;\n\n")
+	}
+	if feat.usesFlags {
 	b.append("static inline Nr_Int NrxFlagsCount8(uint8_t v) {\n")
 	b.append("    Nr_Int c = 0;\n")
 	b.append("    while (v) { v &= (uint8_t)(v - 1); c++; }\n")
@@ -272,6 +336,8 @@ func emitCPreamble() String {
 	b.append("    while (v) { v &= (v - 1); c++; }\n")
 	b.append("    return c;\n")
 	b.append("}\n\n")
+	}
+	if feat.usesString {
 	b.append("static inline Nr_Int NrxStringCount(Nr_String s) {\n")
 	b.append("    uint8_t mode = s.meta >> 6;\n")
 	b.append("    if (mode == 0) {\n")
@@ -299,6 +365,7 @@ func emitCPreamble() String {
 	b.append("        if (s->heap && s->heap->items) memcpy(dst, s->heap->items, (size_t)len);\n")
 	b.append("    }\n")
 	b.append("}\n\n")
+	if feat.usesStringEdit {
 	b.append("static inline const char* NrxStringCstr(Nr_String s, char buf[16]) {\n")
 	b.append("    uint8_t mode = s.meta >> 6;\n")
 	b.append("    if (mode == 1) return s.const_ptr ? s.const_ptr : \"\";\n")
@@ -715,11 +782,6 @@ func emitCPreamble() String {
 	b.append("    if (la == 0) return 1;\n")
 	b.append("    return memcmp(NrxStringDataPtr(&a), NrxStringDataPtr(&b), (size_t)la) == 0;\n")
 	b.append("}\n\n")
-	b.append("static inline Nr_String NrxStringFromInt(Nr_Int v) {\n")
-	b.append("    char buf[64];\n")
-	b.append("    int len = snprintf(buf, sizeof(buf), \"%\" PRId64, v);\n")
-	b.append("    return NrxInlineString(buf, len > 0 ? (Nr_Int)len : 0);\n")
-	b.append("}\n\n")
 	b.append("static inline Nr_String NrxStringFromFloat(Nr_Float v) {\n")
 	b.append("    char buf[64];\n")
 	b.append("    int len = snprintf(buf, sizeof(buf), \"%g\", v);\n")
@@ -731,6 +793,22 @@ func emitCPreamble() String {
 	b.append("static inline Nr_String NrxStringFromNull(Nr_Null v) {\n")
 	b.append("    (void)v;\n")
 	b.append("    return NrxConstString(\"null\", 4);\n")
+	b.append("}\n\n")
+	b.append("static inline Nr_String NrxCToString(const uint8_t* ptr, Nr_Int len) {\n")
+	b.append("    if (!ptr || len <= 0) return NrxConstString(\"\", 0);\n")
+	b.append("    return NrxInlineString((const char*)ptr, len);\n")
+	b.append("}\n\n")
+	b.append("static inline Nr_String NrxCFromCString(const uint8_t* ptr) {\n")
+	b.append("    if (!ptr) return NrxConstString(\"\", 0);\n")
+	b.append("    return NrxString((const char*)ptr);\n")
+	b.append("}\n\n")
+	}
+	}
+	if feat.usesString {
+	b.append("static inline Nr_String NrxStringFromInt(Nr_Int v) {\n")
+	b.append("    char buf[64];\n")
+	b.append("    int len = snprintf(buf, sizeof(buf), \"%\" PRId64, v);\n")
+	b.append("    return NrxInlineString(buf, len > 0 ? (Nr_Int)len : 0);\n")
 	b.append("}\n\n")
 	b.append("static inline Nr_String NrxStringConcat2(Nr_String a, Nr_String b, bool relA, bool relB) {\n")
 	b.append("    Nr_Int la = NrxStringCount(a);\n")
@@ -760,6 +838,8 @@ func emitCPreamble() String {
 	b.append("    const char* p = NrxStringDataPtr(&s);\n")
 	b.append("    printf(\"%.*s\\n\", (int)len, p ? p : \"\");\n")
 	b.append("}\n\n")
+	}
+	if feat.usesError {
 	b.append("NRX_WEAK_DATA const NrxTypeInfo Nrti_Nr_Error = { .parent = NULL, .reflect = NULL };\n\n")
 	b.append("typedef struct Nr_Error {\n")
 	b.append("    NrxObject _base;\n")
@@ -778,6 +858,8 @@ func emitCPreamble() String {
 	b.append("    e->Nr_message = Nrra6String(msg);\n")
 	b.append("    return e;\n")
 	b.append("}\n\n")
+	}
+	if feat.usesByteBuffer {
 	b.append("typedef struct Nr_ByteBuffer {\n")
 	b.append("    NrxObject _base;\n")
 	b.append("    Nr_Int Nr_count;\n")
@@ -807,14 +889,6 @@ func emitCPreamble() String {
 	b.append("    Nr_ByteBuffer* b = (Nr_ByteBuffer*)bb;\n")
 	b.append("    return b ? (int64_t)b->Nr_count : 0;\n")
 	b.append("}\n")
-	b.append("static inline Nr_String NrxCToString(const uint8_t* ptr, Nr_Int len) {\n")
-	b.append("    if (!ptr || len <= 0) return NrxConstString(\"\", 0);\n")
-	b.append("    return NrxInlineString((const char*)ptr, len);\n")
-	b.append("}\n")
-	b.append("static inline Nr_String NrxCFromCString(const uint8_t* ptr) {\n")
-	b.append("    if (!ptr) return NrxConstString(\"\", 0);\n")
-	b.append("    return NrxString((const char*)ptr);\n")
-	b.append("}\n")
 	b.append("static inline Nr_ByteBuffer* NrxCToByteBuffer(const uint8_t* ptr, Nr_Int len) {\n")
 	b.append("    if (!ptr || len <= 0) return Nrn_ByteBuffer(0);\n")
 	b.append("    Nr_ByteBuffer* buf = Nrn_ByteBuffer(len);\n")
@@ -824,6 +898,8 @@ func emitCPreamble() String {
 	b.append("static inline uint8_t* NrxCBufferPointer(Nr_ByteBuffer* buf) {\n")
 	b.append("    return buf ? buf->items : NULL;\n")
 	b.append("}\n\n")
+	}
+	if feat.usesReflection {
 	b.append("/* ---- Reflection Runtime ---- */\n")
 	b.append("typedef enum Nr_MirrorTypeKind {\n")
 	b.append("    Nr_MirrorTypeKind_int = 0,\n    Nr_MirrorTypeKind_float = 1,\n    Nr_MirrorTypeKind_bool = 2,\n    Nr_MirrorTypeKind_byte = 3,\n    Nr_MirrorTypeKind_string = 4,\n")
@@ -1287,6 +1363,7 @@ func emitCPreamble() String {
 	b.append("    Nr_MirrorTypeInfo** items = (Nr_MirrorTypeInfo**)arr.heap->items;\n")
 	b.append("    for (Nr_Int i = 0; i < NrxReflectRegistryCount; i++) items[i] = NrxMakeMirrorType(NrxReflectRegistryPtr[i]);\n")
 	b.append("    return arr;\n}\n\n")
+	}
 	return b
 }
 
