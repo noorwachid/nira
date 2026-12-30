@@ -42,6 +42,64 @@ fi
 NIRA_REPO="${NIRA_REPO:-https://github.com/noorwachid/nira.git}"
 BOOTSTRAP_REPO="${BOOTSTRAP_REPO:-https://github.com/noorwachid/nirasea.git}"
 
+install_tcc() {
+	if [ "${NIRA_INSTALL_TCC:-1}" = "0" ] || command -v tcc >/dev/null 2>&1; then
+		return 0
+	fi
+
+	local priv=()
+	if [ "$HOST_PLATFORM" = "linux" ]; then
+		if [ "$(id -u)" -ne 0 ]; then
+			if command -v sudo >/dev/null 2>&1; then
+				priv=(sudo)
+			elif command -v doas >/dev/null 2>&1; then
+				priv=(doas)
+			else
+				echo "note: skipping tcc installation (no root, sudo, or doas available)"
+				return 0
+			fi
+		fi
+
+		local mgr=""
+		local cmd=()
+		if command -v apt-get >/dev/null 2>&1; then
+			mgr="apt-get"
+			echo "==> Installing tcc via $mgr to speed up builds..."
+			if ! ${priv[@]+"${priv[@]}"} apt-get install -y tcc; then
+				${priv[@]+"${priv[@]}"} apt-get update && ${priv[@]+"${priv[@]}"} apt-get install -y tcc || echo "warning: failed to install tcc via $mgr; continuing without tcc" >&2
+			fi
+			return 0
+		elif command -v pacman >/dev/null 2>&1; then
+			mgr="pacman"
+			cmd=(${priv[@]+"${priv[@]}"} pacman -S --noconfirm --needed tcc)
+		elif command -v dnf >/dev/null 2>&1; then
+			mgr="dnf"
+			cmd=(${priv[@]+"${priv[@]}"} dnf install -y tcc)
+		elif command -v zypper >/dev/null 2>&1; then
+			mgr="zypper"
+			cmd=(${priv[@]+"${priv[@]}"} zypper install -y tcc)
+		elif command -v apk >/dev/null 2>&1; then
+			mgr="apk"
+			cmd=(${priv[@]+"${priv[@]}"} apk add tcc)
+		elif command -v xbps-install >/dev/null 2>&1; then
+			mgr="xbps-install"
+			cmd=(${priv[@]+"${priv[@]}"} xbps-install -Sy tcc)
+		else
+			return 0
+		fi
+
+		echo "==> Installing tcc via $mgr to speed up builds..."
+		"${cmd[@]}" || echo "warning: failed to install tcc via $mgr; continuing without tcc" >&2
+	elif [ "$HOST_PLATFORM" = "macos" ]; then
+		if command -v brew >/dev/null 2>&1; then
+			echo "==> Installing tcc via brew to speed up builds..."
+			brew install tcc || echo "warning: failed to install tcc via brew; continuing without tcc" >&2
+		fi
+	fi
+}
+
+install_tcc
+
 CC_BIN=""
 if command -v gcc >/dev/null 2>&1; then
 	CC_BIN="gcc"
