@@ -2360,7 +2360,8 @@ class _CGen {
 			if e.baseMangledName.count > 0 && (e.baseMangledName == "Nr_Error" || classTable.has(e.baseMangledName)) {
 				parentPtr = "&Nrti_\{e.baseMangledName}"
 			}
-			var q = if splitMode: "" else: "static "
+			var isMat = e.decl is ClassDecl && (e.decl as ClassDecl).materializedTypeArgs.count > 0
+			var q = if splitMode: (if isMat: "NRX_WEAK_DATA " else: "") else: "static "
 			outTypes.append("\{q}const NrxTypeInfo Nrti_\{m} = { .parent = \{parentPtr} };\n")
 		}
 		outTypes.append("\n")
@@ -3118,7 +3119,7 @@ class _CGen {
 		if skipBody {
 			outDecls.append("extern void \{dName}(NrxObject* _obj);\n")
 		} else {
-			var dq = if splitMode: "" else: "static "
+			var dq = if splitMode: (if cl.materializedTypeArgs.count > 0: "NRX_WEAK_FN " else: "") else: "static "
 			outDecls.append("\{dq}void \{dName}(NrxObject* _obj);\n")
 
 			outFuncs.append("\{dq}void \{dName}(NrxObject* _obj) {\n    \{m}* Nr_self = (\{m}*)_obj;\n    (void)Nr_self;\n")
@@ -3196,7 +3197,7 @@ class _CGen {
 					}
 				}
 			} else if mem is PropertyDecl {
-				emitPropertyImpl(inner, m, mem as PropertyDecl, skipBody)
+				emitPropertyImpl(inner, m, mem as PropertyDecl, skipBody, splitMode && cl.materializedTypeArgs.count > 0)
 			}
 		}
 
@@ -3421,7 +3422,7 @@ class _CGen {
 			if skipBody {
 				outDecls.append("extern \{dSig};\n")
 			} else {
-				var dq = if splitMode: "" else: "static "
+				var dq = if splitMode: (if st.materializedTypeArgs.count > 0: "NRX_WEAK_FN " else: "") else: "static "
 				outDecls.append("\{dq}\{dSig};\n")
 				outFuncs.append("\{dq}\{dSig} {\n    (void)Nr_self;\n")
 				curFuncRetType = UnitType("Void")
@@ -3460,7 +3461,7 @@ class _CGen {
 					outFuncs.append("}\n\n")
 				}
 			} else if mem is PropertyDecl {
-				emitPropertyImpl(inner, m, mem as PropertyDecl, skipBody)
+				emitPropertyImpl(inner, m, mem as PropertyDecl, skipBody, splitMode && st.materializedTypeArgs.count > 0)
 			}
 		}
 
@@ -3538,8 +3539,9 @@ class _CGen {
 		}
 	}
 
-	func emitPropertyImpl(inner String, ownerMangled String, prop PropertyDecl, skipBody Bool = false) {
+	func emitPropertyImpl(inner String, ownerMangled String, prop PropertyDecl, skipBody Bool = false, isWeak Bool = false) {
 		var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
+		var pq = if isWeak: "NRX_WEAK_FN " else: ""
 		var gb = prop.getterBody
 		if prop.hasGetter && gb != null {
 			var gName = "Nrpg\{inner}_\{prop.symbol}"
@@ -3548,8 +3550,8 @@ class _CGen {
 			if skipBody {
 				outDecls.append("extern \{sig};\n")
 			} else {
-				outDecls.append("\{sig};\n")
-				outFuncs.append("\{sig} {\n    (void)Nr_self;\n")
+				outDecls.append("\{pq}\{sig};\n")
+				outFuncs.append("\{pq}\{sig} {\n    (void)Nr_self;\n")
 				curFuncRetType = retT
 				curCanThrow = prop.getterCanThrow
 				varDeclTypes = [:]
@@ -3566,8 +3568,8 @@ class _CGen {
 			if skipBody {
 				outDecls.append("extern \{sig};\n")
 			} else {
-				outDecls.append("\{sig};\n")
-				outFuncs.append("\{sig} {\n    (void)Nr_self;\n    (void)Nr_value;\n")
+				outDecls.append("\{pq}\{sig};\n")
+				outFuncs.append("\{pq}\{sig} {\n    (void)Nr_self;\n    (void)Nr_value;\n")
 				if isManagedType(pt) {
 					outFuncs.append("    Nr_value = \{emitRetainExpr(pt, "Nr_value")};\n")
 				}
