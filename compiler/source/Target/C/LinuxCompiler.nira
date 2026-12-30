@@ -14,7 +14,7 @@ class LinuxCompiler: Compiler {
 				while colon < pathEnv.count && pathEnv[colon] != ':' {
 					colon += 1
 				}
-				var dir = pathEnv.slice(start, colon)
+				var dir = pathEnv.slice(start, colon - start)
 				if dir.count == 0 {
 					dir = "."
 				}

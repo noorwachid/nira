@@ -19,6 +19,7 @@ typealias _LowerStmtContext = (
 class PassLowerConcurrency {
 	var ctx AnalyzerContext
 	var _smCounter Int
+	var _curPrefix String
 	var generatedClasses [Node]
 	var _curClassMembers [Node]
 	var _curCases [SwitchCase]
@@ -28,6 +29,7 @@ class PassLowerConcurrency {
 	create(ctx AnalyzerContext) {
 		self.ctx = ctx
 		self._smCounter = 0
+		self._curPrefix = ""
 		self.generatedClasses = []
 		self._curClassMembers = []
 		self._curCases = []
@@ -639,7 +641,7 @@ class PassLowerConcurrency {
 		if !(fn.body is Block) { return }
 		var body = fn.body as Block
 		var r = fn.range
-		var smName = "_Async_\{fn.name}_\{_smCounter}"
+		var smName = if _curPrefix.count > 0: "_Async_\{_curPrefix}_\{fn.name}_\{_smCounter}" else: "_Async_\{fn.name}_\{_smCounter}"
 		_smCounter += 1
 		var smType = UnitType(smName)
 		var isVoidRet = _isVoidType(innerRet)
@@ -867,12 +869,16 @@ class PassLowerConcurrency {
 		return node
 	}
 
-	func runFiles(roots [Node]) {
+	func runFiles(roots [Node], prefix String = "") {
+		_curPrefix = prefix
+		_smCounter = 0
 		for r in roots {
 			if !(r is Source) { continue }
 			var src = r as Source
+			var genStart = generatedClasses.count
+			var origCount = src.body.count
 			var i = 0
-			while i < src.body.count {
+			while i < origCount {
 				var st = src.body[i]
 				if st is FuncDecl {
 					var fn = st as FuncDecl
@@ -933,6 +939,12 @@ class PassLowerConcurrency {
 				if updated != null { src.body[i] = updated }
 				i += 1
 			}
+			var gi = genStart
+			while gi < generatedClasses.count {
+				src.body.append(generatedClasses[gi])
+				gi += 1
+			}
 		}
+		generatedClasses = []
 	}
 }

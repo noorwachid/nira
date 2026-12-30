@@ -120,6 +120,7 @@ typealias _SharedLibBuildOptions = (
 	cachedApiHash String = "",
 	logMu Mutex? = null,
 	cCompileSem Semaphore? = null,
+	tokenCache SourceTokenCache? = null,
 )
 
 var _cCompilerCacheMu = Mutex()
@@ -380,6 +381,7 @@ class _PkgResolveCtx {
 	var pkgLatestCache [String: Int]
 	var pkgApiHashes [String: String]
 	var fileBytesCache [String: [Byte]]
+	var tokenCache SourceTokenCache
 	var targetOS String
 
 	create(
@@ -412,6 +414,7 @@ class _PkgResolveCtx {
 		self.pkgLatestCache = [:]
 		self.pkgApiHashes = [:]
 		self.fileBytesCache = [:]
+		self.tokenCache = SourceTokenCache()
 		self.targetOS = ""
 	}
 
@@ -555,6 +558,7 @@ typealias _ExecBuildOptions = (
 	extSet [String: Bool] = [:],
 	cCompileSem Semaphore? = null,
 	allowParallelParse Bool = true,
+	tokenCache SourceTokenCache? = null,
 )
 
 func _groupSpecsByFolder(pkgDir String, specs [SourceFileSpec]) _FolderGroupInfo {
@@ -1454,7 +1458,16 @@ func _prepareSharedLibraryPackageIncremental(
 				extSet[sp.filePath] = true
 			}
 		}
-		var parsed = parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, extSet, logMu == null)
+		if anyDirty && info.folders.count > 0 && !dirtyFolders[info.folders[0]] {
+			for folder in info.folders {
+				if !dirtyFolders[folder] {
+					for sp in info.folderSpecs[folder] {
+						extSet[sp.filePath] = true
+					}
+				}
+			}
+		}
+		var parsed = parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, extSet, logMu == null, opts.tokenCache)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed for library\n")
 			return (ok: false, pending: null, jobs: compileJobs)
@@ -1637,8 +1650,6 @@ func _collectDepBuildGraph(
 			} else {
 				for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 			}
-		} else {
-			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
 		}
 
 		if !_collectDepBuildGraph(depManifest, childRepos, rctx, graph) {
@@ -1653,13 +1664,18 @@ func _collectDepBuildGraph(
 			rctx.addSourceSpec(sp)
 		}
 
+		var isPrebuiltShared = rctx.allowPrebuilt && depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared")
+		if !(depManifest.pkgType == "c" && depManifest.c.sources.count > 0) && !isPrebuiltShared {
+			for csrc in depManifest.c.sources { rctx.cCfg.sources.append(joinPackagePath(depDir, csrc)) }
+		}
+
 		var allSpecsSnap [SourceFileSpec] = []
 		for sp in rctx.depSourceSpecs { allSpecsSnap.append(sp) }
 		var extRootsSnap [String] = []
 		for er in rctx.externalRoots { extRootsSnap.append(er) }
 		var cCfgSnap = _clonePackageCConfig(rctx.cCfg)
 
-		if rctx.allowPrebuilt && depSpecs.count > 0 && (depManifest.pkgType == "library" || depManifest.pkgType == "shared") {
+		if isPrebuiltShared {
 			var absLibDir = _normalizeAbsPath(rctx.libDir)
 			for sp in depSpecs {
 				rctx.externalRoots.append(sp.filePath)
@@ -1735,6 +1751,7 @@ func _buildNodeScopedCCfg(
 		for lib in dm.c.libraries { out.libraries.append(lib) }
 		for inc in dm.c.includeDirectories { out.includeDirectories.append(joinPackagePath(d.depDir, inc)) }
 		for fl in dm.c.flags { out.flags.append(fl) }
+		var isDepPrebuiltShared = rctx.allowPrebuilt && d.depSpecs.count > 0 && (dm.pkgType == "library" || dm.pkgType == "shared")
 		if dm.pkgType == "c" && dm.c.sources.count > 0 {
 			if rctx.allowPrebuilt {
 				out.flags.append("-L\{absLibDir}")
@@ -1742,10 +1759,10 @@ func _buildNodeScopedCCfg(
 			} else {
 				for csrc in dm.c.sources { out.sources.append(joinPackagePath(d.depDir, csrc)) }
 			}
-		} else {
+		} else if !isDepPrebuiltShared {
 			for csrc in dm.c.sources { out.sources.append(joinPackagePath(d.depDir, csrc)) }
 		}
-		if rctx.allowPrebuilt && d.depSpecs.count > 0 && (dm.pkgType == "library" || dm.pkgType == "shared") {
+		if isDepPrebuiltShared {
 			out.flags.append("-L\{absLibDir}")
 			out.flags.append("-l\{dm.output}")
 			out.flags.append("-Wl,-rpath,\{absLibDir}")
@@ -1912,8 +1929,11 @@ func _executeDepBuildGraph(
 
 	var maxWorkers = createPlatform().getMaxConcurrency()
 	if maxWorkers < 1 { maxWorkers = 1 }
+	if sharedSem != null && maxWorkers > 1 {
+		maxWorkers -= 1
+	}
 	if maxWorkers > nodes.count { maxWorkers = nodes.count }
-	var cCompileSem = if sharedSem != null: sharedSem else: Semaphore(maxWorkers)
+	var cCompileSem = if sharedSem != null: sharedSem else: Semaphore(createPlatform().getMaxConcurrency())
 
 	# Compute critical-path priority weights (longest downstream chain + own work weight)
 	var critWeight [Int] = []
@@ -2040,6 +2060,7 @@ func _executeDepBuildGraph(
 				cachedApiHash: checkedCache.apiHash,
 				logMu: logMu,
 				cCompileSem: cCompileSem,
+				tokenCache: rctx.tokenCache,
 			))
 			if !prepShared.ok || prepShared.pending == null {
 				return false
@@ -2769,7 +2790,7 @@ func _packUnityCSource(cCode String, cCfg PackageCConfig) String {
 }
 
 func _compilePackageExecutable(opts _ExecBuildOptions) Bool {
-	var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet) else: loadAndParseSourcesAsync(opts.allSpecs)
+	var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet, opts.allowParallelParse, opts.tokenCache) else: loadAndParseSourcesAsync(opts.allSpecs)
 	if parsed.count == 0 {
 		_writeErr("error: no source files parsed\n")
 		return false
@@ -2853,7 +2874,22 @@ func _compilePackageExecutableObjs(opts _ExecBuildOptions) (ok Bool, objPaths [S
 
 	if dirtyIndices.count > 0 {
 		_ensureDirRecursive(opts.objDir)
-		var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, opts.extSet, opts.allowParallelParse) else: loadAndParseSourcesAsync(opts.allSpecs)
+		var dirtyFolderMap [Int: Bool] = [:]
+		for fIdx in dirtyIndices { dirtyFolderMap[fIdx] = true }
+		var parseExtSet = opts.extSet
+		if dirtyIndices.count < ownInfo.folders.count && !dirtyFolderMap.has(0) {
+			var ci = 0
+			while ci < ownInfo.folders.count {
+				if !dirtyFolderMap.has(ci) {
+					var cleanFolder = ownInfo.folders[ci]
+					for sp in ownInfo.folderSpecs[cleanFolder] {
+						parseExtSet[sp.filePath] = true
+					}
+				}
+				ci += 1
+			}
+		}
+		var parsed = if opts.bytesCache.count > 0: parseSourcesFromBytesCache(opts.allSpecs, opts.bytesCache, parseExtSet, opts.allowParallelParse, opts.tokenCache) else: loadAndParseSourcesAsync(opts.allSpecs)
 		if parsed.count == 0 {
 			_writeErr("error: no source files parsed\n")
 			return (ok: false, objPaths: objPaths)
@@ -3392,6 +3428,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 		var execExtRootsSnap [String] = []
 		for er in rctx.externalRoots { execExtRootsSnap.append(er) }
 		var execBytesCache = rctx.fileBytesCache
+		var execTokenCache = rctx.tokenCache
 		var execThread = Thread(() -> {
 			var res = _compilePackageExecutableObjs((
 				ownInfo: ownInfo,
@@ -3408,7 +3445,8 @@ func _runPackageCommand(opts _BuildOptions) Int {
 				bytesCache: execBytesCache,
 				extSet: execExtSet,
 				cCompileSem: sharedSem,
-				allowParallelParse: false,
+				allowParallelParse: true,
+				tokenCache: execTokenCache,
 			))
 			overlappedExecOk = res.ok
 			overlappedExecObjs = res.objPaths
@@ -3578,6 +3616,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 					buildEnv: buildEnv,
 					bytesCache: rctx.fileBytesCache,
 					extSet: execExtSet,
+					tokenCache: rctx.tokenCache,
 				)) {
 					return 1
 				}
@@ -3594,6 +3633,7 @@ func _runPackageCommand(opts _BuildOptions) Int {
 					buildEnv: buildEnv,
 					bytesCache: rctx.fileBytesCache,
 					extSet: execExtSet,
+					tokenCache: rctx.tokenCache,
 				)) {
 					return 1
 				}

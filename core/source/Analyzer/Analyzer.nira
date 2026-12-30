@@ -16,6 +16,10 @@ func analyzeModuleWithDiagnostics(
 	var rootFiles [ModuleSourceInput] = []
 	var rootAsts [Node] = []
 	var rootPaths [String] = []
+	var ownRootAsts [Node] = []
+	var ownRootPaths [String] = []
+	var extRootAsts [Node] = []
+	var extRootPaths [String] = []
 	var allModules [ModuleSourceInput] = []
 
 	for f in files {
@@ -26,6 +30,13 @@ func analyzeModuleWithDiagnostics(
 			rootFiles.append(f)
 			rootAsts.append(f.root)
 			rootPaths.append(f.filePath)
+			if f.isExternal {
+				extRootAsts.append(f.root)
+				extRootPaths.append(f.filePath)
+			} else {
+				ownRootAsts.append(f.root)
+				ownRootPaths.append(f.filePath)
+			}
 		}
 	}
 	for mf in moduleFiles {
@@ -64,8 +75,14 @@ func analyzeModuleWithDiagnostics(
 			syntaxPass.runFiles(m.extAstRoots, m.extFilePaths)
 		}
 	}
-	syntaxPass.skipBodies = false
-	syntaxPass.runFiles(rootAsts, rootPaths)
+	if ownRootAsts.count > 0 {
+		syntaxPass.skipBodies = false
+		syntaxPass.runFiles(ownRootAsts, ownRootPaths)
+	}
+	if extRootAsts.count > 0 {
+		syntaxPass.skipBodies = true
+		syntaxPass.runFiles(extRootAsts, extRootPaths)
+	}
 
 	# Pass 1: Predeclare symbols across all modules, then resolve & desugar per file
 	var resolvePass = PassResolve(ctx)
@@ -85,8 +102,14 @@ func analyzeModuleWithDiagnostics(
 			resolvePass.resolveModuleFiles(m.scope, m.path, m.extAstRoots, m.extFilePaths)
 		}
 	}
-	resolvePass.skipBodies = false
-	resolvePass.resolveModuleFiles(ctx.rootScope, emptyMod, rootAsts, rootPaths)
+	if ownRootAsts.count > 0 {
+		resolvePass.skipBodies = false
+		resolvePass.resolveModuleFiles(ctx.rootScope, emptyMod, ownRootAsts, ownRootPaths)
+	}
+	if extRootAsts.count > 0 {
+		resolvePass.skipBodies = true
+		resolvePass.resolveModuleFiles(ctx.rootScope, emptyMod, extRootAsts, extRootPaths)
+	}
 	if stopStage == AstStage.resolve || stopStage == AstStage.all {
 		if stageCb != null {
 			stageCb("resolve", rootFiles, collectImportedFiles(ctx))
@@ -116,8 +139,14 @@ func analyzeModuleWithDiagnostics(
 			typePass.checkModuleFiles(m.scope, m.extAstRoots, m.extFilePaths)
 		}
 	}
-	typePass.skipBodies = false
-	typePass.checkModuleFiles(ctx.rootScope, rootAsts, rootPaths)
+	if ownRootAsts.count > 0 {
+		typePass.skipBodies = false
+		typePass.checkModuleFiles(ctx.rootScope, ownRootAsts, ownRootPaths)
+	}
+	if extRootAsts.count > 0 {
+		typePass.skipBodies = true
+		typePass.checkModuleFiles(ctx.rootScope, extRootAsts, extRootPaths)
+	}
 
 	var matDecls = typePass.getMaterializedTopDecls()
 	if matDecls.count > 0 {
@@ -172,7 +201,7 @@ func analyzeModuleWithDiagnostics(
 			}
 			closurePass.runFiles(targetRoots, prefix)
 		}
-		closurePass.runFiles(rootAsts, "_root_")
+		closurePass.runFiles(ownRootAsts, "_root_")
 		if stopStage == AstStage.closure || stopStage == AstStage.all {
 			if stageCb != null {
 				stageCb("closure", rootFiles, collectImportedFiles(ctx))
@@ -189,9 +218,14 @@ func analyzeModuleWithDiagnostics(
 		for m in ctx.loadedModules {
 			var targetRoots = filterOwnRoots(m)
 			if targetRoots.count == 0 { continue }
-			coroutinePass.runFiles(targetRoots)
+			var cPrefix = ""
+			for seg in m.path {
+				if cPrefix.count > 0 { cPrefix.append("_") }
+				cPrefix.append(seg)
+			}
+			coroutinePass.runFiles(targetRoots, cPrefix)
 		}
-		coroutinePass.runFiles(rootAsts)
+		coroutinePass.runFiles(ownRootAsts, "_root_")
 		if coroutinePass.generatedClasses.count > 0 {
 			if rootAsts.count > 0 && rootAsts[0] is Source {
 				var mainSrc2 = rootAsts[0] as Source
@@ -212,7 +246,7 @@ func analyzeModuleWithDiagnostics(
 			if targetRoots.count == 0 { continue }
 			rcPass.runFiles(targetRoots)
 		}
-		rcPass.runFiles(rootAsts)
+		rcPass.runFiles(ownRootAsts)
 
 		var escapePass = PassEscape(ctx)
 		for m in ctx.loadedModules {
@@ -220,7 +254,7 @@ func analyzeModuleWithDiagnostics(
 			if targetRoots.count == 0 { continue }
 			escapePass.runFiles(targetRoots)
 		}
-		escapePass.runFiles(rootAsts)
+		escapePass.runFiles(ownRootAsts)
 
 		if stopStage == AstStage.refCount || stopStage == AstStage.all {
 			if stageCb != null {

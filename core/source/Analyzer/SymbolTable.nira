@@ -108,6 +108,7 @@ class SymbolInfo {
 	var attributes [AttributeUsage]
 	var cachedBaseSym SymbolInfo?
 	var baseSymCached Bool
+	var cachedIsManaged Int
 
 	create(name String, kind SymbolKind, range Range) {
 		self.declNode = null
@@ -125,6 +126,7 @@ class SymbolInfo {
 		self.attributes = []
 		self.cachedBaseSym = null
 		self.baseSymCached = false
+		self.cachedIsManaged = -1
 		self.name = name
 		self.kind = kind
 		self.range = range

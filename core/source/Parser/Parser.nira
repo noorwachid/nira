@@ -37,16 +37,22 @@ class Parser {
 	var index Int
 	var skipBodies Bool
 	var genericDepth Int
+	var recordSkippedSpans Bool
+	var skippedStarts [Int]
+	var skippedEnds [Int]
 
 	create() {
 		self.tokens = []
 		self.index = 0
 		self.skipBodies = false
 		self.genericDepth = 0
+		self.recordSkippedSpans = false
+		self.skippedStarts = []
+		self.skippedEnds = []
 	}
 
-	func parseContent(content [Byte], debugTokens Bool = false, skipBodies Bool = false) Node! {
-		tokens = lex(content, debugTokens)
+	func parseTokens(toks [Token], debugTokens Bool = false, skipBodies Bool = false) Node! {
+		tokens = toks
 		index = 0
 		self.skipBodies = skipBodies
 		self.genericDepth = 0
@@ -67,6 +73,29 @@ class Parser {
 		}
 
 		return Source(mergeRange(tokens[0].range, tokens[tokens.count - 1].range), body)
+	}
+
+	func parseContent(content [Byte], debugTokens Bool = false, skipBodies Bool = false) Node! {
+		var toks = lex(content, debugTokens)
+		return parseTokens(toks, debugTokens, skipBodies)!
+	}
+
+	func buildCompactTokens() [Token] {
+		if skippedStarts.count == 0 { return tokens }
+		var out [Token] = []
+		var spanIdx = 0
+		var i = 0
+		var n = tokens.count
+		while i < n {
+			if spanIdx < skippedStarts.count && i == skippedStarts[spanIdx] {
+				i = skippedEnds[spanIdx]
+				spanIdx += 1
+				continue
+			}
+			out.append(tokens[i])
+			i += 1
+		}
+		return out
 	}
 
 	# STATEMENTS
@@ -671,9 +700,11 @@ class Parser {
 	func skipBlock() Node! {
 		expectKind(TokenKind.curlyOpen, "expect '{'")!
 		var startR = get().range
+		var openIdx = index
 		var depth = 1
 		advance()
 		var endR = startR
+		var closeIdx = index
 		while bound() && depth > 0 {
 			if isKind(TokenKind.curlyOpen) {
 				depth += 1
@@ -681,6 +712,7 @@ class Parser {
 				depth -= 1
 				if depth == 0 {
 					endR = get().range
+					closeIdx = index
 					advance()
 					break
 				}
@@ -689,6 +721,10 @@ class Parser {
 		}
 		if depth != 0 {
 			return SyntaxError(lastTokenRange(), "expect '}'")
+		}
+		if recordSkippedSpans && closeIdx > openIdx + 1 {
+			skippedStarts.append(openIdx + 1)
+			skippedEnds.append(closeIdx)
 		}
 		return Block(mergeRange(startR, endR), [])
 	}
@@ -2130,4 +2166,16 @@ class Parser {
 func parse(content [Byte], debugTokens Bool = false, skipBodies Bool = false) Node! {
 	var p = Parser()
 	return p.parseContent(content, debugTokens, skipBodies)!
+}
+
+func parseFromTokens(toks [Token], skipBodies Bool = false) Node! {
+	var p = Parser()
+	return p.parseTokens(toks, false, skipBodies)!
+}
+
+func parseExternalAndCompact(content [Byte]) (ast Node, compactTokens [Token])! {
+	var p = Parser()
+	p.recordSkippedSpans = true
+	var ast = p.parseContent(content, false, true)!
+	return (ast: ast, compactTokens: p.buildCompactTokens())
 }

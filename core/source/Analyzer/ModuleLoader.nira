@@ -13,12 +13,42 @@ struct SourceFileSpec {
 	}
 }
 
+class SourceTokenCache {
+	var mu Mutex
+	var extTokens [String: [Token]]
+
+	create() {
+		self.mu = Mutex()
+		self.extTokens = [:]
+	}
+
+	func getExtTokens(filePath String) (hit Bool, toks [Token]) {
+		mu.lock()
+		if extTokens.has(filePath) {
+			var t = extTokens[filePath]
+			mu.unlock()
+			return (hit: true, toks: t)
+		}
+		mu.unlock()
+		return (hit: false, toks: [])
+	}
+
+	func setExtTokens(filePath String, toks [Token]) {
+		mu.lock()
+		if !extTokens.has(filePath) {
+			extTokens[filePath] = toks
+		}
+		mu.unlock()
+	}
+}
+
 func _parseSpecsParallel(
 	specs [SourceFileSpec],
 	rawBytes [[Byte]?],
 	bytesCache [String: [Byte]],
 	extSet [String: Bool],
-	allowParallel Bool = true
+	allowParallel Bool = true,
+	tokenCache SourceTokenCache? = null
 ) [ModuleSourceInput] {
 	var n = specs.count
 	if n == 0 { return [] }
@@ -53,6 +83,28 @@ func _parseSpecsParallel(
 		}
 		if bytes.count == 0 { return }
 		var isExt = extSet.has(sp.filePath)
+		if isExt && tokenCache != null {
+			var cached = tokenCache.getExtTokens(sp.filePath)
+			if cached.hit {
+				var ast = parseFromTokens(cached.toks, true) or {
+					if logMu != null { logMu.lock() }
+					print(error.message)
+					if logMu != null { logMu.unlock() }
+					return
+				}
+				parsedSlots[idx] = ModuleSourceInput(sp.filePath, ast, sp.modulePath, true)
+				return
+			}
+			var res = parseExternalAndCompact(bytes) or {
+				if logMu != null { logMu.lock() }
+				print(error.message)
+				if logMu != null { logMu.unlock() }
+				return
+			}
+			tokenCache.setExtTokens(sp.filePath, res.compactTokens)
+			parsedSlots[idx] = ModuleSourceInput(sp.filePath, res.ast, sp.modulePath, true)
+			return
+		}
 		var ast = parse(bytes, false, isExt) or {
 			if logMu != null { logMu.lock() }
 			print(error.message)
@@ -177,9 +229,15 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 	return merged
 }
 
-func parseSourcesFromBytesCache(specs [SourceFileSpec], bytesCache [String: [Byte]], extSet [String: Bool] = [:], allowParallel Bool = true) [ModuleSourceInput] {
+func parseSourcesFromBytesCache(
+	specs [SourceFileSpec],
+	bytesCache [String: [Byte]],
+	extSet [String: Bool] = [:],
+	allowParallel Bool = true,
+	tokenCache SourceTokenCache? = null
+) [ModuleSourceInput] {
 	var emptyRaw [[Byte]?] = []
-	return _parseSpecsParallel(specs, emptyRaw, bytesCache, extSet, allowParallel)
+	return _parseSpecsParallel(specs, emptyRaw, bytesCache, extSet, allowParallel, tokenCache)
 }
 
 func registerPreloadedModules(ctx AnalyzerContext, moduleFiles [ModuleSourceInput]) {

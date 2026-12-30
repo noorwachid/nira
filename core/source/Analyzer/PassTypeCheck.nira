@@ -714,6 +714,38 @@ class PassTypeCheck {
 
 	func checkFuncDecl(scope Scope, node Node) Node {
 		var fn = node as FuncDecl
+		if skipBodies && fn.typeParams.count == 0 {
+			var paramTypes [Type] = []
+			for p in fn.params {
+				var pt Type = ctx.typeUnknown
+				if p.typeLiteral != null {
+					var cp = ctx.canonicalizeType(p.typeLiteral.type, scope)
+					if cp != null { pt = cp }
+					p.typeLiteral.type = pt
+					ensureMaterializedType(scope, pt, p.typeLiteral.range)
+				}
+				if p.defaultValue != null {
+					var checkedDef = checkExpr(scope, p.defaultValue, pt)
+					p.defaultValue = checkedDef
+				}
+				paramTypes.append(pt)
+			}
+			var retType Type = ctx.typeVoid
+			if fn.returnType != null {
+				var cr = ctx.canonicalizeType(fn.returnType.type, scope)
+				fn.returnType.type = cr
+				ensureMaterializedType(scope, cr, fn.returnType.range)
+				if cr != null { retType = cr }
+				if fn.canThrow && !(retType is ErrorType) {
+					retType = ErrorType(retType)
+				}
+			} else if fn.canThrow {
+				retType = ErrorType(null)
+			}
+			fn.type = ClosureType(paramTypes, retType)
+			return node
+		}
+
 		var fnScope = Scope(ScopeKind.function, scope)
 
 		for tp in fn.typeParams {
@@ -790,6 +822,21 @@ class PassTypeCheck {
 
 	func checkCreateDecl(scope Scope, node Node) Node {
 		var cr = node as CreateDecl
+		if skipBodies {
+			for p in cr.params {
+				var pt Type = ctx.typeUnknown
+				if p.typeLiteral != null {
+					var cp = ctx.canonicalizeType(p.typeLiteral.type, scope)
+					if cp != null { pt = cp }
+					p.typeLiteral.type = pt
+					ensureMaterializedType(scope, pt, p.typeLiteral.range)
+				}
+				if p.defaultValue != null {
+					p.defaultValue = checkExpr(scope, p.defaultValue, pt)
+				}
+			}
+			return node
+		}
 		var crScope = Scope(ScopeKind.function, scope)
 		for p in cr.params {
 			var pt Type = ctx.typeUnknown
@@ -3122,15 +3169,24 @@ class PassTypeCheck {
 	}
 
 	func ensureMaterializedType(scope Scope, t Type?, range Range) {
-		if t == null { return }
+		if t == null || t is UnitType { return }
 		if t is GenericType {
 			ensureMaterializedType(scope, t.baseType, range)
 			for a in t.args {
 				ensureMaterializedType(scope, a, range)
 			}
+			if skipBodies && t.baseType is UnitType {
+				var bn = t.baseType.symbol
+				if bn == "Array" || bn == "HashTable" || bn == "WeakRef" || bn == "Flags" {
+					return
+				}
+			}
 			var baseSym = ctx.resolveTypeSymbol(t.baseType, scope)
 			if baseSym != null && (baseSym.kind == SymbolKind.class || baseSym.kind == SymbolKind.struct) &&
 				baseSym.declNode != null {
+				if skipBodies && baseSym.modulePath.count == 0 && (baseSym.name == "Array" || baseSym.name == "HashTable" || baseSym.name == "WeakRef" || baseSym.name == "Flags") {
+					return
+				}
 				var savedSkip = skipBodies
 				skipBodies = false
 				materializeType(scope, baseSym, t.args, range)
@@ -3463,6 +3519,29 @@ class PassTypeCheck {
 		}
 
 		materializedTypes[key] = matSym
+
+		var isBuiltinContainer = baseSym.modulePath.count == 0 && (baseSym.name == "Array" || baseSym.name == "HashTable" || baseSym.name == "WeakRef" || baseSym.name == "Flags")
+		if isBuiltinContainer {
+			for m in members {
+				if m is FuncDecl {
+					for p in m.params {
+						if p.defaultValue != null && p.defaultValue is NullLiteral {
+							p.defaultValue.type = ctx.typeNull
+						}
+					}
+				} else if m is CreateDecl {
+					for p in m.params {
+						if p.defaultValue != null && p.defaultValue is NullLiteral {
+							p.defaultValue.type = ctx.typeNull
+						}
+					}
+				}
+			}
+			if baseSym.name == "Array" || baseSym.name == "HashTable" {
+				materializedTopDecls.append(clonedDecl)
+			}
+			return matSym
+		}
 
 		var savedOwner = currentOwnerType
 		var savedRet = currentReturnType

@@ -209,6 +209,9 @@ class _CGen {
 	var usedManagedHelpers [String: Bool]
 	var usedArrayOps [String: Bool]
 	var usedHashTableOps [String: Bool]
+	var vtableNeededCache [String: Bool]
+	var methodVirtualCache [String: Bool]
+	var methodOwnerCache [String: String]
 
 	create() {
 		self.allSources = []
@@ -225,6 +228,9 @@ class _CGen {
 		self.usedManagedHelpers = [:]
 		self.usedArrayOps = [:]
 		self.usedHashTableOps = [:]
+		self.vtableNeededCache = [:]
+		self.methodVirtualCache = [:]
+		self.methodOwnerCache = [:]
 		self.discoveryDone = false
 		self.unitCTypeCache = [
 			"Void": "void",
@@ -360,27 +366,51 @@ class _CGen {
 		if t == null { return "4Void" }
 		if t is UnknownType { return "7Unknown" }
 		if t is UnitType {
-			return encodeLenName(t.symbol)
+			var s = t.symbol
+			if s == "Int" { return "3Int" }
+			if s == "Bool" { return "4Bool" }
+			if s == "String" { return "6String" }
+			if s == "Float" { return "5Float" }
+			if s == "Byte" { return "4Byte" }
+			if s == "Void" { return "4Void" }
+			if s == "Any" { return "3Any" }
+			if s == "Int64" { return "5Int64" }
+			if s == "Int32" { return "5Int32" }
+			if s == "Float64" { return "7Float64" }
+			if s == "Float32" { return "7Float32" }
+			return encodeLenName(s)
 		}
 		if t is MemberType {
-			var parts [String] = []
+			var b0 = t.baseType
+			if b0 is UnitType {
+				var s0 = (b0 as UnitType).symbol
+				return "M1x\{s0.count}\{s0}\{t.member.count}\{t.member}"
+			}
+			if b0 is MemberType {
+				var m1 = b0 as MemberType
+				if m1.baseType is UnitType {
+					var s0 = (m1.baseType as UnitType).symbol
+					return "M2x\{s0.count}\{s0}\{m1.member.count}\{m1.member}\{t.member.count}\{t.member}"
+				}
+			}
+			var rev [String] = []
 			var cur Type? = t
 			while cur != null && cur is MemberType {
-				parts.insert(0, cur.member)
+				rev.append(cur.member)
 				cur = cur.baseType
 			}
 			if cur != null && cur is UnitType {
-				parts.insert(0, cur.symbol)
+				rev.append(cur.symbol)
 			}
-			if parts.count >= 2 {
+			if rev.count >= 2 {
 				var mod [String] = []
-				var i = 0
-				while i < parts.count - 1 {
-					mod.append(parts[i])
-					i += 1
+				var i = rev.count - 1
+				while i >= 1 {
+					mod.append(rev[i])
+					i -= 1
 				}
 				var r = encodeModulePrefix(mod)
-				r.append(encodeLenName(parts[parts.count - 1]))
+				r.append(encodeLenName(rev[0]))
 				return r
 			}
 			return encodeLenName(t.member)
@@ -588,8 +618,9 @@ class _CGen {
 		if t is ParenType { return isStrongRefType(t.inner) }
 		if t is UnitType {
 			var s = t.symbol
-			if s == "Error" || s == "ByteBuffer" || s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" || s == "MirrorParam" || s == "MirrorField" || s == "MirrorMethod" || s == "MirrorCreator" || s == "MirrorEnumCase" || s == "MirrorTypeInfo" || s == "MirrorValueField" || s == "MirrorValue" { return true }
+			if _isCBuiltinScalar(s) { return false }
 			if s == "String" { return false }
+			if s == "Error" || s == "ByteBuffer" || s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" || s == "MirrorParam" || s == "MirrorField" || s == "MirrorMethod" || s == "MirrorCreator" || s == "MirrorEnumCase" || s == "MirrorTypeInfo" || s == "MirrorValueField" || s == "MirrorValue" { return true }
 			var m = mangleSymbol([], s)
 			return classTable.has(m)
 		}
@@ -843,18 +874,27 @@ class _CGen {
 		}
 		if t is UnitType {
 			var s = t.symbol
+			if _isCBuiltinScalar(s) { return false }
 			if s == "String" || s == "Error" || s == "ByteBuffer" || s == "Any" || s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" || s == "MirrorParam" || s == "MirrorField" || s == "MirrorMethod" || s == "MirrorCreator" || s == "MirrorEnumCase" || s == "MirrorTypeInfo" || s == "MirrorValueField" || s == "MirrorValue" { return true }
 			var m = mangleSymbol([], s)
 			if classTable.has(m) || interfaceTable.has(m) { return true }
-			if structTable.has(m) { return isManagedStructImpl(m, visited) }
+			if structTable.has(m) {
+				if discoveryDone && managedStructCache.has(m) { return managedStructCache[m] }
+				return isManagedStructImpl(m, visited)
+			}
 			return false
 		}
 		if t is MemberType {
 			var cm = checkCTypeModule(t)
-			if cm.ok && cm.member == "DynamicLibrary" { return true }
+			if cm.ok {
+				return cm.member == "DynamicLibrary"
+			}
 			var m = "Nr\{encodeTypeInner(t)}"
 			if classTable.has(m) || interfaceTable.has(m) { return true }
-			if structTable.has(m) { return isManagedStructImpl(m, visited) }
+			if structTable.has(m) {
+				if discoveryDone && managedStructCache.has(m) { return managedStructCache[m] }
+				return isManagedStructImpl(m, visited)
+			}
 			return false
 		}
 		if t is GenericType {
@@ -864,13 +904,49 @@ class _CGen {
 			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic" || t.baseType.symbol == "Channel") {
 				return true
 			}
-			if structTable.has(m) { return isManagedStructImpl(m, visited) }
+			if structTable.has(m) {
+				if discoveryDone && managedStructCache.has(m) { return managedStructCache[m] }
+				return isManagedStructImpl(m, visited)
+			}
 			return false
 		}
 		return false
 	}
 
 	func isManagedType(t Type?) Bool {
+		if t == null { return false }
+		if t is ParenType { return isManagedType(t.inner) }
+		if t is ClosureType || t is ArrayType || t is HashTableType || t is ErrorType { return true }
+		if t is OptionalType { return isManagedType(t.inner) }
+		if t is UnitType {
+			var s = t.symbol
+			if _isCBuiltinScalar(s) { return false }
+			if s == "String" || s == "Error" || s == "ByteBuffer" || s == "Any" || s == "Thread" || s == "Mutex" || s == "ConditionVariable" || s == "RwLock" || s == "Semaphore" || s == "WaitGroup" || s == "Barrier" || s == "MirrorParam" || s == "MirrorField" || s == "MirrorMethod" || s == "MirrorCreator" || s == "MirrorEnumCase" || s == "MirrorTypeInfo" || s == "MirrorValueField" || s == "MirrorValue" { return true }
+			var m = mangleSymbol([], s)
+			if classTable.has(m) || interfaceTable.has(m) { return true }
+			if structTable.has(m) { return isManagedStruct(m) }
+			return false
+		}
+		if t is MemberType {
+			var cm = checkCTypeModule(t)
+			if cm.ok {
+				return cm.member == "DynamicLibrary"
+			}
+			var m = "Nr\{encodeTypeInner(t)}"
+			if classTable.has(m) || interfaceTable.has(m) { return true }
+			if structTable.has(m) { return isManagedStruct(m) }
+			return false
+		}
+		if t is GenericType {
+			if isWeakRefType(t) || isArrayType(t) || isHashTableType(t) { return true }
+			var m = "Nr\{encodeTypeInner(t)}"
+			if classTable.has(m) { return true }
+			if t.baseType is UnitType && (t.baseType.symbol == "Box" || t.baseType.symbol == "Atomic" || t.baseType.symbol == "Channel") {
+				return true
+			}
+			if structTable.has(m) { return isManagedStruct(m) }
+			return false
+		}
 		return isManagedTypeImpl(t, _BoolSet())
 	}
 
@@ -1650,10 +1726,10 @@ class _CGen {
 			if stmt.typeParams.count > 0 { return }
 			if stmt.name == "Thread" || stmt.name == "Atomic" || stmt.name == "Mutex" || stmt.name == "ConditionVariable" || stmt.name == "RwLock" || stmt.name == "Semaphore" || stmt.name == "WaitGroup" || stmt.name == "Barrier" || stmt.name == "Channel" { return }
 			var actualMp [String] = if stmt.modulePath.count == 0: modPath else: stmt.modulePath
-			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_"): [] else: actualMp
+			var mp [String] = if stmt.name == "Box" || stmt.name.startsWith("__Closure_") || stmt.name.startsWith("_Async_"): [] else: actualMp
 			var mName = mangleDeclType(mp, stmt.name, stmt.materializedTypeArgs)
 			if !classTable.has(mName) {
-				var e = _TypeRegistryEntry(stmt, if stmt.name == "Box": [] else: actualMp, mName, isExternal)
+				var e = _TypeRegistryEntry(stmt, if stmt.name == "Box" || stmt.name.startsWith("_Async_"): [] else: actualMp, mName, isExternal)
 				for mem in stmt.members {
 					if mem is CreateDecl {
 						var cr = mem as CreateDecl
@@ -1866,16 +1942,24 @@ class _CGen {
 	}
 
 	func classNeedsVTable(mName String) Bool {
+		if vtableNeededCache.has(mName) { return vtableNeededCache[mName] }
 		var root = findRootBaseClass(mName)
-		if !classTable.has(root) { return false }
+		if !classTable.has(root) {
+			vtableNeededCache[mName] = false
+			return false
+		}
 		var cl = classTable[root].decl as ClassDecl
-		if cl.isOpen { return true }
-		for mem in cl.members {
-			if mem is FuncDecl {
-				if mem.isOpen { return true }
+		var needed = cl.isOpen
+		if !needed {
+			for mem in cl.members {
+				if mem is FuncDecl && mem.isOpen {
+					needed = true
+					break
+				}
 			}
 		}
-		return false
+		vtableNeededCache[mName] = needed
+		return needed
 	}
 
 	func collectVTableMethodsImpl(mName String, methods [FuncDecl], owners [String]) (methods [FuncDecl], owners [String]) {
@@ -2240,21 +2324,164 @@ class _CGen {
 		}
 	}
 
-	func emitAllTypeDefs() {
-		# 1. Discover nested types (scan structTable and classOrder once; iterate only derived type tables)
-		for k in structTable.keys {
-			var st = structTable[k].decl as StructDecl
-			for mem in st.members {
-				if mem is Decl {
-					cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
+	func _markReachableMangled(m String, reached _BoolSet, queue [String]) [String] {
+		if m.count == 0 { return queue }
+		var clean = if m.endsWith("*"): m.slice(0, m.count - 1) else: m
+		if clean == "Nr_Error" {
+			feat.usesError = true
+			return queue
+		}
+		if reached.has(clean) { return queue }
+		if classTable.has(clean) || structTable.has(clean) || interfaceTable.has(clean) || unionTable.has(clean) {
+			reached.add(clean)
+			var out = queue
+			out.append(clean)
+			return out
+		}
+		return queue
+	}
+
+	func _markReachableType(t Type?, reached _BoolSet, queue [String]) [String] {
+		if t == null { return queue }
+		if t is ParenType { return _markReachableType(t.inner, reached, queue) }
+		var out = queue
+		var ct = cType(t)
+		out = _markReachableMangled(ct, reached, out)
+		if t is ArrayType {
+			out = _markReachableType(t.element, reached, out)
+		} else if t is HashTableType {
+			out = _markReachableType(t.key, reached, out)
+			out = _markReachableType(t.value, reached, out)
+		} else if t is OptionalType {
+			out = _markReachableType(t.inner, reached, out)
+		} else if t is ErrorType {
+			if t.inner != null { out = _markReachableType(t.inner, reached, out) }
+		} else if t is TupleType {
+			for el in t.elements { out = _markReachableType(el.elemType, reached, out) }
+		} else if t is UnionType {
+			for m in t.members { out = _markReachableType(m, reached, out) }
+		} else if t is ClosureType {
+			for p in t.params { out = _markReachableType(p, reached, out) }
+			out = _markReachableType(t.returnType, reached, out)
+		} else if t is GenericType {
+			for a in t.args { out = _markReachableType(a, reached, out) }
+		}
+		return out
+	}
+
+	func emitAllTypeDefs(usedSyms _BoolSet? = null) {
+		var splitPrune = usedSyms != null && (isLibrary || externalRoots.count > 0)
+		var reached = _BoolSet()
+		if splitPrune && usedSyms != null {
+			var used = usedSyms
+			var queue [String] = []
+			for m in classOrder {
+				var e = classTable[m]
+				if !e.isExternal || used.has(m) || used.has("Nrti_\{m}") {
+					queue = _markReachableMangled(m, reached, queue)
 				}
 			}
-		}
-		for m in classOrder {
-			var cl = classTable[m].decl as ClassDecl
-			for mem in cl.members {
-				if mem is Decl {
-					cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
+			for m in structTable.keys {
+				var e = structTable[m]
+				var st = e.decl as StructDecl
+				if !e.isExternal || foreignTypeSyms.has(st.name) || used.has(m) {
+					queue = _markReachableMangled(m, reached, queue)
+				}
+			}
+			for m in interfaceOrder {
+				var ie = interfaceTable[m]
+				if !ie.isExternal || used.has(m) || used.has("Nri_\{m}VTable") {
+					queue = _markReachableMangled(m, reached, queue)
+				}
+			}
+			for m in unionTable.keys {
+				queue = _markReachableMangled(m, reached, queue)
+			}
+			for ak in arrayElemTypes.keys {
+				queue = _markReachableType(arrayElemTypes[ak], reached, queue)
+			}
+			for hk in hashTableKeyTypes.keys {
+				queue = _markReachableType(hashTableKeyTypes[hk], reached, queue)
+				queue = _markReachableType(hashTableValTypes[hk], reached, queue)
+			}
+			for tk in tupleSigTypes.keys {
+				queue = _markReachableType(tupleSigTypes[tk], reached, queue)
+			}
+			for uk in unionSigTypes.keys {
+				queue = _markReachableType(unionSigTypes[uk], reached, queue)
+			}
+			for ok in optionalSigTypes.keys {
+				queue = _markReachableType((optionalSigTypes[ok] as OptionalType).inner, reached, queue)
+			}
+			for ek in errorSigTypes.keys {
+				var et = errorSigTypes[ek] as ErrorType
+				if et.inner != null { queue = _markReachableType(et.inner, reached, queue) }
+			}
+			for ck in closureSigTypes.keys {
+				queue = _markReachableType(closureSigTypes[ck], reached, queue)
+			}
+
+			var qi = 0
+			while qi < queue.count {
+				var cur = queue[qi]
+				qi += 1
+				if classTable.has(cur) {
+					var e = classTable[cur]
+					if e.baseMangledName.count > 0 {
+						queue = _markReachableMangled(e.baseMangledName, reached, queue)
+					}
+					var cl = e.decl as ClassDecl
+					for mem in cl.members {
+						if mem is Decl {
+							var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
+							queue = _markReachableType(ft, reached, queue)
+						}
+					}
+				} else if structTable.has(cur) {
+					var st = structTable[cur].decl as StructDecl
+					for mem in st.members {
+						if mem is Decl {
+							var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
+							queue = _markReachableType(ft, reached, queue)
+						}
+					}
+				} else if interfaceTable.has(cur) {
+					var idl = interfaceTable[cur].decl as InterfaceDecl
+					for mem in idl.members {
+						if mem is FuncDecl {
+							queue = _markReachableType(getFuncReturnType(mem), reached, queue)
+							for p in mem.params {
+								var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+								queue = _markReachableType(pt, reached, queue)
+							}
+						}
+					}
+				} else if unionTable.has(cur) {
+					var un = unionTable[cur].decl as UnionDecl
+					for mem in un.members {
+						if mem is Decl {
+							var ft Type? = if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null)
+							queue = _markReachableType(ft, reached, queue)
+						}
+					}
+				}
+			}
+		} else {
+			# 1. Discover nested types (scan structTable and classOrder once; iterate only derived type tables)
+			for k in structTable.keys {
+				var st = structTable[k].decl as StructDecl
+				for mem in st.members {
+					if mem is Decl {
+						cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
+					}
+				}
+			}
+			for m in classOrder {
+				var cl = classTable[m].decl as ClassDecl
+				for mem in cl.members {
+					if mem is Decl {
+						cType(if mem.type != null: mem.type else: (if mem.typeLiteral != null: mem.typeLiteral.type else: null))
+					}
 				}
 			}
 		}
@@ -2292,6 +2519,11 @@ class _CGen {
 				cType(hashTableKeyTypes[hk])
 				cType(hashTableValTypes[hk])
 			}
+			for ck in closureSigTypes.keys {
+				var ct = closureSigTypes[ck] as ClosureType
+				for p in ct.params { cType(p) }
+				cType(ct.returnType)
+			}
 
 			if arrayElemTypes.count != prevA || hashTableKeyTypes.count != prevH ||
 				tupleSigTypes.count != prevT || unionSigTypes.count != prevU ||
@@ -2303,12 +2535,15 @@ class _CGen {
 
 		# 2. Forward typedefs
 		for m in classOrder {
+			if splitPrune && !reached.has(m) { continue }
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		for m in structTable.keys {
+			if splitPrune && !reached.has(m) { continue }
 			outTypes.append("typedef struct \{m} \{m};\n")
 		}
 		for m in unionTable.keys {
+			if splitPrune && !reached.has(m) { continue }
 			outTypes.append("typedef union \{m} \{m};\n")
 		}
 		for m in arrayElemTypes.keys {
@@ -2344,6 +2579,7 @@ class _CGen {
 		# 3. RTTI type-info descriptors
 		var splitMode = isLibrary || externalRoots.count > 0
 		for m in classOrder {
+			if splitPrune && !reached.has(m) { continue }
 			var e = classTable[m]
 			if e.isExternal {
 				outTypes.append("extern const NrxTypeInfo Nrti_\{m};\n")
@@ -2354,6 +2590,7 @@ class _CGen {
 			}
 		}
 		for m in classOrder {
+			if splitPrune && !reached.has(m) { continue }
 			var e = classTable[m]
 			if e.isExternal { continue }
 			var parentPtr = "NULL"
@@ -2368,6 +2605,7 @@ class _CGen {
 
 		# 3b. Interface structs, vtable structs, and dispatch helpers
 		for m in interfaceOrder {
+			if splitPrune && !reached.has(m) { continue }
 			var ie = interfaceTable[m]
 			var idl = ie.decl as InterfaceDecl
 			var inner = innerDeclName(m)
@@ -2442,8 +2680,14 @@ class _CGen {
 
 		# 6. Topological value structs
 		var topoVisited = _BoolSet()
-		for m in structTable.keys { emitValueTypeTopo(m, topoVisited) }
-		for m in unionTable.keys { emitValueTypeTopo(m, topoVisited) }
+		for m in structTable.keys {
+			if splitPrune && !reached.has(m) { continue }
+			emitValueTypeTopo(m, topoVisited)
+		}
+		for m in unionTable.keys {
+			if splitPrune && !reached.has(m) { continue }
+			emitValueTypeTopo(m, topoVisited)
+		}
 		for m in tupleSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
 		for m in unionSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
 		for m in optionalSigTypes.keys { emitValueTypeTopo(m, topoVisited) }
@@ -2451,10 +2695,12 @@ class _CGen {
 
 		# 7. Class definitions
 		for m in classOrder {
+			if splitPrune && !reached.has(m) { continue }
 			var e = classTable[m]
 			var cl = e.decl as ClassDecl
 			outTypes.append("struct \{m} {\n")
 			if e.baseMangledName.count > 0 && (classTable.has(e.baseMangledName) || e.baseMangledName == "Nr_Error") {
+				if e.baseMangledName == "Nr_Error" { feat.usesError = true }
 				outTypes.append("    \{e.baseMangledName} _super;\n")
 			} else {
 				outTypes.append("    NrxObject _base;\n")
@@ -2514,6 +2760,9 @@ class _CGen {
 				var st = structTable[m].decl as StructDecl
 				var raSig = "\{m} Nrra\{inner}(\{m} _v)"
 				var rrSig = "void Nrrr\{inner}(\{m} _v)"
+				if structTable[m].isExternal {
+					typeProtos.append("extern void Nrd\{inner}(\{m}* Nr_self);\n")
+				}
 				typeProtos.append("static \{raSig};\n")
 				typeProtos.append("static \{rrSig};\n")
 
@@ -3080,15 +3329,382 @@ class _CGen {
 		proto.append(")")
 	}
 
-	func emitAllDeclsAndFuncs() {
+	func _hasOwnEmitWork() Bool {
 		for m in classOrder {
-			var e = classTable[m]
-			emitClassImpl(m, e, e.decl as ClassDecl)
+			if !classTable[m].isExternal { return true }
 		}
 		for k in structTable.keys {
 			var e = structTable[k]
 			var st = e.decl as StructDecl
-			if !foreignTypeSyms.has(st.name) {
+			if !e.isExternal && !foreignTypeSyms.has(st.name) { return true }
+		}
+		for s in allSources {
+			var root = s.root
+			var isExt = _isExternalSource(s.filePath)
+			if root != null && root is Source {
+				var src = root as Source
+				for node in src.body {
+					if node is Import || node is ClassDecl || node is InterfaceDecl || node is StructDecl || node is UnionDecl || node is EnumDecl || node is TypeAliasDecl || node is ForeignDecl {
+						continue
+					}
+					if node is FuncDecl {
+						if node.typeParams.count > 0 { continue }
+						if !isExt || node.materializedTypeArgs.count > 0 { return true }
+					} else if !isExt {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	func _propagateExternalClassCtor(m String, e _TypeRegistryEntry, cl ClassDecl) {
+		var cr CreateDecl? = null
+		for mem in cl.members {
+			if mem is CreateDecl && (mem as CreateDecl).name.count == 0 {
+				cr = mem as CreateDecl
+				break
+			}
+		}
+		if cr == null && e.baseMangledName.count > 0 {
+			var curB = e.baseMangledName
+			var guard = 0
+			while curB.count > 0 && guard < 64 {
+				guard += 1
+				if createDeclMap.has(curB) {
+					createDeclMap[m] = createDeclMap[curB]
+					break
+				}
+				if classTable.has(curB) { curB = classTable[curB].baseMangledName }
+				else { break }
+			}
+		}
+	}
+
+	func _scanUsedCIdents(text String, used _BoolSet, foreignFirst [Bool], hasForeign Bool) {
+		var n = text.count
+		var i = 0
+		while i < n {
+			var b = text[i]
+			if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' {
+				var start = i
+				i += 1
+				while i < n {
+					var c = text[i]
+					if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+						break
+					}
+					i += 1
+				}
+				var len = i - start
+				if len >= 3 && b == 'N' && text[start + 1] == 'r' {
+					used.add(text.slice(start, len))
+				} else if hasForeign && foreignFirst[b as Int] {
+					var id = text.slice(start, len)
+					if foreignSyms.has(id) {
+						used.add(id)
+					}
+				}
+			} else {
+				i += 1
+			}
+		}
+	}
+
+	func _collectUsedCIdentifiers() _BoolSet {
+		var used = _BoolSet()
+		var foreignFirst [Bool] = []
+		var k = 0
+		while k < 256 {
+			foreignFirst.append(false)
+			k += 1
+		}
+		var hasForeign = foreignSyms.count > 0
+		if hasForeign {
+			for fs in foreignSyms.keys {
+				if fs.count > 0 {
+					foreignFirst[fs[0] as Int] = true
+				}
+			}
+		}
+		_scanUsedCIdents(outFuncs.s, used, foreignFirst, hasForeign)
+		_scanUsedCIdents(outGlobals.s, used, foreignFirst, hasForeign)
+		_scanUsedCIdents(outMain.s, used, foreignFirst, hasForeign)
+		_scanUsedCIdents(typeHelpers.s, used, foreignFirst, hasForeign)
+		_scanUsedCIdents(extraHelpers.s, used, foreignFirst, hasForeign)
+		_scanUsedCIdents(extraProtos.s, used, foreignFirst, hasForeign)
+		return used
+	}
+
+	func _emitExternalClassDeclsIfUsed(m String, e _TypeRegistryEntry, cl ClassDecl, used _BoolSet) {
+		var inner = innerDeclName(m)
+		curModulePath = e.modulePath
+		curClass = cl
+		curStruct = null
+		curOwnerMangled = m
+		curOwnerType = if cl.type != null: cl.type else: UnitType(cl.name)
+
+		var dName = "Nrd\{inner}"
+		if used.has(dName) {
+			outDecls.append("extern void \{dName}(NrxObject* _obj);\n")
+		}
+
+		var isClos = isClosureClass(cl)
+		for mem in cl.members {
+			if mem is FuncDecl {
+				if mem.typeParams.count > 0 { continue }
+				var fnName = "Nrm\{inner}_\{mem.name}"
+				if mem.materializedTypeArgs.count > 0 {
+					fnName.append("Q\{mem.materializedTypeArgs.count}x")
+					for a in mem.materializedTypeArgs {
+						fnName.append(encodeTypeInner(a))
+					}
+				}
+				if used.has(fnName) {
+					var sig = _StringBuf()
+					emitFuncSignature(sig, fnName, m, isClos && mem.name == "call", mem)
+					outDecls.append("extern \{sig.s};\n")
+				}
+				if isClos && mem.name == "call" && countClassFields(cl) == 0 {
+					var trampName = "NryCfn_\{m}"
+					if used.has(trampName) {
+						var tSig = _StringBuf()
+						emitFuncSignature(tSig, trampName, "", false, mem)
+						outDecls.append("extern \{tSig.s};\n")
+					}
+				}
+			} else if mem is PropertyDecl {
+				var prop = mem as PropertyDecl
+				var gName = "Nrpg\{inner}_\{prop.symbol}"
+				var sName = "Nrps\{inner}_\{prop.symbol}"
+				if (prop.hasGetter && prop.getterBody != null && used.has(gName)) ||
+					(prop.hasSetter && prop.setterBody != null && used.has(sName)) {
+					var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
+					if prop.hasGetter && prop.getterBody != null && used.has(gName) {
+						var retT Type? = if prop.getterCanThrow: ErrorType(pt) else: pt
+						outDecls.append("extern \{cType(retT)} \{gName}(\{m}* Nr_self);\n")
+					}
+					if prop.hasSetter && prop.setterBody != null && used.has(sName) {
+						var retT Type = if prop.setterCanThrow: ErrorType(null) else: UnitType("Void")
+						outDecls.append("extern \{cType(retT)} \{sName}(\{m}* Nr_self, \{cDeclVar(pt, "Nr_value")});\n")
+					}
+				}
+			}
+		}
+
+		var vtTypeName = "NryVt_\{m}"
+		if used.has(vtTypeName) && classNeedsVTable(m) {
+			var vt = collectVTableMethods(m)
+			var vtMethods = vt.methods
+			outDecls.append("typedef struct \{vtTypeName} {\n")
+			for vfn in vtMethods {
+				outDecls.append("    \{buildFuncReturnCType(vfn)} (*\{vfn.name})(void*")
+				for p in vfn.params {
+					outDecls.append(", \{cType(if p.typeLiteral != null: p.typeLiteral.type else: null)}")
+				}
+				outDecls.append(");\n")
+			}
+			if vtMethods.count == 0 { outDecls.append("    char _dummy;\n") }
+			outDecls.append("} \{vtTypeName};\n\n")
+		}
+
+		var cName0 = "Nrc\{inner}"
+		var nName0 = "Nrn\{inner}"
+		if used.has(cName0) || used.has(nName0) {
+			var cr CreateDecl? = if createDeclMap.has(m): createDeclMap[m] else: null
+			emitClassCreator((
+				inner: inner,
+				m: m,
+				dName: dName,
+				isClos: isClos,
+				cl: cl,
+				curOwnerType: curOwnerType,
+				cr: cr,
+				skipBody: true,
+				splitMode: true,
+			))
+		}
+		for mem in cl.members {
+			if mem is CreateDecl && (mem as CreateDecl).name.count > 0 {
+				var acr = mem as CreateDecl
+				var cNameA = "Nrc\{inner}_\{acr.name}"
+				var nNameA = "Nrn\{inner}_\{acr.name}"
+				if used.has(cNameA) || used.has(nNameA) {
+					emitClassCreator((
+						inner: inner,
+						m: m,
+						dName: dName,
+						isClos: isClos,
+						cl: cl,
+						curOwnerType: curOwnerType,
+						cr: acr,
+						altName: acr.name,
+						skipBody: true,
+						splitMode: true,
+					))
+				}
+			}
+		}
+		curClass = null
+	}
+
+	func _emitExternalStructDeclsIfUsed(m String, e _TypeRegistryEntry, st StructDecl, used _BoolSet) {
+		var inner = innerDeclName(m)
+		curModulePath = e.modulePath
+		curClass = null
+		curStruct = st
+		curOwnerMangled = m
+		curOwnerType = if st.type != null: st.type else: UnitType(st.name)
+
+		var dName = "Nrd\{inner}"
+		if used.has(dName) && isManagedStruct(m) {
+			outDecls.append("extern void \{dName}(\{m}* Nr_self);\n")
+		}
+
+		for mem in st.members {
+			if mem is FuncDecl {
+				if mem.typeParams.count > 0 { continue }
+				var fnName = "Nrm\{inner}_\{mem.name}"
+				if mem.materializedTypeArgs.count > 0 {
+					fnName.append("Q\{mem.materializedTypeArgs.count}x")
+					for a in mem.materializedTypeArgs {
+						fnName.append(encodeTypeInner(a))
+					}
+				}
+				if used.has(fnName) {
+					var sig = _StringBuf()
+					emitFuncSignature(sig, fnName, m, false, mem)
+					outDecls.append("extern \{sig.s};\n")
+				}
+			} else if mem is PropertyDecl {
+				var prop = mem as PropertyDecl
+				var gName = "Nrpg\{inner}_\{prop.symbol}"
+				var sName = "Nrps\{inner}_\{prop.symbol}"
+				if (prop.hasGetter && prop.getterBody != null && used.has(gName)) ||
+					(prop.hasSetter && prop.setterBody != null && used.has(sName)) {
+					var pt Type? = if prop.type != null: prop.type else: (if prop.typeLiteral != null: prop.typeLiteral.type else: null)
+					if prop.hasGetter && prop.getterBody != null && used.has(gName) {
+						var retT Type? = if prop.getterCanThrow: ErrorType(pt) else: pt
+						outDecls.append("extern \{cType(retT)} \{gName}(\{m}* Nr_self);\n")
+					}
+					if prop.hasSetter && prop.setterBody != null && used.has(sName) {
+						var retT Type = if prop.setterCanThrow: ErrorType(null) else: UnitType("Void")
+						outDecls.append("extern \{cType(retT)} \{sName}(\{m}* Nr_self, \{cDeclVar(pt, "Nr_value")});\n")
+					}
+				}
+			}
+		}
+
+		var cName0 = "Nrc\{inner}"
+		if used.has(cName0) {
+			var cr CreateDecl? = null
+			for mem in st.members {
+				if mem is CreateDecl && (mem as CreateDecl).name.count == 0 {
+					cr = mem as CreateDecl
+					break
+				}
+			}
+			emitStructCreator((inner: inner, m: m, st: st, cr: cr, skipBody: true, splitMode: true))
+		}
+		for mem in st.members {
+			if mem is CreateDecl && (mem as CreateDecl).name.count > 0 {
+				var acr = mem as CreateDecl
+				var cNameA = "Nrc\{inner}_\{acr.name}"
+				if used.has(cNameA) {
+					emitStructCreator((inner: inner, m: m, st: st, cr: acr, altName: acr.name, skipBody: true, splitMode: true))
+				}
+			}
+		}
+		curStruct = null
+	}
+
+	func emitExternalDeclsForUsed(used _BoolSet) {
+		var emittedForeign [String: Bool] = [:]
+		for m in classOrder {
+			var e = classTable[m]
+			if e.isExternal {
+				_emitExternalClassDeclsIfUsed(m, e, e.decl as ClassDecl, used)
+			}
+		}
+		for k in structTable.keys {
+			var e = structTable[k]
+			var st = e.decl as StructDecl
+			if e.isExternal && !foreignTypeSyms.has(st.name) {
+				_emitExternalStructDeclsIfUsed(e.mangledName, e, st, used)
+			}
+		}
+		for s in allSources {
+			var root = s.root
+			var isExt = _isExternalSource(s.filePath)
+			if !isExt { continue }
+			if root != null && root is Source {
+				var src = root as Source
+				curModulePath = s.modulePath
+				for node in src.body {
+					if node is ForeignDecl {
+						for m in node.body {
+							if m is FuncDecl {
+								if used.has(m.name) && !emittedForeign.has(m.name) {
+									emittedForeign[m.name] = true
+									var sig = _StringBuf()
+									sig.append("\{buildFuncReturnCType(m)} \{m.name}(")
+									var p = 0
+									while p < m.params.count {
+										if p > 0 { sig.append(", ") }
+										var ptl = m.params[p].typeLiteral
+										var pt Type? = if ptl != null: ptl.type else: null
+										sig.append(cDeclVar(pt, m.params[p].name))
+										p += 1
+									}
+									if m.params.count == 0 { sig.append("void") }
+									sig.append(")")
+									outDecls.append("extern \{sig.s};\n")
+								}
+							} else if m is Decl {
+								if used.has(m.symbol) && !emittedForeign.has(m.symbol) {
+									emittedForeign[m.symbol] = true
+									var dt Type? = if m.type != null: m.type else: (if m.typeLiteral != null: m.typeLiteral.type else: null)
+									outDecls.append("extern \{cDeclVar(dt, m.symbol)};\n")
+								}
+							}
+						}
+					} else if node is FuncDecl {
+						if node.typeParams.count > 0 || node.materializedTypeArgs.count > 0 { continue }
+						var mp = if node.modulePath.count == 0: curModulePath else: node.modulePath
+						var fnName = mangleDeclType(mp, node.name, node.materializedTypeArgs)
+						if used.has(fnName) {
+							var sig = _StringBuf()
+							emitFuncSignature(sig, fnName, "", false, node)
+							outDecls.append("extern \{sig.s};\n")
+						}
+					} else if node is Decl {
+						if !node.symbol.startsWith("_") {
+							var gName = if node.isGenerated: "Nry\{node.symbol}" else: mangleSymbol(curModulePath, node.symbol)
+							if used.has(gName) {
+								var dt Type? = if node.type != null: node.type else: (if node.typeLiteral != null: node.typeLiteral.type else: null)
+								outDecls.append("extern \{cDeclVar(dt, gName)};\n")
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	func emitAllDeclsAndFuncs() {
+		for m in classOrder {
+			var e = classTable[m]
+			if e.isExternal {
+				_propagateExternalClassCtor(m, e, e.decl as ClassDecl)
+			} else {
+				emitClassImpl(m, e, e.decl as ClassDecl)
+			}
+		}
+		for k in structTable.keys {
+			var e = structTable[k]
+			var st = e.decl as StructDecl
+			if !e.isExternal && !foreignTypeSyms.has(st.name) {
 				emitStructImpl(e.mangledName, e, st)
 			}
 		}
@@ -3099,7 +3715,20 @@ class _CGen {
 				var src = root as Source
 				curModulePath = s.modulePath
 				for node in src.body {
-					emitTopLevelNode(node, isExt)
+					if isExt {
+						if node is Decl {
+							var gName = if node.isGenerated: "Nry\{node.symbol}" else: mangleSymbol(curModulePath, node.symbol)
+							var dt Type? = if node.type != null: node.type else: (if node.typeLiteral != null: node.typeLiteral.type else: null)
+							if dt != null {
+								globalVarTypes[gName] = dt
+								varDeclTypes[gName] = dt
+							}
+						} else if node is FuncDecl && node.typeParams.count == 0 && node.materializedTypeArgs.count > 0 {
+							emitTopLevelNode(node, true)
+						}
+					} else {
+						emitTopLevelNode(node, false)
+					}
 				}
 			}
 		}
@@ -6992,6 +7621,8 @@ class _CGen {
 	}
 
 	func isMethodVirtual(mName String, method String) Bool {
+		var key = "\{mName}:\{method}"
+		if methodVirtualCache.has(key) { return methodVirtualCache[key] }
 		var cur = mName
 		var guard = 0
 		while cur.count > 0 && guard < 64 {
@@ -7001,15 +7632,21 @@ class _CGen {
 			var cl = e.decl as ClassDecl
 			for mem in cl.members {
 				if mem is FuncDecl {
-					if mem.name == method && (mem.isOpen || mem.isOverride) { return true }
+					if mem.name == method && (mem.isOpen || mem.isOverride) {
+						methodVirtualCache[key] = true
+						return true
+					}
 				}
 			}
 			cur = e.baseMangledName
 		}
+		methodVirtualCache[key] = false
 		return false
 	}
 
 	func findMethodOwnerInChain(mName String, method String) String {
+		var key = "\{mName}:\{method}"
+		if methodOwnerCache.has(key) { return methodOwnerCache[key] }
 		var cur = mName
 		var guard = 0
 		while cur.count > 0 && guard < 64 {
@@ -7019,11 +7656,13 @@ class _CGen {
 			var cl = e.decl as ClassDecl
 			for mem in cl.members {
 				if mem is FuncDecl && mem.name == method {
+					methodOwnerCache[key] = cur
 					return cur
 				}
 			}
 			cur = e.baseMangledName
 		}
+		methodOwnerCache[key] = ""
 		return ""
 	}
 
@@ -7406,6 +8045,8 @@ class _CGen {
 		if feat.usesConcurrency {
 			feat.usesDynamicLib = true
 			feat.usesObject = true
+			feat.usesByteBuffer = true
+			feat.usesAny = true
 		}
 		if feat.usesReflection {
 			feat.usesError = true
@@ -7434,12 +8075,21 @@ class _CGen {
 
 	func generate() String {
 		discoverAll()
+		if isLibrary && !_hasOwnEmitWork() {
+			return "// Generated by Nira C Code Generator (empty unit)\nint __nr_empty_tu_dummy(void);\n"
+		}
 		emitEnums()
 		emitAllDeclsAndFuncs()
-		emitAllTypeDefs()
 		if hasReflection {
 			emitReflectionMetadata()
 		}
+		var usedSyms = _collectUsedCIdentifiers()
+		emitExternalDeclsForUsed(usedSyms)
+		if isLibrary || externalRoots.count > 0 {
+			var emptyFirst [Bool] = []
+			_scanUsedCIdents(outDecls.s, usedSyms, emptyFirst, false)
+		}
+		emitAllTypeDefs(usedSyms)
 		emitSpecializedTypesAndHelpers()
 
 		_finalizeRuntimeFeatures()
