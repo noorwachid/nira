@@ -10,11 +10,12 @@ func testCompileAndError() {
 	assertFalse(re.isMatch("12345"), "isMatch false")
 
 	var gotErr = false
-	var _ Regex.Matcher? = Regex.Matcher("[unclosed") or {
+	var badRx Regex.Matcher? = Regex.Matcher("[unclosed") or {
 		gotErr = true
 		null
 	}
 	assertTrue(gotErr, "invalid regex should fail to compile")
+	assertTrue(badRx == null, "or { null } should evaluate to null on error")
 }
 
 func testFindAndGroups() {

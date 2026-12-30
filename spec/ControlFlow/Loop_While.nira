@@ -1,3 +1,4 @@
 while true {
 	print("forever...")
+	break
 }

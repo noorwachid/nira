@@ -1342,11 +1342,48 @@ class PassTypeCheck {
 			if !ctx.isErrorType(checkedInner.type) {
 				ctx.reportError(eo.range, "cannot use 'or' on expression that does not return an error")
 				expr.type = if checkedInner.type != null: checkedInner.type else: ctx.typeUnknown
-			} else {
-				var inner = ctx.unwrapError(checkedInner.type)
-				expr.type = if inner != null: inner else: ctx.typeVoid
+				checkErrorOrHandler(scope, eo.handler)
+				return expr
 			}
+			var inner = ctx.unwrapError(checkedInner.type)
+			var baseType Type = if inner != null: inner else: ctx.typeVoid
 			checkErrorOrHandler(scope, eo.handler)
+			var isVoidBase = baseType is UnitType && baseType.symbol == "Void"
+			if isVoidBase {
+				expr.type = ctx.typeVoid
+				return expr
+			}
+			if branchAlwaysExits(eo.handler) {
+				expr.type = baseType
+				return expr
+			}
+			if eo.handler is Block {
+				var blk = eo.handler as Block
+				if blk.body.count > 0 {
+					var lastNode = blk.body[blk.body.count - 1]
+					var isStmtOnly = lastNode is Return || lastNode is Break || lastNode is Continue || lastNode is Decl || lastNode is Assign || lastNode is While || lastNode is For || lastNode is Block || lastNode is RefRemove
+					var isVoidLast = !(lastNode is NullLiteral) && (lastNode.type == null || (lastNode.type is UnitType && lastNode.type.symbol == "Void"))
+					if !isStmtOnly && !isVoidLast {
+						var lt = if lastNode.type != null: lastNode.type else: ctx.typeUnknown
+						if ctx.isAssignable(baseType, lt, lastNode) {
+							if expectedType != null && ctx.isOptionalType(expectedType) && ctx.isAssignable(expectedType, baseType, eo.expr) && ctx.isAssignable(expectedType, lt, lastNode) {
+								expr.type = expectedType
+							} else {
+								expr.type = baseType
+							}
+						} else if ctx.typeEquals(lt, ctx.typeNull) {
+							expr.type = if ctx.isOptionalType(baseType): baseType else: OptionalType(baseType)
+						} else if ctx.isAssignable(lt, baseType, eo.expr) {
+							expr.type = lt
+						} else {
+							reportTypeMismatch(lastNode.range, baseType, lt)
+							expr.type = baseType
+						}
+						return expr
+					}
+				}
+			}
+			expr.type = ctx.typeVoid
 			return expr
 		} else if expr is AwaitExpr {
 			var ae = expr as AwaitExpr

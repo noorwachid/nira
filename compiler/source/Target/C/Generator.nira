@@ -3828,6 +3828,81 @@ class _CGen {
 			appendIndent(buf, indent)
 			buf.append("\{cType(errType)} \{eTmp} = \{emitExpr(eo.expr)};\n")
 
+			var isVoidResult = eo.type == null || (eo.type is UnitType && eo.type.symbol == "Void")
+			if !isVoidResult {
+				var vTmp = nextTmp()
+				appendIndent(buf, indent)
+				buf.append("\{cDeclVar(eo.type, vTmp)} = {0};\n")
+
+				var valIdx = -1
+				if eo.handler is Block {
+					var hBlk = eo.handler as Block
+					var k = hBlk.body.count - 1
+					while k >= 0 {
+						var cand = hBlk.body[k]
+						if !(cand is RefRemove) {
+							var isStmtOnly = cand is Return || cand is Break || cand is Continue || cand is Decl || cand is Assign || cand is While || cand is For || cand is Block
+							var isVoidCand = !(cand is NullLiteral) && (cand.type == null || (cand.type is UnitType && cand.type.symbol == "Void"))
+							if !isStmtOnly && !isVoidCand {
+								valIdx = k
+							}
+							break
+						}
+						k -= 1
+					}
+				}
+
+				appendIndent(buf, indent)
+				buf.append("if (\{eTmp}.is_error) {\n")
+				appendIndent(buf, indent + 1)
+				buf.append("Nr_Error* Nr_error = (Nr_Error*)NrxRetain(\{eTmp}.error);\n")
+				if valIdx >= 0 && eo.handler is Block {
+					var hBlk = eo.handler as Block
+					var varMark = varDeclUndo.count
+					var stackMark = stackAllocUndo.count
+					var i = 0
+					while i < hBlk.body.count {
+						if i == valIdx {
+							var lastExpr = hBlk.body[i]
+							var rhs = emitExprWithPreStmts(lastExpr, buf, indent + 1)
+							rhs = wrapAssignValue(eo.type, lastExpr, rhs)
+							if !(lastExpr is NullLiteral) && !(lastExpr is StringLiteral) && !(lastExpr is RefAdd) {
+								rhs = emitRetainExpr(eo.type, rhs)
+							}
+							appendIndent(buf, indent + 1)
+							buf.append("\{vTmp} = \{rhs};\n")
+						} else {
+							emitStmt(hBlk.body[i], buf, indent + 1)
+						}
+						i += 1
+					}
+					_restoreScopeUndo(varMark, stackMark)
+				} else {
+					emitBlockContents(eo.handler, buf, indent + 1)
+				}
+				appendIndent(buf, indent)
+				buf.append("} else {\n")
+				var unwrappedErr Type? = errType
+				while unwrappedErr != null && unwrappedErr is ParenType {
+					unwrappedErr = (unwrappedErr as ParenType).inner
+				}
+				var innerT Type? = if unwrappedErr != null && unwrappedErr is ErrorType: (unwrappedErr as ErrorType).inner else: eo.type
+				if innerT == null { innerT = eo.type }
+				var innerNode = ID(eo.range, "__eo_val")
+				innerNode.type = innerT
+				var okVal = emitRetainExpr(innerT, "\{eTmp}.value")
+				okVal = wrapAssignValue(eo.type, innerNode, okVal)
+				appendIndent(buf, indent + 1)
+				buf.append("\{vTmp} = \{okVal};\n")
+				appendIndent(buf, indent)
+				buf.append("}\n")
+
+				var resId = ID(eo.range, vTmp)
+				resId.type = eo.type
+				rawCTemps[vTmp] = true
+				return resId
+			}
+
 			appendIndent(buf, indent)
 			buf.append("if (\{eTmp}.is_error) {\n")
 			appendIndent(buf, indent + 1)
@@ -3835,16 +3910,6 @@ class _CGen {
 			emitBlockContents(eo.handler, buf, indent + 1)
 			appendIndent(buf, indent)
 			buf.append("}\n")
-
-			if eo.type != null && !(eo.type is UnitType && eo.type.symbol == "Void") {
-				var vTmp = nextTmp()
-				appendIndent(buf, indent)
-				buf.append("\{cDeclVar(eo.type, vTmp)} = \{emitRetainExpr(eo.type, "\{eTmp}.value")};\n")
-				var resId = ID(eo.range, vTmp)
-				resId.type = eo.type
-				rawCTemps[vTmp] = true
-				return resId
-			}
 			return NullLiteral(eo.range)
 		} else if expr is Call {
 			var hc = hoistErrorExprs(expr.callee, buf, indent)
