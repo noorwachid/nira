@@ -1,8 +1,15 @@
 import Disk.Sync
 
+func _isAbsolutePath(path String) Bool {
+	if path.count == 0 { return false }
+	if path[0] == '/' || path[0] == '\\' { return true }
+	if path.count >= 2 && path[1] == ':' { return true }
+	return false
+}
+
 func join(basePath String, relativePath String) String {
 	if relativePath.count == 0 { return basePath }
-	if relativePath.startsWith("/") { return relativePath }
+	if _isAbsolutePath(relativePath) { return relativePath }
 	if basePath.count == 0 || basePath == "." { return relativePath }
 	if basePath.endsWith("/") || basePath.endsWith("\\") { return "\{basePath}\{relativePath}" }
 	return "\{basePath}/\{relativePath}"

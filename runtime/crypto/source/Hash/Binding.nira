@@ -8,4 +8,10 @@ foreign C {
 		out C.Pointer<Byte>,
 		outLen C.Pointer<Int64>
 	) Int32
+
+	func nira_crypto_hasher_new(alg C.Pointer<Byte>) C.AnyPointer
+	func nira_crypto_hasher_update(handle C.AnyPointer, data C.Pointer<Byte>, len Int64) Int32
+	func nira_crypto_hasher_finalize(handle C.AnyPointer, out C.Pointer<Byte>, outLen C.Pointer<Int64>) Int32
+	func nira_crypto_hasher_reset(handle C.AnyPointer) Int32
+	func nira_crypto_hasher_free(handle C.AnyPointer)
 }

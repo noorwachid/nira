@@ -189,7 +189,7 @@ func loadAndParseSourcesAsync(specs [SourceFileSpec]) [ModuleSourceInput] {
 			var sp = specs[idx + k]
 			var bytes = settled[k].value or {
 				var errMsg = "error: \{error.message}\n"
-				IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
+				var _ = IO.writeError(errMsg.toBytes()).value or { 0 }
 				readErrors[idx + k] = ModuleSourceInput(sp.filePath, null, sp.modulePath)
 				k += 1
 				continue

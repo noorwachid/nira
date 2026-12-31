@@ -1,4 +1,36 @@
 foreign C {
 	func nira_disk_open_file(path C.Pointer<Byte>, flags Int32) Int64
 	func nira_disk_close_file(handle Int64)
+	func nira_disk_seek(handle Int64, offset Int64, whence Int32) Int64
+	func nira_disk_read(handle Int64, buf C.Pointer<Byte>, maxBytes Int64) Int64
+	func nira_disk_write(handle Int64, data C.Pointer<Byte>, len Int64) Int64
+	func nira_disk_pread(handle Int64, buf C.Pointer<Byte>, maxBytes Int64, offset Int64) Int64
+	func nira_disk_pwrite(handle Int64, data C.Pointer<Byte>, len Int64, offset Int64) Int64
+	func nira_disk_truncate(handle Int64, size Int64) Int32
+	func nira_disk_sync(handle Int64) Int32
+	func nira_disk_stat(
+		path C.Pointer<Byte>,
+		followSymlink Int32,
+		outSize C.Pointer<Int64>,
+		outKind C.Pointer<Int32>,
+		outMode C.Pointer<Int32>,
+		outMtime C.Pointer<Int64>,
+		outAtime C.Pointer<Int64>,
+		outCtime C.Pointer<Int64>
+	) Int32
+	func nira_disk_fstat(
+		handle Int64,
+		outSize C.Pointer<Int64>,
+		outKind C.Pointer<Int32>,
+		outMode C.Pointer<Int32>,
+		outMtime C.Pointer<Int64>,
+		outAtime C.Pointer<Int64>,
+		outCtime C.Pointer<Int64>
+	) Int32
+	func nira_disk_symlink(target C.Pointer<Byte>, linkPath C.Pointer<Byte>) Int32
+	func nira_disk_readlink(path C.Pointer<Byte>, buf C.Pointer<Byte>, cap Int32) Int32
+	func nira_disk_realpath(path C.Pointer<Byte>, buf C.Pointer<Byte>, cap Int32) Int32
+	func nira_disk_temp_dir(buf C.Pointer<Byte>, cap Int32) Int32
+	func nira_disk_copy_file(src C.Pointer<Byte>, dst C.Pointer<Byte>) Int32
+	func nira_disk_append_file(path C.Pointer<Byte>, data C.Pointer<Byte>, len Int64) Int32
 }

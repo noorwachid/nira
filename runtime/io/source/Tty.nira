@@ -1,0 +1,61 @@
+enum TtyMode {
+	normal = 0,
+	raw = 1,
+	io = 2,
+}
+
+struct WindowSize {
+	var width Int
+	var height Int
+
+	create(width Int = 0, height Int = 0) {
+		self.width = width
+		self.height = height
+	}
+}
+
+func isTty(handle Int) Bool {
+	if handle < 0 { return false }
+	return nira_tty_is_tty(handle as Int64) != (0 as Int32)
+}
+
+func resetTtyMode() Bool! {
+	var rc = nira_tty_reset_mode()
+	if rc < (0 as Int32) {
+		return ioErrorFromCode("resetTtyMode failed", rc as Int)
+	}
+	return true
+}
+
+class Tty: Stream {
+	create(handle Int, ownsHandle Bool = false)! {
+		base(handle, ownsHandle)
+		if !IO.isTty(handle) {
+			return IOError("handle is not a TTY", 0, IOErrorKind.invalidInput)
+		}
+	}
+
+	func setMode(mode TtyMode) Bool! {
+		if isClosed() {
+			return IOError("tty is closed", 0, IOErrorKind.closed)
+		}
+		var rc = nira_tty_set_mode(handle as Int64, mode as Int as Int32)
+		if rc < (0 as Int32) {
+			return ioErrorFromCode("tty setMode failed", rc as Int)
+		}
+		return true
+	}
+
+	func getWindowSize() WindowSize! {
+		if isClosed() {
+			return IOError("tty is closed", 0, IOErrorKind.closed)
+		}
+		var w Int32 = 0 as Int32
+		var h Int32 = 0 as Int32
+		var rc = nira_tty_get_winsize(handle as Int64, C.addressOf(w), C.addressOf(h))
+		if rc < (0 as Int32) {
+			return ioErrorFromCode("tty getWindowSize failed", rc as Int)
+		}
+		return WindowSize(w as Int, h as Int)
+	}
+}

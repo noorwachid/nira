@@ -731,11 +731,6 @@ class PassRefCount {
 		return branch
 	}
 
-	func stmtAlwaysTerminates(stmt Node?) Bool {
-		if stmt == null { return false }
-		return stmt is Return || stmt is Break || stmt is Continue
-	}
-
 	func processStmtList(stmts [Node], emitEndRelease Bool, scopeRange Range) [Node] {
 		var state = _RcHoistState()
 		var terminated = false

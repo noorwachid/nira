@@ -1,3 +1,4 @@
+import IO
 import Network
 import Network.Tls
 
@@ -22,272 +23,34 @@ func _buildHttp1RequestHead(parsed ParsedUrl, method String, headers [Header], b
 	return head
 }
 
-func _fetchH1Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
-	var head = _buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	tcp.writeSync(head.toBytes())!
-	if bodyBytes.count > 0 {
-		tcp.writeAllSync(bodyBytes)!
-	}
-
-	var parser = Http1Parser(true)
-	var done = false
-	while !done {
-		var chunk = tcp.readSync(8192) or {
-			parser.close()
-			return error
-		}
-		if chunk.count == 0 {
-			parser.finish() or {
-				parser.close()
-				return error
-			}
-			break
-		}
-		done = parser.execute(chunk) or {
-			parser.close()
-			return error
-		}
-	}
-
-	var resp = HttpResponse(
-		parser.getStatus(),
-		parser.getBody(),
-		parser.getHeaders(),
-		parser.getStatusText(),
-		"HTTP/1.1",
-		url
-	)
-	parser.close()
-	return resp
+func _isRedirectStatus(status Int) Bool {
+	return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
 }
 
-func _fetchH1Tls(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
-	var head = _buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	tls.writeSync(head.toBytes())!
-	if bodyBytes.count > 0 {
-		tls.writeAllSync(bodyBytes)!
+func _resolveRedirectUrl(baseUrl ParsedUrl, location String) String {
+	if location.startsWith("http://") || location.startsWith("https://") {
+		return location
 	}
-
-	var parser = Http1Parser(true)
-	var done = false
-	while !done {
-		var chunk = tls.readSync(8192) or {
-			parser.close()
-			return error
-		}
-		if chunk.count == 0 {
-			parser.finish() or {
-				parser.close()
-				return error
-			}
-			break
-		}
-		done = parser.execute(chunk) or {
-			parser.close()
-			return error
-		}
+	var auth = baseUrl.getAuthority()
+	if location.startsWith("/") {
+		return "\{baseUrl.scheme}://\{auth}\{location}"
 	}
-
-	var resp = HttpResponse(
-		parser.getStatus(),
-		parser.getBody(),
-		parser.getHeaders(),
-		parser.getStatusText(),
-		"HTTP/1.1",
-		url
-	)
-	parser.close()
-	return resp
+	return "\{baseUrl.scheme}://\{auth}/\{location}"
 }
 
-func _fetchH2Tcp(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
-	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
-		h2.close()
-		return error
-	}
+# --- Unified AsyncIO Transport over IO.Duplex (TCP or TLS) ---
 
-	var toSend = h2.memSend()
-	if toSend.count > 0 {
-		tcp.writeAllSync(toSend) or {
-			h2.close()
-			return error
-		}
-	}
-
-	while h2.findClosedStream() != sid {
-		var chunk = tcp.readSync(8192) or {
-			h2.close()
-			return error
-		}
-		if chunk.count == 0 {
-			break
-		}
-		h2.memRecv(chunk) or {
-			h2.close()
-			return error
-		}
-		if h2.findClosedStream() == sid {
-			break
-		}
-		var ack = h2.memSend()
-		if ack.count > 0 {
-			tcp.writeAllSync(ack) or {
-				h2.close()
-				return error
-			}
-		}
-	}
-
-	if h2.findClosedStream() != sid {
-		h2.close()
-		return HttpError("HTTP/2 stream closed before response completed")
-	}
-
-	var status = h2.getStreamStatus(sid)
-	var resp = HttpResponse(
-		status,
-		h2.getStreamBody(sid),
-		h2.getStreamHeaders(sid),
-		defaultStatusText(status),
-		"HTTP/2",
-		url
-	)
-	h2.close()
-	return resp
-}
-
-func _fetchH2Tls(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) HttpResponse! {
-	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
-		h2.close()
-		return error
-	}
-
-	var toSend = h2.memSend()
-	if toSend.count > 0 {
-		tls.writeAllSync(toSend) or {
-			h2.close()
-			return error
-		}
-	}
-
-	while h2.findClosedStream() != sid {
-		var chunk = tls.readSync(8192) or {
-			h2.close()
-			return error
-		}
-		if chunk.count == 0 {
-			break
-		}
-		h2.memRecv(chunk) or {
-			h2.close()
-			return error
-		}
-		if h2.findClosedStream() == sid {
-			break
-		}
-		var ack = h2.memSend()
-		if ack.count > 0 {
-			tls.writeAllSync(ack) or {
-				h2.close()
-				return error
-			}
-		}
-	}
-
-	if h2.findClosedStream() != sid {
-		h2.close()
-		return HttpError("HTTP/2 stream closed before response completed")
-	}
-
-	var status = h2.getStreamStatus(sid)
-	var resp = HttpResponse(
-		status,
-		h2.getStreamBody(sid),
-		h2.getStreamHeaders(sid),
-		defaultStatusText(status),
-		"HTTP/2",
-		url
-	)
-	h2.close()
-	return resp
-}
-
-func fetchSync(url String, options FetchOptions = (:)) HttpResponse! {
-	var parsed = parseUrl(url)!
-	var bodyBytes = options.body
-	var method = if options.method.count > 0: options.method else: "GET"
-	var timeoutMs = if options.timeoutMs > 0: options.timeoutMs else: 30000
-
-	if parsed.scheme == "https" {
-		var alpn [String] = if options.version == HttpVersion.http1:
-			["http/1.1"]
-		else if options.version == HttpVersion.http2:
-			["h2"]
-		else:
-			["h2", "http/1.1"]
-
-		var tlsCfg TlsConfig = (
-			insecure: options.insecureTls,
-			caFile: options.caFile,
-			alpnProtocols: alpn,
-			serverName: parsed.host,
-		)
-		var tls = TlsStream()
-		tls.connectSync(parsed.host, parsed.port, tlsCfg)!
-		var selected = tls.getAlpnProtocol()
-		if options.version == HttpVersion.http2 || (options.version == HttpVersion.auto && selected == "h2") {
-			var resp = _fetchH2Tls(tls, parsed, url, method, options.headers, bodyBytes) or {
-				tls.close()
-				return error
-			}
-			tls.close()
-			return resp
-		}
-		var resp = _fetchH1Tls(tls, parsed, url, method, options.headers, bodyBytes) or {
-			tls.close()
-			return error
-		}
-		tls.close()
-		return resp
-	}
-
-	var tcp = TcpStream()
-	tcp.connectSync(parsed.host, parsed.port)!
-	tcp.setRecvTimeoutMs(timeoutMs) or {
-		tcp.close()
-		return error
-	}
-	if options.version == HttpVersion.http2 {
-		var resp = _fetchH2Tcp(tcp, parsed, url, method, options.headers, bodyBytes) or {
-			tcp.close()
-			return error
-		}
-		tcp.close()
-		return resp
-	}
-	var resp = _fetchH1Tcp(tcp, parsed, url, method, options.headers, bodyBytes) or {
-		tcp.close()
-		return error
-	}
-	tcp.close()
-	return resp
-}
-
-# --- AsyncIO (io_uring) HTTP Client ---
-
-func _fetchH1TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
+func _fetchH1Async(stream IO.Duplex, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
 	var head = Network.Http._buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	await tcp.write(head.toBytes())!
+	await stream.write(head.toBytes())!
 	if bodyBytes.count > 0 {
-		await tcp.writeAll(bodyBytes)!
+		await stream.write(bodyBytes)!
 	}
 
 	var parser = Http1Parser(true)
 	var done = false
 	while !done {
-		var chunk = await tcp.read(8192) or {
+		var chunk = await stream.read(8192) or {
 			parser.close()
 			return error
 		}
@@ -316,46 +79,7 @@ func _fetchH1TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 	return resp
 }
 
-func _fetchH1TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
-	var head = Network.Http._buildHttp1RequestHead(parsed, method, headers, bodyBytes.count)
-	await tls.write(head.toBytes())!
-	if bodyBytes.count > 0 {
-		await tls.writeAll(bodyBytes)!
-	}
-
-	var parser = Http1Parser(true)
-	var done = false
-	while !done {
-		var chunk = await tls.read(8192) or {
-			parser.close()
-			return error
-		}
-		if chunk.count == 0 {
-			parser.finish() or {
-				parser.close()
-				return error
-			}
-			break
-		}
-		done = parser.execute(chunk) or {
-			parser.close()
-			return error
-		}
-	}
-
-	var resp = HttpResponse(
-		parser.getStatus(),
-		parser.getBody(),
-		parser.getHeaders(),
-		parser.getStatusText(),
-		"HTTP/1.1",
-		url
-	)
-	parser.close()
-	return resp
-}
-
-func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
+func _fetchH2Async(stream IO.Duplex, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
 	var h2 = Http2Session(false)
 	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
 		h2.close()
@@ -364,14 +88,14 @@ func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 
 	var toSend = h2.memSend()
 	if toSend.count > 0 {
-		await tcp.writeAll(toSend) or {
+		await stream.write(toSend) or {
 			h2.close()
 			return error
 		}
 	}
 
 	while h2.findClosedStream() != sid {
-		var chunk = await tcp.read(8192) or {
+		var chunk = await stream.read(8192) or {
 			h2.close()
 			return error
 		}
@@ -387,7 +111,7 @@ func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 		}
 		var ack = h2.memSend()
 		if ack.count > 0 {
-			await tcp.writeAll(ack) or {
+			await stream.write(ack) or {
 				h2.close()
 				return error
 			}
@@ -396,64 +120,7 @@ func _fetchH2TcpAsync(tcp TcpStream, parsed ParsedUrl, url String, method String
 
 	if h2.findClosedStream() != sid {
 		h2.close()
-		return Error("HTTP/2 stream closed before response completed")
-	}
-
-	var status = h2.getStreamStatus(sid)
-	var resp = HttpResponse(
-		status,
-		h2.getStreamBody(sid),
-		h2.getStreamHeaders(sid),
-		Network.Http.defaultStatusText(status),
-		"HTTP/2",
-		url
-	)
-	h2.close()
-	return resp
-}
-
-func _fetchH2TlsAsync(tls TlsStream, parsed ParsedUrl, url String, method String, headers [Header], bodyBytes [Byte]) Task<HttpResponse> {
-	var h2 = Http2Session(false)
-	var sid = h2.submitRequest(method, parsed.scheme, parsed.getAuthority(), parsed.path, headers, bodyBytes) or {
-		h2.close()
-		return error
-	}
-
-	var toSend = h2.memSend()
-	if toSend.count > 0 {
-		await tls.writeAll(toSend) or {
-			h2.close()
-			return error
-		}
-	}
-
-	while h2.findClosedStream() != sid {
-		var chunk = await tls.read(8192) or {
-			h2.close()
-			return error
-		}
-		if chunk.count == 0 {
-			break
-		}
-		h2.memRecv(chunk) or {
-			h2.close()
-			return error
-		}
-		if h2.findClosedStream() == sid {
-			break
-		}
-		var ack = h2.memSend()
-		if ack.count > 0 {
-			await tls.writeAll(ack) or {
-				h2.close()
-				return error
-			}
-		}
-	}
-
-	if h2.findClosedStream() != sid {
-		h2.close()
-		return Error("HTTP/2 stream closed before response completed")
+		return HttpError("HTTP/2 stream closed before response completed") as Error
 	}
 
 	var status = h2.getStreamStatus(sid)
@@ -479,10 +146,8 @@ func _makeClientTlsConfig(insecure Bool, caFile String, alpn [String], host Stri
 	return cfg
 }
 
-func fetch(url String, options FetchOptions = (:)) Task<HttpResponse> {
+func _fetchOnceAsync(url String, options FetchOptions, method String, bodyBytes [Byte]) Task<HttpResponse> {
 	var parsed = Network.Http.parseUrl(url)!
-	var bodyBytes = options.body
-	var method = if options.method.count > 0: options.method else: "GET"
 	var timeoutMs = if options.timeoutMs > 0: options.timeoutMs else: 30000
 
 	if parsed.scheme == "https" {
@@ -495,17 +160,17 @@ func fetch(url String, options FetchOptions = (:)) Task<HttpResponse> {
 
 		var tlsCfg = Network.Http._makeClientTlsConfig(options.insecureTls, options.caFile, alpn, parsed.host)
 		var tls = TlsStream()
-		await tls.connect(parsed.host, parsed.port, tlsCfg)!
+		await tls.connect(parsed.host, parsed.port, tlsCfg, timeoutMs)!
 		var selected = tls.getAlpnProtocol()
 		if options.version == HttpVersion.http2 || (options.version == HttpVersion.auto && selected == "h2") {
-			var resp = await Network.Http._fetchH2TlsAsync(tls, parsed, url, method, options.headers, bodyBytes) or {
+			var resp = await Network.Http._fetchH2Async(tls, parsed, url, method, options.headers, bodyBytes) or {
 				tls.close()
 				return error
 			}
 			tls.close()
 			return resp
 		}
-		var resp = await Network.Http._fetchH1TlsAsync(tls, parsed, url, method, options.headers, bodyBytes) or {
+		var resp = await Network.Http._fetchH1Async(tls, parsed, url, method, options.headers, bodyBytes) or {
 			tls.close()
 			return error
 		}
@@ -519,15 +184,19 @@ func fetch(url String, options FetchOptions = (:)) Task<HttpResponse> {
 		tcp.close()
 		return error
 	}
+	tcp.setSendTimeoutMs(timeoutMs) or {
+		tcp.close()
+		return error
+	}
 	if options.version == HttpVersion.http2 {
-		var resp = await Network.Http._fetchH2TcpAsync(tcp, parsed, url, method, options.headers, bodyBytes) or {
+		var resp = await Network.Http._fetchH2Async(tcp, parsed, url, method, options.headers, bodyBytes) or {
 			tcp.close()
 			return error
 		}
 		tcp.close()
 		return resp
 	}
-	var resp = await Network.Http._fetchH1TcpAsync(tcp, parsed, url, method, options.headers, bodyBytes) or {
+	var resp = await Network.Http._fetchH1Async(tcp, parsed, url, method, options.headers, bodyBytes) or {
 		tcp.close()
 		return error
 	}
@@ -535,16 +204,69 @@ func fetch(url String, options FetchOptions = (:)) Task<HttpResponse> {
 	return resp
 }
 
+func fetch(url String, options FetchOptions = (:)) Task<HttpResponse> {
+	var currentUrl = url
+	var method = if options.method.count > 0: options.method else: "GET"
+	var bodyBytes = options.body
+	var maxRedir = if options.noRedirects: 0 else if options.maxRedirects > 0: options.maxRedirects else: 5
+	var hops = 0
+	var done = false
+	var lastResp = HttpResponse()
+	while !done {
+		var resp = await Network.Http._fetchOnceAsync(currentUrl, options, method, bodyBytes)!
+		var follow = false
+		if hops < maxRedir && Network.Http._isRedirectStatus(resp.status) {
+			var loc = resp.getHeader("Location")
+			if loc.count > 0 {
+				var parsed = Network.Http.parseUrl(currentUrl)!
+				currentUrl = Network.Http._resolveRedirectUrl(parsed, loc)
+				if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && method == "POST") {
+					method = "GET"
+					bodyBytes = []
+				}
+				hops += 1
+				follow = true
+			}
+		}
+		if !follow {
+			lastResp = resp
+			done = true
+		}
+	}
+	return lastResp
+}
+
 func get(url String) Task<HttpResponse> {
 	return await Network.Http.fetch(url, (:))!
 }
 
-func _makePostOptions(body String, contentType String) FetchOptions {
-	var opts FetchOptions = (method: "POST", headers: [Header("Content-Type", contentType)], body: body.toBytes())
+func _makeMethodOptions(method String, body String, contentType String) FetchOptions {
+	var hdrs [Header] = if body.count > 0: [Header("Content-Type", contentType)] else: []
+	var opts FetchOptions = (method: method, headers: hdrs, body: body.toBytes())
 	return opts
 }
 
 func post(url String, body String, contentType String = "application/json") Task<HttpResponse> {
-	var opts = Network.Http._makePostOptions(body, contentType)
+	var opts = Network.Http._makeMethodOptions("POST", body, contentType)
+	return await Network.Http.fetch(url, opts)!
+}
+
+func put(url String, body String, contentType String = "application/json") Task<HttpResponse> {
+	var opts = Network.Http._makeMethodOptions("PUT", body, contentType)
+	return await Network.Http.fetch(url, opts)!
+}
+
+func patch(url String, body String, contentType String = "application/json") Task<HttpResponse> {
+	var opts = Network.Http._makeMethodOptions("PATCH", body, contentType)
+	return await Network.Http.fetch(url, opts)!
+}
+
+func delete(url String) Task<HttpResponse> {
+	var opts = Network.Http._makeMethodOptions("DELETE", "", "")
+	return await Network.Http.fetch(url, opts)!
+}
+
+func head(url String) Task<HttpResponse> {
+	var opts = Network.Http._makeMethodOptions("HEAD", "", "")
 	return await Network.Http.fetch(url, opts)!
 }

@@ -1,16 +1,6 @@
-func sliceToByteBuffer(data [Byte], offset Int, count Int) ByteBuffer {
-	var slice [Byte] = []
-	var i = 0
-	while i < count {
-		slice.append(data[offset + i])
-		i += 1
-	}
-	return C.pointerToByteBuffer(C.bytesToPointer(slice), count)
-}
-
 func readHandle(handle Int, maxBytes Int = 4096) Task<[Byte]> {
 	if handle < 0 {
-		return Error("invalid io handle")
+		return IOError("invalid io handle", 0, IOErrorKind.closed) as Error
 	}
 	var empty [Byte] = []
 	if maxBytes <= 0 {
@@ -26,7 +16,7 @@ func readHandle(handle Int, maxBytes Int = 4096) Task<[Byte]> {
 
 func writeHandle(handle Int, data [Byte]) Task<Int> {
 	if handle < 0 {
-		return Error("invalid io handle")
+		return IOError("invalid io handle", 0, IOErrorKind.closed) as Error
 	}
 	if data.count == 0 {
 		return 0
@@ -34,75 +24,87 @@ func writeHandle(handle Int, data [Byte]) Task<Int> {
 	var offset = 0
 	while offset < data.count {
 		var remaining = data.count - offset
-		var buf = if offset == 0:
-			C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-		else:
-			IO.sliceToByteBuffer(data, offset, remaining)
+		var buf = IO.sliceBufferAt(data, offset, remaining)
 		var written = await AsyncIO.write(handle, -1, buf, remaining)!
 		if written <= 0 {
-			return Error("writeHandle stalled")
+			return IOError("writeHandle stalled", 0, IOErrorKind.brokenPipe) as Error
 		}
 		offset += written
 	}
 	return offset
 }
 
-func readHandleSync(handle Int, maxBytes Int = 4096) [Byte]! {
+func tryWriteHandle(handle Int, data [Byte]) Int! {
 	if handle < 0 {
-		return Error("invalid io handle")
-	}
-	var empty [Byte] = []
-	if maxBytes <= 0 {
-		return empty
-	}
-	var buf = ByteBuffer(maxBytes)
-	var ptr = C.byteBufferToPointer(buf)
-	var n = nira_io_read_handle(handle as Int64, ptr, maxBytes as Int64)
-	if n < (0 as Int64) {
-		return ioErrorFromCode("readHandleSync failed", n as Int)
-	}
-	if n == (0 as Int64) {
-		return empty
-	}
-	return C.pointerToBytes(ptr, n as Int)
-}
-
-func writeHandleSync(handle Int, data [Byte]) Int! {
-	if handle < 0 {
-		return Error("invalid io handle")
+		return IOError("invalid io handle", 0, IOErrorKind.closed)
 	}
 	if data.count == 0 {
 		return 0
 	}
-	var n = nira_io_write_all_handle(handle as Int64, C.bytesToPointer(data), data.count as Int64)
+	var n = nira_io_try_write_handle(handle as Int64, C.bytesToPointer(data), data.count as Int64)
 	if n < (0 as Int64) {
-		return ioErrorFromCode("writeHandleSync failed", n as Int)
+		return ioErrorFromCode("tryWriteHandle failed", n as Int)
 	}
 	return n as Int
+}
+
+func tryWriteAllHandle(handle Int, data [Byte]) Int! {
+	if handle < 0 {
+		return IOError("invalid io handle", 0, IOErrorKind.closed)
+	}
+	if data.count == 0 {
+		return 0
+	}
+	var n = nira_io_try_write_all_handle(handle as Int64, C.bytesToPointer(data), data.count as Int64)
+	if n < (0 as Int64) {
+		return ioErrorFromCode("tryWriteAllHandle failed", n as Int)
+	}
+	return n as Int
+}
+
+func shutdownHandle(handle Int) Bool! {
+	if handle < 0 {
+		return IOError("invalid io handle", 0, IOErrorKind.closed)
+	}
+	var rc = nira_io_shutdown_handle(handle as Int64)
+	if rc < (0 as Int32) {
+		return ioErrorFromCode("shutdownHandle failed", rc as Int)
+	}
+	return true
 }
 
 func closeHandle(handle Int) {
 	nira_io_close_handle(handle as Int64)
 }
 
-class Stream {
+open class Stream: Duplex {
 	var _handle Int
 	var _ownsHandle Bool
 	var _reading Bool
 	var _readTask Task<Void>?
+	var _ioTask Task<Int>?
+
+	var handle Int {
+		get { return _handle }
+	}
+
+	var isReading Bool {
+		get { return _reading }
+	}
 
 	create(handle Int = -1, ownsHandle Bool = true) {
 		self._handle = handle
 		self._ownsHandle = ownsHandle
 		self._reading = false
 		self._readTask = null
+		self._ioTask = null
 	}
 
-	func isClosed() Bool {
+	open func isClosed() Bool {
 		return _handle < 0
 	}
 
-	func close() {
+	open func close() {
 		stopRead()
 		if _handle >= 0 {
 			if _ownsHandle {
@@ -116,49 +118,108 @@ class Stream {
 		close()
 	}
 
-	func read(maxBytes Int = 4096) Task<[Byte]> {
+	open func read(maxBytes Int = 4096) Task<[Byte]> {
 		return await IO.readHandle(_handle, maxBytes)!
 	}
 
-	func _readLoop(callback ([Byte]) -> Task<Void>, maxBytes Int) Task<Void> {
+	func _readLoop(
+		callback ([Byte]) -> Task<Void>,
+		onEof (() -> Task<Void>)?,
+		onError ((Error) -> Task<Void>)?,
+		maxBytes Int
+	) Task<Void> {
 		while _reading && _handle >= 0 {
-			var chunk = await IO.readHandle(_handle, maxBytes) or {
-				break
+			var buf = ByteBuffer(if maxBytes > 0: maxBytes else: 4096)
+			var readErr Error? = null
+			var ioT = AsyncIO.read(_handle, -1, buf)
+			_ioTask = ioT
+			var n = await ioT or {
+				readErr = error
+				-1
 			}
-			if !_reading || chunk.count == 0 {
-				break
+			_ioTask = null
+			if readErr != null {
+				var wasReading = _reading
+				_reading = false
+				_readTask = null
+				if wasReading && onError != null {
+					await onError(readErr) or { }
+				}
+				return
 			}
+			if !_reading {
+				_readTask = null
+				return
+			}
+			if n <= 0 {
+				_reading = false
+				_readTask = null
+				if onEof != null {
+					await onEof() or { }
+				}
+				return
+			}
+			var chunk = C.pointerToBytes(C.byteBufferToPointer(buf), n)
 			await callback(chunk) or { }
 		}
 		_reading = false
 		_readTask = null
 	}
 
-	func onRead(callback ([Byte]) -> Task<Void>, maxBytes Int = 4096) {
+	func onRead(
+		callback ([Byte]) -> Task<Void>,
+		maxBytes Int = 4096,
+		onEof (() -> Task<Void>)? = null,
+		onError ((Error) -> Task<Void>)? = null
+	) {
 		if _reading || _handle < 0 {
 			return
 		}
 		_reading = true
-		_readTask = _readLoop(callback, maxBytes)
+		_readTask = _readLoop(callback, onEof, onError, maxBytes)
 	}
 
 	func stopRead() {
 		_reading = false
+		if _ioTask != null {
+			TaskScheduler.cancel(_ioTask)
+			_ioTask = null
+		}
 		if _readTask != null {
 			TaskScheduler.cancel(_readTask)
 			_readTask = null
 		}
 	}
 
-	func write(data [Byte]) Task<Int> {
+	open func write(data [Byte]) Task<Int> {
 		return await IO.writeHandle(_handle, data)!
 	}
 
-	func readSync(maxBytes Int = 4096) [Byte]! {
-		return IO.readHandleSync(_handle, maxBytes)!
+	func tryWrite(data [Byte]) Int! {
+		return IO.tryWriteHandle(_handle, data)!
 	}
 
-	func writeSync(data [Byte]) Int! {
-		return IO.writeHandleSync(_handle, data)!
+	func tryWriteAll(data [Byte]) Int! {
+		return IO.tryWriteAllHandle(_handle, data)!
+	}
+
+	func readExact(count Int) Task<[Byte]> {
+		return await IO.readExactFrom(self, count)!
+	}
+
+	func readLine(maxBytes Int = 65536) Task<[Byte]> {
+		return await IO.readLineFrom(self, maxBytes)!
+	}
+
+	func readAll(chunkSize Int = 16384) Task<[Byte]> {
+		return await IO.readAll(self, chunkSize)!
+	}
+
+	func pipeTo(dst Writable, chunkSize Int = 16384) Task<Int> {
+		return await IO.copy(self, dst, chunkSize)!
+	}
+
+	func shutdown() Bool! {
+		return IO.shutdownHandle(_handle)!
 	}
 }

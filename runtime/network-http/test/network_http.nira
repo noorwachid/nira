@@ -13,6 +13,9 @@ class TestHandler: HttpHandler {
 		if req.method == "POST" && req.path == "/echo" {
 			return Network.Http.jsonResponse(201, "{\"echo\":\"\{req.getBodyText()}\"}")
 		}
+		if req.path == "/old" {
+			return HttpResponse(302, [], [Header("Location", "/new")])
+		}
 		return Network.Http.textResponse(200, "hello \{req.method} \{req.path}")
 	}
 }
@@ -42,8 +45,8 @@ func testEngineAndUrl() {
 
 func testHttp1ServerAndFetch() {
 	var srv = HttpServer()
-	srv.listenSync("127.0.0.1", 0) or {
-		fail("listenSync failed: \{error.message}")
+	await srv.listen("127.0.0.1", 0) or {
+		fail("listen failed: \{error.message}")
 		return
 	}
 	var addr = srv.getLocalAddress() or {
@@ -85,12 +88,34 @@ func testHttp1ServerAndFetch() {
 		return
 	}
 
+	# Redirect following (302 /old -> /new) + PUT helper
+	var srvTask3 = srv.handleOne(handler)
+	var srvTask4 = srv.handleOne(handler)
+	var respRedir = await Network.Http.fetch("http://127.0.0.1:\{addr.port}/old") or {
+		fail("fetch redirect failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqInt(respRedir.status, 200, "redirect followed to 200")
+	assertEqString(respRedir.getText(), "hello GET /new", "redirect target body")
+	await srvTask3 or { }
+	await srvTask4 or { }
+
+	var srvTask5 = srv.handleOne(handler)
+	var respPut = await Network.Http.put("http://127.0.0.1:\{addr.port}/item", "data", "text/plain") or {
+		fail("put failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqString(respPut.getText(), "hello PUT /item", "PUT helper")
+	await srvTask5 or { }
+
 	srv.close()
 }
 
 func testHttp2ServerAndFetch() {
 	var srv = HttpServer()
-	srv.listenSync("127.0.0.1", 0) or {
+	await srv.listen("127.0.0.1", 0) or {
 		fail("h2c listen failed: \{error.message}")
 		return
 	}
@@ -142,8 +167,8 @@ func testHttpsH2AlpnAndFetch() {
 		alpnProtocols: ["h2", "http/1.1"],
 	)
 	var srv = HttpServer()
-	srv.listenTlsSync("127.0.0.1", 0, tlsCfg) or {
-		fail("listenTlsSync failed: \{error.message}")
+	await srv.listenTls("127.0.0.1", 0, tlsCfg) or {
+		fail("listenTls failed: \{error.message}")
 		return
 	}
 	var addr = srv.getLocalAddress() or {

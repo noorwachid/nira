@@ -35,18 +35,6 @@ class ModuleSourceInput {
 	}
 }
 
-class AnalysisResult {
-	var root Node?
-	var importedFiles [ModuleSourceInput]
-	var errors [SemanticError]
-
-	create() {
-		self.root = null
-		self.importedFiles = []
-		self.errors = []
-	}
-}
-
 class ModuleAnalysisResult {
 	var files [ModuleSourceInput]
 	var importedFiles [ModuleSourceInput]
@@ -149,12 +137,10 @@ class Scope {
 	var kind ScopeKind
 	var parent Scope?
 	var ownerTypeRef WeakRef<SymbolInfo>
-	var ownerFuncRef WeakRef<SymbolInfo>
 	var symbols [String: SymbolInfo]
 
 	create(kind ScopeKind, parent Scope? = null) {
 		self.ownerTypeRef = WeakRef<SymbolInfo>()
-		self.ownerFuncRef = WeakRef<SymbolInfo>()
 		self.symbols = [:]
 		self.kind = kind
 		self.parent = parent
@@ -169,18 +155,6 @@ class Scope {
 			ownerTypeRef = WeakRef<SymbolInfo>()
 		} else {
 			ownerTypeRef = WeakRef<SymbolInfo>(sym)
-		}
-	}
-
-	func getOwnerFunc() SymbolInfo? {
-		return ownerFuncRef.value
-	}
-
-	func setOwnerFunc(sym SymbolInfo?) {
-		if sym == null {
-			ownerFuncRef = WeakRef<SymbolInfo>()
-		} else {
-			ownerFuncRef = WeakRef<SymbolInfo>(sym)
 		}
 	}
 

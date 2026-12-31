@@ -1025,10 +1025,26 @@ class Parser {
 
 		var typeParams = parseTypeParams()!
 
+		var parents [TypeLiteral] = []
+		if bound() && isKind(TokenKind.colon) {
+			advanceSkipNLBound("unexpected end of line")!
+			while true {
+				var pt = parseTypeLiteral()!
+				parents.append(pt)
+				if bound() && isKind(TokenKind.comma) {
+					advanceSkipNLBound("unexpected end of line")!
+					continue
+				}
+				break
+			}
+		}
+
 		skipNL()
 		var memRes = parseTypeMembers(true)!
 
-		return InterfaceDecl(mergeRange(startR, memRes.endR), name, typeParams, memRes.items)
+		var iface = InterfaceDecl(mergeRange(startR, memRes.endR), name, typeParams, memRes.items)
+		iface.parents = parents
+		return iface
 	}
 
 	func parseEnumDecl() Node! {

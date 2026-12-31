@@ -1,3 +1,0 @@
-func writeErrorSync(data [Byte]) Int! {
-	return IO.writeHandleSync(nira_io_stderr_handle() as Int, data)!
-}

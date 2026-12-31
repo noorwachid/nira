@@ -23,7 +23,9 @@ func testTlsHandshakeAndEcho() {
 		"-keyout", keyPath,
 		"-out", certPath,
 		"-days", "1",
-		"-subj", "/CN=localhost"
+		"-subj", "/CN=localhost",
+		"-addext", "basicConstraints=CA:TRUE",
+		"-addext", "subjectAltName=DNS:localhost"
 	])
 	assertEqInt(rc, 0, "openssl self-signed cert generation")
 
@@ -33,8 +35,8 @@ func testTlsHandshakeAndEcho() {
 		keyFile: keyPath,
 	)
 	var listener = TlsListener()
-	listener.listenSync("127.0.0.1", 0, srvCfg) or {
-		fail("TLS listenSync failed: \{error.message}")
+	await listener.listen("127.0.0.1", 0, srvCfg) or {
+		fail("TLS listen failed: \{error.message}")
 		return
 	}
 	var addr = listener.getLocalAddress() or {
@@ -92,8 +94,86 @@ func testTlsHandshakeAndEcho() {
 	Disk.Sync.removeFile(keyPath)
 }
 
+func runPipeTlsServer(srv PipeServer, certPem String, keyPem String) Task<Bool> {
+	var rawCli = await srv.accept()!
+	var tlsSrv = TlsStream()
+	var cfg TlsConfig = (
+		certPem: certPem,
+		keyPem: keyPem,
+		alpnProtocols: ["nira-ipc"],
+	)
+	await tlsSrv.wrapServer(rawCli, cfg)!
+	var data = await IO.readExactFrom(tlsSrv, 32768)!
+	await tlsSrv.write(data)!
+	await tlsSrv.shutdown()!
+	tlsSrv.close()
+	return true
+}
+
+func testTlsOverUnixPipeWithInMemoryPem() {
+	var certPath = "/tmp/nira_tls_pipe_cert.pem"
+	var keyPath = "/tmp/nira_tls_pipe_key.pem"
+	var sockPath = "/tmp/nira_tls_pipe_\{IO.getPid()}.sock"
+	Disk.Sync.removeFile(sockPath)
+
+	var rc = IO.execute("openssl", [
+		"req", "-x509", "-newkey", "rsa:2048", "-nodes",
+		"-keyout", keyPath,
+		"-out", certPath,
+		"-days", "1",
+		"-subj", "/CN=localhost",
+		"-addext", "basicConstraints=CA:TRUE",
+		"-addext", "subjectAltName=DNS:localhost"
+	])
+	assertEqInt(rc, 0, "openssl cert gen for pipe TLS")
+
+	var certPem = String.fromBytes(Disk.Sync.readFile(certPath)) or { "" }
+	var keyPem = String.fromBytes(Disk.Sync.readFile(keyPath)) or { "" }
+	Disk.Sync.removeFile(certPath)
+	Disk.Sync.removeFile(keyPath)
+
+	var srv = PipeServer()
+	await srv.listen(sockPath) or { fail("pipe listen: \{error.message}"); return }
+	var srvTask = runPipeTlsServer(srv, certPem, keyPem)
+
+	var rawPipe = await IO.connectPipe(sockPath) or { fail("pipe connect: \{error.message}"); srv.close(); return }
+	var tlsCli = TlsStream()
+	var cliCfg TlsConfig = (
+		caPem: certPem,
+		serverName: "localhost",
+		alpnProtocols: ["nira-ipc"],
+	)
+	await tlsCli.wrapClient(rawPipe, "localhost", cliCfg) or {
+		fail("TLS wrapClient over Pipe failed: \{error.message}")
+		srv.close()
+		return
+	}
+	assertEqString(tlsCli.getAlpnProtocol(), "nira-ipc", "TLS-over-Pipe ALPN negotiated")
+
+	# 32KB payload to exercise multi-record BIO write loop
+	var payload [Byte] = []
+	var i = 0
+	while i < 32768 {
+		payload.append((65 + (i % 26)) as Byte)
+		i += 1
+	}
+	var wn = await tlsCli.write(payload) or { fail("TLS large write: \{error.message}"); tlsCli.close(); srv.close(); return }
+	assertEqInt(wn, 32768, "TLS wrote 32768 bytes")
+
+	var echoed = await IO.readExactFrom(tlsCli, 32768) or { fail("TLS large read: \{error.message}"); tlsCli.close(); srv.close(); return }
+	assertEqInt(echoed.count, 32768, "TLS read 32768 bytes")
+	assertTrue(echoed[0] == payload[0] && echoed[32767] == payload[32767], "TLS 32KB payload integrity")
+	await tlsCli.shutdown() or { }
+	tlsCli.close()
+
+	var ok = await srvTask or { fail("pipe TLS server: \{error.message}"); srv.close(); return }
+	assertTrue(ok, "pipe TLS server succeeded")
+	srv.close()
+}
+
 func main() {
 	testTlsHandshakeAndEcho()
+	testTlsOverUnixPipeWithInMemoryPem()
 }
 
 main()

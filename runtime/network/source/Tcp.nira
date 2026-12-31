@@ -1,10 +1,21 @@
 import Conv
+import IO
 
-class TcpStream {
+class TcpStream: IO.Duplex {
 	var socket Socket
+	var _reading Bool
+	var _readTask Task<Void>?
+	var _ioTask Task<Int>?
+
+	var isReading Bool {
+		get { return _reading }
+	}
 
 	create(socket Socket = Socket(-1)) {
 		self.socket = socket
+		self._reading = false
+		self._readTask = null
+		self._ioTask = null
 	}
 
 	func getFd() Int {
@@ -16,11 +27,16 @@ class TcpStream {
 	}
 
 	func close() {
+		stopRead()
 		socket.close()
 	}
 
 	destroy {
 		close()
+	}
+
+	func shutdown() Bool! {
+		return socket.shutdownWrite()!
 	}
 
 	func getLocalAddress() SocketAddress! {
@@ -35,6 +51,10 @@ class TcpStream {
 		return socket.setNoDelay(enabled)!
 	}
 
+	func setKeepAlive(enabled Bool, delaySec Int = 60) Bool! {
+		return socket.setKeepAlive(enabled, delaySec)!
+	}
+
 	func setRecvTimeoutMs(ms Int) Bool! {
 		return socket.setRecvTimeoutMs(ms)!
 	}
@@ -43,9 +63,9 @@ class TcpStream {
 		return socket.setSendTimeoutMs(ms)!
 	}
 
-	func connectSync(host String, port Int) Bool! {
+	func _connectBlocking(host String, port Int) Bool! {
 		if !socket.isClosed() {
-			socket.close()
+			close()
 		}
 		var fam Int32 = 4 as Int32
 		var fd = nira_net_tcp_connect(C.stringToZPointer(host), port as Int32, C.addressOf(fam))
@@ -59,90 +79,46 @@ class TcpStream {
 	func connect(host String, port Int) Task<Bool> {
 		var box = NetErrBox()
 		var ok = await Task<Bool>.detach(() -> {
-			return self.connectSync(host, port) or {
+			return self._connectBlocking(host, port) or {
 				box.set(error)
 				return false
 			}
 		})!
-		if box.hasError { return Error(box.message) }
+		if box.hasError { return box.toError() }
 		return ok
 	}
 
-	func readSync(maxBytes Int = 4096) [Byte]! {
+	func tryWrite(data [Byte]) Int! {
 		if socket.isClosed() {
-			return NetworkError("tcp stream is closed")
-		}
-		var empty [Byte] = []
-		if maxBytes <= 0 {
-			return empty
-		}
-		var buf = ByteBuffer(maxBytes)
-		var ptr = C.byteBufferToPointer(buf)
-		var n = nira_net_recv(socket.fd as Int32, ptr, maxBytes as Int64)
-		if n < (0 as Int64) {
-			return netErrorFromCode("tcp read failed", n as Int)
-		}
-		if n == (0 as Int64) {
-			return empty
-		}
-		return C.pointerToBytes(ptr, n as Int)
-	}
-
-	func readExactSync(count Int) [Byte]! {
-		var out [Byte] = []
-		while out.count < count {
-			var chunk = readSync(count - out.count)!
-			if chunk.count == 0 {
-				return NetworkError("unexpected EOF while reading \{count} bytes (got \{out.count})")
-			}
-			for b in chunk {
-				out.append(b)
-			}
-		}
-		return out
-	}
-
-	func writeSync(data [Byte]) Int! {
-		if socket.isClosed() {
-			return NetworkError("tcp stream is closed")
+			return NetworkError("tcp stream is closed", 0, IOErrorKind.closed)
 		}
 		if data.count == 0 {
 			return 0
 		}
-		var n = nira_net_send(socket.fd as Int32, C.bytesToPointer(data), data.count as Int64)
+		var n = nira_net_try_send(socket.fd as Int32, C.bytesToPointer(data), data.count as Int64)
 		if n < (0 as Int64) {
-			return netErrorFromCode("tcp write failed", n as Int)
+			return netErrorFromCode("tcp tryWrite failed", n as Int)
 		}
 		return n as Int
 	}
 
-	func writeAllSync(data [Byte]) Bool! {
+	func tryWriteAll(data [Byte]) Int! {
 		if socket.isClosed() {
-			return NetworkError("tcp stream is closed")
+			return NetworkError("tcp stream is closed", 0, IOErrorKind.closed)
 		}
 		if data.count == 0 {
-			return true
+			return 0
 		}
-		var rc = nira_net_send_all(socket.fd as Int32, C.bytesToPointer(data), data.count as Int64)
-		if rc < (0 as Int32) {
-			return netErrorFromCode("tcp writeAll failed", rc as Int)
+		var n = nira_net_try_send_all(socket.fd as Int32, C.bytesToPointer(data), data.count as Int64)
+		if n < (0 as Int64) {
+			return netErrorFromCode("tcp tryWriteAll failed", n as Int)
 		}
-		return true
-	}
-
-	func _sliceToByteBuffer(data [Byte], offset Int, count Int) ByteBuffer {
-		var slice [Byte] = []
-		var i = 0
-		while i < count {
-			slice.append(data[offset + i])
-			i += 1
-		}
-		return C.pointerToByteBuffer(C.bytesToPointer(slice), count)
+		return n as Int
 	}
 
 	func read(maxBytes Int = 4096) Task<[Byte]> {
 		if self.isClosed() {
-			return Error("tcp stream is closed")
+			return NetworkError("tcp stream is closed", 0, IOErrorKind.closed) as Error
 		}
 		var empty [Byte] = []
 		if maxBytes <= 0 {
@@ -157,56 +133,104 @@ class TcpStream {
 	}
 
 	func readExact(count Int) Task<[Byte]> {
-		var out [Byte] = []
-		while out.count < count {
-			var chunk = await self.read(count - out.count)!
-			if chunk.count == 0 {
-				return Error("unexpected EOF while reading \{count} bytes (got \{out.count})")
-			}
-			for b in chunk {
-				out.append(b)
-			}
-		}
-		return out
+		return await IO.readExactFrom(self, count)!
 	}
 
 	func write(data [Byte]) Task<Int> {
 		if self.isClosed() {
-			return Error("tcp stream is closed")
+			return NetworkError("tcp stream is closed", 0, IOErrorKind.closed) as Error
 		}
 		if data.count == 0 {
 			return 0
 		}
-		var buf = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-		var written = await AsyncIO.write(self.getFd(), -1, buf, data.count)!
-		return written
-	}
-
-	func writeAll(data [Byte]) Task<Bool> {
-		if self.isClosed() {
-			return Error("tcp stream is closed")
-		}
-		if data.count == 0 {
-			return true
-		}
 		var offset = 0
 		while offset < data.count {
 			var remaining = data.count - offset
-			var buf = if offset == 0:
-				C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-			else:
-				self._sliceToByteBuffer(data, offset, remaining)
+			var buf = IO.sliceBufferAt(data, offset, remaining)
 			var written = await AsyncIO.write(self.getFd(), -1, buf, remaining)!
 			if written <= 0 {
-				return Error("tcp writeAll stalled")
+				return NetworkError("tcp write stalled", 0, IOErrorKind.brokenPipe) as Error
 			}
 			offset += written
 		}
-		return true
+		return offset
+	}
+
+	func writeAll(data [Byte]) Task<Int> {
+		return await self.write(data)!
+	}
+
+	func _readLoop(
+		callback ([Byte]) -> Task<Void>,
+		onEof (() -> Task<Void>)?,
+		onError ((Error) -> Task<Void>)?,
+		maxBytes Int
+	) Task<Void> {
+		while _reading && !self.isClosed() {
+			var buf = ByteBuffer(if maxBytes > 0: maxBytes else: 4096)
+			var readErr Error? = null
+			var ioT = AsyncIO.read(self.getFd(), -1, buf)
+			_ioTask = ioT
+			var n = await ioT or {
+				readErr = error
+				-1
+			}
+			_ioTask = null
+			if readErr != null {
+				var wasReading = _reading
+				_reading = false
+				_readTask = null
+				if wasReading && onError != null {
+					await onError(readErr) or { }
+				}
+				return
+			}
+			if !_reading {
+				_readTask = null
+				return
+			}
+			if n <= 0 {
+				_reading = false
+				_readTask = null
+				if onEof != null {
+					await onEof() or { }
+				}
+				return
+			}
+			var chunk = C.pointerToBytes(C.byteBufferToPointer(buf), n)
+			await callback(chunk) or { }
+		}
+		_reading = false
+		_readTask = null
+	}
+
+	func onRead(
+		callback ([Byte]) -> Task<Void>,
+		maxBytes Int = 4096,
+		onEof (() -> Task<Void>)? = null,
+		onError ((Error) -> Task<Void>)? = null
+	) {
+		if _reading || isClosed() {
+			return
+		}
+		_reading = true
+		_readTask = _readLoop(callback, onEof, onError, maxBytes)
+	}
+
+	func stopRead() {
+		_reading = false
+		if _ioTask != null {
+			TaskScheduler.cancel(_ioTask)
+			_ioTask = null
+		}
+		if _readTask != null {
+			TaskScheduler.cancel(_readTask)
+			_readTask = null
+		}
 	}
 }
 
-class TcpListener {
+class TcpListener: IO.Closable {
 	var socket Socket
 
 	create(socket Socket = Socket(-1)) {
@@ -233,7 +257,11 @@ class TcpListener {
 		return socket.getLocalAddress()!
 	}
 
-	func listenSync(host String, port Int, backlog Int = 128) Bool! {
+	func setReusePort(enabled Bool) Bool! {
+		return socket.setReusePort(enabled)!
+	}
+
+	func _listenBlocking(host String, port Int, backlog Int = 128) Bool! {
 		if !socket.isClosed() {
 			socket.close()
 		}
@@ -249,18 +277,18 @@ class TcpListener {
 	func listen(host String, port Int, backlog Int = 128) Task<Bool> {
 		var box = NetErrBox()
 		var ok = await Task<Bool>.detach(() -> {
-			return self.listenSync(host, port, backlog) or {
+			return self._listenBlocking(host, port, backlog) or {
 				box.set(error)
 				return false
 			}
 		})!
-		if box.hasError { return Error(box.message) }
+		if box.hasError { return box.toError() }
 		return ok
 	}
 
-	func acceptSync() TcpStream! {
+	func _acceptBlocking() TcpStream! {
 		if socket.isClosed() {
-			return NetworkError("tcp listener is closed")
+			return NetworkError("tcp listener is closed", 0, IOErrorKind.closed)
 		}
 		var hostBuf = ByteBuffer(128)
 		var hostPtr = C.byteBufferToPointer(hostBuf)
@@ -282,12 +310,12 @@ class TcpListener {
 	func accept() Task<TcpStream> {
 		var box = NetErrBox()
 		var res = await Task<TcpStream>.detach(() -> {
-			return self.acceptSync() or {
+			return self._acceptBlocking() or {
 				box.set(error)
 				return TcpStream(Socket(-1))
 			}
 		})!
-		if box.hasError { return Error(box.message) }
+		if box.hasError { return box.toError() }
 		return res
 	}
 }

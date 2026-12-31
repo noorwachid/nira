@@ -1,3 +1,4 @@
+import IO
 import Network
 import TestSuite
 
@@ -18,8 +19,8 @@ func testIpAndResolve() {
 
 	assertFalse(Network.isValidIp("999.999.999.999"), "invalid ip rejected")
 
-	var addrs = Network.resolveHostSync("127.0.0.1", 8080) or {
-		fail("resolveHostSync failed: \{error.message}")
+	var addrs = await Network.resolveHost("127.0.0.1", 8080) or {
+		fail("resolveHost failed: \{error.message}")
 		return
 	}
 	assertTrue(addrs.count >= 1, "resolved at least 1 address")
@@ -37,8 +38,8 @@ func runEchoServer(listener TcpListener) Task<Bool> {
 
 func testTcpAsync() {
 	var listener = TcpListener()
-	listener.listenSync("127.0.0.1", 0) or {
-		fail("listenSync failed: \{error.message}")
+	await listener.listen("127.0.0.1", 0) or {
+		fail("listen failed: \{error.message}")
 		return
 	}
 	var addr = listener.getLocalAddress() or {
@@ -85,10 +86,43 @@ func testTcpAsync() {
 	listener.close()
 }
 
+func runHalfCloseServer(listener TcpListener) Task<Bool> {
+	var cli = await listener.accept()!
+	var all = await IO.readAll(cli)!
+	await cli.write("got:\{all.count}".toBytes())!
+	cli.close()
+	return true
+}
+
+func testTcpDuplexShutdownAndTryWrite() {
+	var listener = TcpListener()
+	await listener.listen("127.0.0.1", 0) or { fail("listen: \{error.message}"); return }
+	var addr = listener.getLocalAddress() or { listener.close(); return }
+
+	var srvTask = runHalfCloseServer(listener)
+	var client = TcpStream()
+	await client.connect("127.0.0.1", addr.port) or { fail("connect: \{error.message}"); listener.close(); return }
+	client.setKeepAlive(true, 30) or { fail("setKeepAlive: \{error.message}"); client.close(); listener.close(); return }
+
+	var n1 = client.tryWrite("abc".toBytes()) or { fail("tryWrite: \{error.message}"); client.close(); listener.close(); return }
+	assertEqInt(n1, 3, "tcp tryWrite 3 bytes")
+	var n2 = client.tryWriteAll("defgh".toBytes()) or { fail("tryWriteAll: \{error.message}"); client.close(); listener.close(); return }
+	assertEqInt(n2, 5, "tcp tryWriteAll 5 bytes")
+
+	client.shutdown() or { fail("shutdown: \{error.message}"); client.close(); listener.close(); return }
+	var reply = await IO.readAll(client) or { fail("readAll: \{error.message}"); client.close(); listener.close(); return }
+	var replyStr = String.fromBytes(reply) or { "" }
+	assertEqString(replyStr, "got:8", "TCP half-close shutdown + IO.readAll")
+	client.close()
+
+	await srvTask or { fail("halfClose srv: \{error.message}"); listener.close(); return }
+	listener.close()
+}
+
 func testUdpAsync() {
 	var srv = UdpSocket()
-	srv.bindSync("127.0.0.1", 0) or {
-		fail("udp bindSync failed: \{error.message}")
+	await srv.bind("127.0.0.1", 0) or {
+		fail("udp bind failed: \{error.message}")
 		return
 	}
 	var srvAddr = srv.getLocalAddress() or {
@@ -98,7 +132,7 @@ func testUdpAsync() {
 	}
 
 	var cli = UdpSocket()
-	cli.bindSync("127.0.0.1", 0) or {
+	await cli.bind("127.0.0.1", 0) or {
 		fail("udp client bind failed: \{error.message}")
 		srv.close()
 		return
@@ -133,6 +167,7 @@ func testUdpAsync() {
 func main() {
 	testIpAndResolve()
 	testTcpAsync()
+	testTcpDuplexShutdownAndTryWrite()
 	testUdpAsync()
 }
 

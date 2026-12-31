@@ -1,0 +1,257 @@
+import IO
+import Disk
+import Disk.Sync
+import TestSuite
+
+func testPipePairAndStreamUtils() Task<Bool> {
+	var pair = IO.createPipePair()!
+	var w = pair.writer
+	var r = pair.reader
+
+	# tryWrite & tryWriteAll
+	var tw = w.tryWrite("hi-".toBytes())!
+	assertEqInt(tw, 3, "pipe tryWrite count")
+	var twa = w.tryWriteAll("there\nsecond\n".toBytes())!
+	assertEqInt(twa, 13, "pipe tryWriteAll count")
+
+	# BufferedReader line reading (async)
+	var br = BufferedReader(r, 8)
+	var l1 = await br.readLine()!
+	var l1Str = String.fromBytes(l1)!
+	assertEqString(l1Str, "hi-there\n", "BufferedReader.readLine #1")
+
+	var l2 = await br.readLine()!
+	var l2Str = String.fromBytes(l2)!
+	assertEqString(l2Str, "second\n", "BufferedReader.readLine #2")
+
+	# BufferedWriter + IO.copy across two pipes (also tests Duplex -> Writable upcast)
+	var pair2 = IO.createPipePair()!
+	var dupW IO.Duplex = w
+	var bw = BufferedWriter(dupW, 16)
+	await bw.write("chunk-A:".toBytes())!
+	await bw.write("chunk-B".toBytes())!
+	await bw.flush()!
+	dupW.close()
+
+	var copied = await IO.copy(br, pair2.writer)!
+	assertEqInt(copied, 15, "IO.copy copied 15 bytes")
+	pair2.writer.close()
+
+	var allBytes = await IO.readAll(pair2.reader)!
+	var allStr = String.fromBytes(allBytes)!
+	assertEqString(allStr, "chunk-A:chunk-B", "IO.readAll after IO.copy")
+
+	r.close()
+	pair2.reader.close()
+	return true
+}
+
+func runPipeEchoServer(srv PipeServer) Task<Bool> {
+	var cli = await srv.accept()!
+	var msg = await cli.read(1024)!
+	var text = String.fromBytes(msg)!
+	await cli.write("pipe-echo:\{text}".toBytes())!
+	cli.close()
+	return true
+}
+
+func testNamedPipeIpc() Task<Bool> {
+	var sockPath = "/tmp/nira_io_pipe_test_\{IO.getPid()}.sock"
+	Disk.Sync.removeFile(sockPath)
+
+	var srv = PipeServer()
+	await srv.listen(sockPath)!
+	srv.chmod(432)! # 0o660
+
+	var srvTask = runPipeEchoServer(srv)
+	var cli = await IO.connectPipe(sockPath)!
+	await cli.write("hello-ipc".toBytes())!
+	var reply = await cli.read(1024)!
+	var replyStr = String.fromBytes(reply)!
+	assertEqString(replyStr, "pipe-echo:hello-ipc", "named pipe IPC echo")
+	cli.close()
+
+	var ok = await srvTask!
+	assertTrue(ok, "pipe echo server succeeded")
+	srv.close()
+	assertFalse(Disk.Sync.exists(sockPath), "unix socket unlinked on close")
+	return true
+}
+
+func testTtyAndErrors() {
+	var pair = IO.createPipePair() or {
+		fail("createPipePair: \{error.message}")
+		return
+	}
+	assertFalse(IO.isTty(pair.reader.handle), "pipe is not a TTY")
+	var failed = false
+	var _ignored1 = Tty(pair.reader.handle) or {
+		failed = true
+		if error is IOError {
+			var ioe = error as IOError
+			assertTrue(ioe.kind == IOErrorKind.invalidInput, "Tty on pipe is invalidInput")
+		}
+		return
+	}
+	assertTrue(failed, "Tty constructor rejects non-TTY handle")
+	pair.reader.close()
+	pair.writer.close()
+
+	var resetOk = IO.resetTtyMode() or {
+		fail("resetTtyMode failed: \{error.message}")
+		return
+	}
+	assertTrue(resetOk, "resetTtyMode no-op succeeds")
+
+	# Closed handle produces IOErrorKind.closed
+	var closedStream = Stream(-1, false)
+	var gotClosed = false
+	var _ignored2 = closedStream.read(16).value or {
+		if error is IOError {
+			var ioe = error as IOError
+			gotClosed = ioe.kind == IOErrorKind.closed
+		}
+		var empty [Byte] = []
+		empty
+	}
+	assertTrue(gotClosed, "closed Stream read reports IOErrorKind.closed")
+}
+
+func testProcessAndEnvCompleteness() Task<Bool> {
+	assertTrue(IO.getPid() > 0, "getPid positive")
+	assertTrue(IO.getParentPid() >= 0, "getParentPid non-negative")
+
+	var exe = IO.getExecutablePath()!
+	assertTrue(exe.count > 0, "getExecutablePath non-empty")
+
+	# getEnv returns String? distinguishing unset vs empty vs set
+	var key = "NIRA_IO_TEST_ENV_VAR_\{IO.getPid()}"
+	IO.unsetEnv(key)!
+	assertTrue(IO.getEnv(key) == null, "unset env returns null")
+
+	IO.setEnv(key, "")!
+	var emptyVal = IO.getEnv(key)
+	assertTrue(emptyVal != null && emptyVal.count == 0, "empty env returns empty string not null")
+
+	IO.setEnv(key, "hello-env")!
+	var setVal = IO.getEnv(key)
+	assertTrue(setVal != null && setVal == "hello-env", "setEnv/getEnv roundtrip")
+
+	var allEnv = IO.getAllEnv()
+	assertTrue(allEnv.has(key) && allEnv[key] == "hello-env", "getAllEnv contains key")
+	IO.unsetEnv(key)!
+	assertTrue(IO.getEnv(key) == null, "unsetEnv removes key")
+
+	# Process.runProcess with cwd, custom env, stdin, stdout, stderr
+	var out = await IO.runProcess(["sh", "-c", "pwd; echo $MY_CUSTOM_VAR; cat; echo err-msg 1>&2"], (
+		cwd: "/tmp",
+		env: ["MY_CUSTOM_VAR": "custom-42"],
+		stdin: "from-stdin\n".toBytes(),
+	))!
+	assertEqInt(out.exitCode, 0, "runProcess exit 0")
+	assertEqInt(out.termSignal, 0, "runProcess termSignal 0")
+	var outText = out.getStdoutText()
+	assertTrue(outText.contains("/tmp"), "runProcess cwd=/tmp")
+	assertTrue(outText.contains("custom-42"), "runProcess custom env")
+	assertTrue(outText.contains("from-stdin"), "runProcess stdin")
+	assertTrue(out.getStderrText().contains("err-msg"), "runProcess stderr")
+
+	# Spawn error detection for nonexistent executable (via CLOEXEC error pipe)
+	var bad = Process(["/nonexistent_binary_nira_xyz_12345"])
+	assertTrue(bad.id <= 0, "nonexistent binary fails spawn")
+	assertTrue(bad.startError.count > 0, "startError populated for ENOENT")
+	bad.close()
+
+	# Kill with KernelSignal + termSignal reporting
+	var sleeper = Process(["sleep", "30"], (
+		stdinMode: StdioMode.ignore,
+		stdoutMode: StdioMode.ignore,
+		stderrMode: StdioMode.ignore,
+	))
+	assertTrue(sleeper.id > 0, "sleeper spawned")
+	assertTrue(sleeper.kill(KernelSignal.terminate), "kill with KernelSignal.terminate")
+	var _code = await sleeper.wait()!
+	assertTrue(sleeper.termSignal > 0, "termSignal recorded after SIGTERM")
+	sleeper.close()
+
+	return true
+}
+
+class _OnReadState {
+	var data String
+	var sawEof Bool
+
+	create() {
+		self.data = ""
+		self.sawEof = false
+	}
+}
+
+func testStreamOnReadAndCancel() Task<Bool> {
+	var pair = IO.createPipePair()!
+	var st = _OnReadState()
+
+	pair.reader.onRead(
+		chunk -> {
+			var s = String.fromBytes(chunk) or { "" }
+			st.data.append(s)
+		},
+		4096,
+		() -> {
+			st.sawEof = true
+		}
+	)
+
+	await pair.writer.write("stream-eof-test".toBytes())!
+	pair.writer.close()
+
+	var ticks = 0
+	while !st.sawEof && ticks < 2000 {
+		TaskScheduler.step()
+		if !st.sawEof { Task.sleep(1) }
+		ticks += 1
+	}
+	assertTrue(st.sawEof, "Stream.onRead invokes onEof")
+	assertEqString(st.data, "stream-eof-test", "Stream.onRead received payload")
+	pair.reader.close()
+
+	# Test io_uring async cancel on pending read via stopRead + close
+	var pair2 = IO.createPipePair()!
+	pair2.reader.onRead(chunk -> { })
+	TaskScheduler.step()
+	pair2.reader.stopRead()
+	pair2.reader.close()
+	pair2.writer.close()
+	TaskScheduler.step()
+	return true
+}
+
+func main() {
+	testTtyAndErrors()
+
+	var ok1 = await testPipePairAndStreamUtils() or {
+		fail("testPipePairAndStreamUtils: \{error.message}")
+		return
+	}
+	assertTrue(ok1, "testPipePairAndStreamUtils")
+
+	var ok2 = await testNamedPipeIpc() or {
+		fail("testNamedPipeIpc: \{error.message}")
+		return
+	}
+	assertTrue(ok2, "testNamedPipeIpc")
+
+	var ok3 = await testProcessAndEnvCompleteness() or {
+		fail("testProcessAndEnvCompleteness: \{error.message}")
+		return
+	}
+	assertTrue(ok3, "testProcessAndEnvCompleteness")
+
+	var ok4 = await testStreamOnReadAndCancel() or {
+		fail("testStreamOnReadAndCancel: \{error.message}")
+		return
+	}
+	assertTrue(ok4, "testStreamOnReadAndCancel")
+}
+
+main()

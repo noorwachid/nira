@@ -1,30 +1,32 @@
 import IO
 import TestSuite
 
-func testProcessSync() {
+func testProcessExecuteAndBlocking() {
+	assertEqInt(IO.execute("true", []), 0, "IO.execute true")
+
 	var p = Process(["cat"])
 	assertTrue(p.id > 0, "process id positive")
 	assertTrue(p.isRunning(), "process running initially")
 
-	var n = p.writeStdinSync(String.toBytes("hello sync")) or {
-		fail("writeStdinSync failed: \{error.message}")
+	var n = p.writeStdin(String.toBytes("hello proc")).value or {
+		fail("writeStdin failed: \{error.message}")
 		return
 	}
-	assertEqInt(n, 10, "writeStdinSync count")
+	assertEqInt(n, 10, "writeStdin count")
 
-	var outBytes = p.readSync(1024) or {
-		fail("readSync failed: \{error.message}")
+	var outBytes = p.read(1024).value or {
+		fail("read failed: \{error.message}")
 		return
 	}
 	var out = String.fromBytes(outBytes) or {
 		fail("fromBytes failed: \{error.message}")
 		return
 	}
-	assertEqString(out, "hello sync", "readSync output")
+	assertEqString(out, "hello proc", "read output")
 
 	p.closeStdin()
-	var code = p.waitSync() or {
-		fail("waitSync failed: \{error.message}")
+	var code = p.wait().value or {
+		fail("wait failed: \{error.message}")
 		return
 	}
 	assertEqInt(code, 0, "cat exit code 0")
@@ -152,15 +154,13 @@ func testIOStreams() Task<Bool> {
 	assertEqInt(nOut, 0, "async IO.write empty")
 	assertEqInt(nErr, 0, "async IO.writeError empty")
 
-	var sOut = IO.writeSync([]) or { fail("writeSync empty"); return false }
-	var sErr = IO.writeErrorSync([]) or { fail("writeErrorSync empty"); return false }
-	assertEqInt(sOut, 0, "sync IO.writeSync empty")
-	assertEqInt(sErr, 0, "sync IO.writeErrorSync empty")
+	var tOut = IO.tryWrite([]) or { fail("tryWrite empty"); return false }
+	assertEqInt(tOut, 0, "IO.tryWrite empty")
 	return true
 }
 
 func main() {
-	testProcessSync()
+	testProcessExecuteAndBlocking()
 	var okAsync = await testProcessAsync() or {
 		fail("testProcessAsync: \{error.message}")
 		return

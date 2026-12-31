@@ -1,17 +1,22 @@
 import Conv
+import IO
 
 class NetworkError: Error {
 	var code Int
+	var kind IOErrorKind
 
-	create(message String, code Int = -1) {
+	create(message String, code Int = 0, kind IOErrorKind = IOErrorKind.unknown) {
 		self.message = message
 		self.code = code
+		self.kind = kind
 	}
 }
 
 func netErrorFromCode(prefix String, code Int) NetworkError {
-	var reason = C.zPointerToString(nira_net_strerror(code as Int32))
-	return NetworkError("\{prefix}: \{reason}", code)
+	var absCode = if code < 0: -code else: code
+	var reason = C.zPointerToString(nira_net_strerror(absCode as Int32))
+	var kind = IO.errorKindFromCode(absCode)
+	return NetworkError("\{prefix}: \{reason}", absCode, kind)
 }
 
 enum AddressFamily {
@@ -71,7 +76,7 @@ func parseIp(ip String) IpAddress! {
 	var fam Int32 = 0 as Int32
 	var ok = nira_net_parse_ip(C.stringToZPointer(ip), C.addressOf(fam))
 	if ok == (0 as Int32) {
-		return NetworkError("invalid IP address: \{ip}")
+		return NetworkError("invalid IP address: \{ip}", 0, IOErrorKind.invalidInput)
 	}
 	var af = if fam == (6 as Int32): AddressFamily.ipv6 else: AddressFamily.ipv4
 	return IpAddress(ip, af)
@@ -82,14 +87,14 @@ func isValidIp(ip String) Bool {
 	return nira_net_parse_ip(C.stringToZPointer(ip), C.addressOf(fam)) != (0 as Int32)
 }
 
-func resolveHostSync(host String, port Int = 0) [SocketAddress]! {
+func _resolveHostBlocking(host String, port Int = 0) [SocketAddress]! {
 	var outLen Int64 = 0 as Int64
 	var ptr = nira_net_resolve_all(C.stringToZPointer(host), port as Int32, C.addressOf(outLen))
 	if ptr == null || outLen <= (0 as Int64) {
 		if ptr != null {
 			nira_net_free(ptr as C.AnyPointer)
 		}
-		return NetworkError("failed to resolve host: \{host}")
+		return NetworkError("failed to resolve host: \{host}", 0, IOErrorKind.notFound)
 	}
 	var raw = C.pointerToString(ptr, outLen as Int)
 	nira_net_free(ptr as C.AnyPointer)
@@ -103,13 +108,7 @@ func resolveHostSync(host String, port Int = 0) [SocketAddress]! {
 		}
 		if lineEnd > i + 2 && raw[i + 1] == '|' {
 			var fam = if raw[i] == '6': AddressFamily.ipv6 else: AddressFamily.ipv4
-			var ipStr = ""
-			var j = i + 2
-			while j < lineEnd {
-				var ch = raw[j]
-				ipStr.append(C.pointerToString(C.addressOf(ch), 1))
-				j += 1
-			}
+			var ipStr = raw.slice(i + 2, lineEnd - (i + 2))
 			out.append(SocketAddress(ipStr, port, fam))
 		}
 		i = lineEnd + 1
@@ -120,28 +119,39 @@ func resolveHostSync(host String, port Int = 0) [SocketAddress]! {
 class NetErrBox {
 	var message String
 	var code Int
+	var kind IOErrorKind
 	var hasError Bool
 
 	create() {
 		self.message = ""
-		self.code = -1
+		self.code = 0
+		self.kind = IOErrorKind.unknown
 		self.hasError = false
 	}
 
 	func set(err Error) {
 		self.message = err.message
 		self.hasError = true
+		if err is NetworkError {
+			var ne = err as NetworkError
+			self.code = ne.code
+			self.kind = ne.kind
+		} else if err is IOError {
+			var ie = err as IOError
+			self.code = ie.code
+			self.kind = ie.kind
+		}
 	}
 
 	func toError() Error {
-		return NetworkError(message, code)
+		return NetworkError(message, code, kind)
 	}
 }
 
 func resolveHost(host String, port Int = 0) Task<[SocketAddress]> {
 	var box = NetErrBox()
 	var res = await Task<[SocketAddress]>.detach(() -> {
-		return Network.resolveHostSync(host, port) or {
+		return Network._resolveHostBlocking(host, port) or {
 			box.set(error)
 			var empty [SocketAddress] = []
 			return empty

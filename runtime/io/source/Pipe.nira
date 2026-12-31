@@ -1,0 +1,180 @@
+struct PipePair {
+	var reader Pipe
+	var writer Pipe
+
+	create(reader Pipe, writer Pipe) {
+		self.reader = reader
+		self.writer = writer
+	}
+}
+
+class Pipe: Stream {
+	create(handle Int = -1, ownsHandle Bool = true) {
+		base(handle, ownsHandle)
+	}
+
+	func getSockName() String! {
+		if isClosed() {
+			return IOError("pipe is closed", 0, IOErrorKind.closed)
+		}
+		var buf = ByteBuffer(256)
+		var ptr = C.byteBufferToPointer(buf)
+		var n = nira_pipe_sockname(handle as Int64, ptr, 256 as Int32)
+		if n < (0 as Int32) {
+			return ioErrorFromCode("pipe getSockName failed", n as Int)
+		}
+		return C.pointerToString(ptr, n as Int)
+	}
+
+	func getPeerName() String! {
+		if isClosed() {
+			return IOError("pipe is closed", 0, IOErrorKind.closed)
+		}
+		var buf = ByteBuffer(256)
+		var ptr = C.byteBufferToPointer(buf)
+		var n = nira_pipe_peername(handle as Int64, ptr, 256 as Int32)
+		if n < (0 as Int32) {
+			return ioErrorFromCode("pipe getPeerName failed", n as Int)
+		}
+		return C.pointerToString(ptr, n as Int)
+	}
+}
+
+func createPipePair() PipePair! {
+	var rH Int64 = -1 as Int64
+	var wH Int64 = -1 as Int64
+	var rc = nira_pipe_pair(C.addressOf(rH), C.addressOf(wH))
+	if rc < (0 as Int32) {
+		return ioErrorFromCode("createPipePair failed", rc as Int)
+	}
+	return PipePair(Pipe(rH as Int, true), Pipe(wH as Int, true))
+}
+
+func _connectPipeBlocking(path String) Pipe! {
+	if path.count == 0 {
+		return IOError("pipe path cannot be empty", 0, IOErrorKind.invalidInput)
+	}
+	var fd = nira_pipe_connect(C.stringToZPointer(path))
+	if fd < (0 as Int64) {
+		return ioErrorFromCode("pipe connect to \{path} failed", fd as Int)
+	}
+	return Pipe(fd as Int, true)
+}
+
+func connectPipe(path String) Task<Pipe> {
+	var box = IOErrBox()
+	var res = await Task<Pipe>.detach(() -> {
+		return IO._connectPipeBlocking(path) or {
+			box.set(error)
+			return Pipe(-1, false)
+		}
+	})!
+	if box.hasError {
+		return box.toError()
+	}
+	return res
+}
+
+class PipeServer: Closable {
+	var _handle Int
+	var _path String
+	var _unlinkOnClose Bool
+
+	var path String {
+		get { return _path }
+	}
+
+	var handle Int {
+		get { return _handle }
+	}
+
+	create() {
+		self._handle = -1
+		self._path = ""
+		self._unlinkOnClose = false
+	}
+
+	func isClosed() Bool {
+		return _handle < 0
+	}
+
+	func _listenBlocking(path String, backlog Int = 128) Bool! {
+		if path.count == 0 {
+			return IOError("pipe path cannot be empty", 0, IOErrorKind.invalidInput)
+		}
+		if !isClosed() {
+			close()
+		}
+		var fd = nira_pipe_listen(C.stringToZPointer(path), backlog as Int32)
+		if fd < (0 as Int64) {
+			return ioErrorFromCode("pipe listen on \{path} failed", fd as Int)
+		}
+		_handle = fd as Int
+		_path = path
+		_unlinkOnClose = true
+		return true
+	}
+
+	func listen(path String, backlog Int = 128) Task<Bool> {
+		var box = IOErrBox()
+		var ok = await Task<Bool>.detach(() -> {
+			return self._listenBlocking(path, backlog) or {
+				box.set(error)
+				return false
+			}
+		})!
+		if box.hasError {
+			return box.toError()
+		}
+		return ok
+	}
+
+	func _acceptBlocking() Pipe! {
+		if isClosed() {
+			return IOError("pipe server is closed", 0, IOErrorKind.closed)
+		}
+		var fd = nira_pipe_accept(_handle as Int64)
+		if fd < (0 as Int64) {
+			return ioErrorFromCode("pipe accept failed", fd as Int)
+		}
+		return Pipe(fd as Int, true)
+	}
+
+	func accept() Task<Pipe> {
+		var box = IOErrBox()
+		var client = await Task<Pipe>.detach(() -> {
+			return self._acceptBlocking() or {
+				box.set(error)
+				return Pipe(-1, false)
+			}
+		})!
+		if box.hasError {
+			return box.toError()
+		}
+		return client
+	}
+
+	func chmod(mode Int) Bool! {
+		if _path.count == 0 {
+			return IOError("pipe server is not bound", 0, IOErrorKind.invalidInput)
+		}
+		var rc = nira_pipe_chmod(C.stringToZPointer(_path), mode as Int32)
+		if rc < (0 as Int32) {
+			return ioErrorFromCode("pipe chmod failed", rc as Int)
+		}
+		return true
+	}
+
+	func close() {
+		if _handle >= 0 {
+			var unlinkPtr = if _unlinkOnClose && _path.count > 0: C.stringToZPointer(_path) else: null
+			nira_pipe_close_server(_handle as Int64, unlinkPtr)
+			_handle = -1
+			_unlinkOnClose = false
+		}
+	}
+
+	destroy {
+		close()
+	}
+}

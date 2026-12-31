@@ -1,5 +1,6 @@
 import Disk
 import Disk.Sync
+import IO
 import TestSuite
 
 func main() {
@@ -116,6 +117,69 @@ func main() {
 	assertTrue(createdHelper && Disk.Sync.isFile(asyncHelperFile), "create file async")
 	var removedHelper = await Disk.remove(root) or { fail("remove: \{error.message}"); return }
 	assertTrue(removedHelper && !Disk.Sync.exists(root), "remove dir async")
+
+	# File stream handle (IO.Duplex) + seek/readAt/writeAt/truncate/stat + IO.copy interop
+	Disk.Sync.createDirectory(root)
+	var streamFile = Disk.join(root, "stream.dat")
+	var f = await Disk.openFile(streamFile, (read: true, write: true, create: true, truncate: true)) or {
+		fail("openFile: \{error.message}")
+		return
+	}
+	var wn = await f.write("hello-file-stream".toBytes()) or {
+		fail("file.write: \{error.message}")
+		return
+	}
+	assertEqInt(wn, 17, "file.write count")
+	var pos = f.tell() or { fail("tell: \{error.message}"); return }
+	assertEqInt(pos, 17, "file.tell == 17")
+
+	f.seek(6, SeekFrom.start) or { fail("seek: \{error.message}"); return }
+	var midBytes = await f.read(4) or { fail("file.read: \{error.message}"); return }
+	var midStr = String.fromBytes(midBytes) or { "" }
+	assertEqString(midStr, "file", "file.seek + async read")
+
+	var atBytes = await f.readAt(0, 5) or { fail("readAt: \{error.message}"); return }
+	var atStr = String.fromBytes(atBytes) or { "" }
+	assertEqString(atStr, "hello", "file.readAt")
+
+	await f.writeAt(0, "HELLO".toBytes()) or { fail("writeAt: \{error.message}"); return }
+	var st = f.statSync() or { fail("statSync: \{error.message}"); return }
+	assertTrue(st.isFile && st.size == 17, "file.statSync")
+
+	# Cross-package IO.copy(File -> Pipe)
+	f.seek(0, SeekFrom.start) or { fail("seek 0: \{error.message}"); return }
+	var pair = IO.createPipePair() or { fail("pipe: \{error.message}"); return }
+	var copied = await IO.copy(f, pair.writer) or { fail("IO.copy(file->pipe): \{error.message}"); return }
+	assertEqInt(copied, 17, "IO.copy File -> Pipe")
+	pair.writer.close()
+	var piped = await IO.readAll(pair.reader) or { fail("readAll: \{error.message}"); return }
+	var pipedStr = String.fromBytes(piped) or { "" }
+	assertEqString(pipedStr, "HELLO-file-stream", "File -> Pipe data matches")
+	pair.reader.close()
+
+	f.truncateSync(5) or { fail("truncate: \{error.message}"); return }
+	f.syncDataSync() or { fail("syncData: \{error.message}"); return }
+	f.close()
+
+	# appendFile, copyFile, symlink/readLink/realPath, tempDir
+	await Disk.appendFile(streamFile, "-appended".toBytes()) or { fail("appendFile: \{error.message}"); return }
+	var copyPath = Disk.join(root, "stream_copy.dat")
+	await Disk.copyFile(streamFile, copyPath) or { fail("copyFile: \{error.message}"); return }
+	var copyBytes = await Disk.readFile(copyPath) or { fail("readFile: \{error.message}"); return }
+	var copyText = String.fromBytes(copyBytes) or { fail("fromBytes"); return }
+	assertEqString(copyText, "HELLO-appended", "truncate + appendFile + copyFile + readFile")
+
+	var linkPath = Disk.join(root, "stream_link.dat")
+	Disk.symlinkSync(copyPath, linkPath) or { fail("symlink: \{error.message}"); return }
+	var target = Disk.readLinkSync(linkPath) or { fail("readLink: \{error.message}"); return }
+	assertEqString(target, copyPath, "readLink matches target")
+	var lst = Disk.lstatSync(linkPath) or { fail("lstat: \{error.message}"); return }
+	assertTrue(lst.isSymlink, "lstat detects symlink")
+	var rp = Disk.realPathSync(linkPath) or { fail("realPath: \{error.message}"); return }
+	assertTrue(rp.endsWith("stream_copy.dat"), "realPath resolves symlink")
+	assertTrue(Disk.tempDir().count > 0, "tempDir non-empty")
+
+	Disk.Sync.removeDirectory(root)
 }
 
 main()

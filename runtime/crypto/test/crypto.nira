@@ -27,6 +27,32 @@ func testHashesAndHmac() {
 		"sha512Hex('abc')"
 	)
 
+	var s384 = Crypto.Hash.sha384Hex("abc") or {
+		fail("sha384Hex failed: \{error.message}")
+		return
+	}
+	assertEqString(
+		s384,
+		"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+		"sha384Hex('abc')"
+	)
+
+	# Streaming Hasher
+	var h = Hasher("sha256") or {
+		fail("Hasher('sha256') failed: \{error.message}")
+		return
+	}
+	h.update("a".toBytes()) or { fail("hasher update 1"); return }
+	h.update("b".toBytes()) or { fail("hasher update 2"); return }
+	h.update("c".toBytes()) or { fail("hasher update 3"); return }
+	var streamHex = h.finalizeHex() or { fail("hasher finalizeHex"); return }
+	assertEqString(streamHex, s256, "streaming Hasher('sha256') matches one-shot")
+	h.reset() or { fail("hasher reset"); return }
+	h.update("abc".toBytes()) or { fail("hasher update after reset"); return }
+	var afterReset = h.finalizeHex() or { fail("hasher finalize after reset"); return }
+	assertEqString(afterReset, s256, "streaming Hasher after reset")
+	h.close()
+
 	var s1 = Crypto.Hash.sha1Hex("abc") or {
 		fail("sha1Hex failed: \{error.message}")
 		return

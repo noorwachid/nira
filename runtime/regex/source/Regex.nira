@@ -1,10 +1,10 @@
-enum RegexFlag {
+enum Modifiers {
 	caseInsensitive,
 	multiline,
 	dotAll,
 }
 
-class RegexError: Error {
+class CompileError: Error {
 	var offset Int
 
 	create(message String, offset Int = -1) {
@@ -13,7 +13,7 @@ class RegexError: Error {
 	}
 }
 
-struct RegexMatch {
+struct Match {
 	var matched String
 	var start Int
 	var end Int
@@ -27,21 +27,40 @@ struct RegexMatch {
 	}
 }
 
-class Matcher {
+func escape(literal String) String {
+	if literal.count == 0 {
+		return ""
+	}
+	var out [Byte] = []
+	var i = 0
+	while i < literal.count {
+		var ch = literal[i]
+		if ch == '\\' || ch == '.' || ch == '^' || ch == '$' || ch == '|' ||
+			ch == '?' || ch == '*' || ch == '+' || ch == '(' || ch == ')' ||
+			ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '-' {
+			out.append('\\' as Byte)
+		}
+		out.append(ch)
+		i += 1
+	}
+	return String.fromBytes(out) or { literal }
+}
+
+class Pattern {
 	var _re C.AnyPointer
 
-	create(pattern String, flags Flags<RegexFlag> = [])! {
+	create(pattern String, modifiers Flags<Modifiers> = [])! {
 		var re = nira_regex_compile(
 			if pattern.count > 0: C.stringToPointer(pattern) else: null,
 			pattern.count as Int64,
-			if flags.contains(.caseInsensitive): 1 as Int32 else: 0 as Int32,
-			if flags.contains(.multiline): 1 as Int32 else: 0 as Int32,
-			if flags.contains(.dotAll): 1 as Int32 else: 0 as Int32
+			if modifiers.contains(.caseInsensitive): 1 as Int32 else: 0 as Int32,
+			if modifiers.contains(.multiline): 1 as Int32 else: 0 as Int32,
+			if modifiers.contains(.dotAll): 1 as Int32 else: 0 as Int32
 		)
 		if re == null {
 			var msg = C.zPointerToString(nira_regex_last_error())
 			var off = nira_regex_last_error_offset() as Int
-			return RegexError(msg, off)
+			return CompileError(msg, off)
 		}
 		self._re = re
 	}
@@ -66,7 +85,7 @@ class Matcher {
 		return rc >= (0 as Int32)
 	}
 
-	func _extractMatch(md C.AnyPointer, input String, groupCount Int) RegexMatch {
+	func _extractMatch(md C.AnyPointer, input String, groupCount Int) Match {
 		var s0 = nira_regex_group_start(md, 0 as Int32) as Int
 		var e0 = nira_regex_group_end(md, 0 as Int32) as Int
 		var full = if s0 >= 0 && e0 >= s0: input.slice(s0, e0 - s0) else: ""
@@ -82,10 +101,10 @@ class Matcher {
 			}
 			i += 1
 		}
-		return RegexMatch(full, s0, e0, groups)
+		return Match(full, s0, e0, groups)
 	}
 
-	func find(input String) RegexMatch? {
+	func find(input String) Match? {
 		if self._re == null {
 			return null
 		}
@@ -103,8 +122,8 @@ class Matcher {
 		return m
 	}
 
-	func findAll(input String) [RegexMatch] {
-		var results [RegexMatch] = []
+	func findAll(input String) [Match] {
+		var results [Match] = []
 		if self._re == null {
 			return results
 		}

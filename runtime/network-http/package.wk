@@ -3,6 +3,7 @@
 	type: "library",
 
 	dependencies: [
+		"IO",
 		"Network",
 		"Network.Tls",
 		"Conv",

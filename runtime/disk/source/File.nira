@@ -1,9 +1,385 @@
 import Disk.Sync
+import IO
+
+enum SeekFrom {
+	start = 0,
+	current = 1,
+	end = 2,
+}
+
+typealias FileOpenOptions = (
+	read Bool = true,
+	write Bool = false,
+	create Bool = false,
+	append Bool = false,
+	truncate Bool = false,
+	exclusive Bool = false,
+)
+
+struct FileStat {
+	var size Int
+	var isFile Bool
+	var isDirectory Bool
+	var isSymlink Bool
+	var mode Int
+	var modifiedTime Int
+	var accessedTime Int
+	var createdTime Int
+
+	create(
+		size Int = 0,
+		isFile Bool = false,
+		isDirectory Bool = false,
+		isSymlink Bool = false,
+		mode Int = 0,
+		modifiedTime Int = 0,
+		accessedTime Int = 0,
+		createdTime Int = 0
+	) {
+		self.size = size
+		self.isFile = isFile
+		self.isDirectory = isDirectory
+		self.isSymlink = isSymlink
+		self.mode = mode
+		self.modifiedTime = modifiedTime
+		self.accessedTime = accessedTime
+		self.createdTime = createdTime
+	}
+}
+
+func _flagsFromOptions(options FileOpenOptions) Int32 {
+	var f = 0
+	if options.read { f = f | 1 }
+	if options.write { f = f | 2 }
+	if options.create { f = f | 4 }
+	if options.append { f = f | 8 }
+	if options.truncate { f = f | 16 }
+	if options.exclusive { f = f | 32 }
+	if (f & 3) == 0 { f = f | 1 }
+	return f as Int32
+}
+
+class File: IO.Duplex {
+	var _handle Int
+	var _offset Int
+	var _append Bool
+
+	var handle Int {
+		get { return _handle }
+	}
+
+	create(handle Int = -1, append Bool = false) {
+		self._handle = handle
+		self._offset = 0
+		self._append = append
+	}
+
+	func isClosed() Bool {
+		return _handle < 0
+	}
+
+	func close() {
+		if _handle >= 0 {
+			nira_disk_close_file(_handle as Int64)
+			_handle = -1
+		}
+	}
+
+	destroy {
+		close()
+	}
+
+	func seek(offset Int, from SeekFrom = SeekFrom.start) Int! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var pos = nira_disk_seek(_handle as Int64, offset as Int64, from as Int as Int32)
+		if pos < (0 as Int64) {
+			return IO.ioErrorFromCode("file seek failed", pos as Int)
+		}
+		_offset = pos as Int
+		return _offset
+	}
+
+	func tell() Int! {
+		return seek(0, SeekFrom.current)!
+	}
+
+	func readSync(maxBytes Int = 4096) [Byte]! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var ptr = C.byteBufferToPointer(buf)
+		var n = nira_disk_read(_handle as Int64, ptr, maxBytes as Int64)
+		if n < (0 as Int64) {
+			return IO.ioErrorFromCode("file readSync failed", n as Int)
+		}
+		if n == (0 as Int64) {
+			return empty
+		}
+		_offset += n as Int
+		return C.pointerToBytes(ptr, n as Int)
+	}
+
+	func read(maxBytes Int = 4096) Task<[Byte]> {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed) as Error
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var n = await AsyncIO.read(_handle, _offset, buf)!
+		if n <= 0 {
+			return empty
+		}
+		_offset += n
+		nira_disk_seek(_handle as Int64, _offset as Int64, 0 as Int32)
+		return C.pointerToBytes(C.byteBufferToPointer(buf), n)
+	}
+
+	func writeSync(data [Byte]) Int! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var n = nira_disk_write(_handle as Int64, C.bytesToPointer(data), data.count as Int64)
+		if n < (0 as Int64) {
+			return IO.ioErrorFromCode("file writeSync failed", n as Int)
+		}
+		_offset += n as Int
+		return n as Int
+	}
+
+	func write(data [Byte]) Task<Int> {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed) as Error
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var writtenTotal = 0
+		while writtenTotal < data.count {
+			var remaining = data.count - writtenTotal
+			var buf = IO.sliceBufferAt(data, writtenTotal, remaining)
+			var fileOff = if _append: -1 else: _offset
+			var written = await AsyncIO.write(_handle, fileOff, buf, remaining)!
+			if written <= 0 {
+				return IOError("file write stalled", 0, IOErrorKind.unknown) as Error
+			}
+			writtenTotal += written
+			if !_append {
+				_offset += written
+			}
+		}
+		if !_append {
+			nira_disk_seek(_handle as Int64, _offset as Int64, 0 as Int32)
+		}
+		return writtenTotal
+	}
+
+	func tryWrite(data [Byte]) Int! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var n = IO.tryWriteHandle(_handle, data)!
+		_offset += n
+		return n
+	}
+
+	func tryWriteAll(data [Byte]) Int! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var n = IO.tryWriteAllHandle(_handle, data)!
+		_offset += n
+		return n
+	}
+
+	func readAtSync(offset Int, maxBytes Int = 4096) [Byte]! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var ptr = C.byteBufferToPointer(buf)
+		var n = nira_disk_pread(_handle as Int64, ptr, maxBytes as Int64, offset as Int64)
+		if n < (0 as Int64) {
+			return IO.ioErrorFromCode("file readAtSync failed", n as Int)
+		}
+		if n == (0 as Int64) {
+			return empty
+		}
+		return C.pointerToBytes(ptr, n as Int)
+	}
+
+	func readAt(offset Int, maxBytes Int = 4096) Task<[Byte]> {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed) as Error
+		}
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		var buf = ByteBuffer(maxBytes)
+		var n = await AsyncIO.read(_handle, offset, buf)!
+		if n <= 0 {
+			return empty
+		}
+		return C.pointerToBytes(C.byteBufferToPointer(buf), n)
+	}
+
+	func writeAtSync(offset Int, data [Byte]) Int! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var n = nira_disk_pwrite(_handle as Int64, C.bytesToPointer(data), data.count as Int64, offset as Int64)
+		if n < (0 as Int64) {
+			return IO.ioErrorFromCode("file writeAtSync failed", n as Int)
+		}
+		return n as Int
+	}
+
+	func writeAt(offset Int, data [Byte]) Task<Int> {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed) as Error
+		}
+		if data.count == 0 {
+			return 0
+		}
+		var writtenTotal = 0
+		while writtenTotal < data.count {
+			var remaining = data.count - writtenTotal
+			var buf = IO.sliceBufferAt(data, writtenTotal, remaining)
+			var written = await AsyncIO.write(_handle, offset + writtenTotal, buf, remaining)!
+			if written <= 0 {
+				return IOError("file writeAt stalled", 0, IOErrorKind.unknown) as Error
+			}
+			writtenTotal += written
+		}
+		return writtenTotal
+	}
+
+	func truncateSync(size Int) Bool! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var rc = nira_disk_truncate(_handle as Int64, size as Int64)
+		if rc < (0 as Int32) {
+			return IO.ioErrorFromCode("file truncate failed", rc as Int)
+		}
+		return true
+	}
+
+	func truncate(size Int) Task<Bool> {
+		var box = IOErrBox()
+		var ok = await Task<Bool>.detach(() -> {
+			return self.truncateSync(size) or {
+				box.set(error)
+				return false
+			}
+		})!
+		if box.hasError { return box.toError() }
+		return ok
+	}
+
+	func syncDataSync() Bool! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var rc = nira_disk_sync(_handle as Int64)
+		if rc < (0 as Int32) {
+			return IO.ioErrorFromCode("file sync failed", rc as Int)
+		}
+		return true
+	}
+
+	func syncData() Task<Bool> {
+		var box = IOErrBox()
+		var ok = await Task<Bool>.detach(() -> {
+			return self.syncDataSync() or {
+				box.set(error)
+				return false
+			}
+		})!
+		if box.hasError { return box.toError() }
+		return ok
+	}
+
+	func statSync() FileStat! {
+		if _handle < 0 {
+			return IOError("file is closed", 0, IOErrorKind.closed)
+		}
+		var sz Int64 = 0 as Int64
+		var kind Int32 = 0 as Int32
+		var mode Int32 = 0 as Int32
+		var mtime Int64 = 0 as Int64
+		var atime Int64 = 0 as Int64
+		var ctime Int64 = 0 as Int64
+		var rc = nira_disk_fstat(
+			_handle as Int64,
+			C.addressOf(sz),
+			C.addressOf(kind),
+			C.addressOf(mode),
+			C.addressOf(mtime),
+			C.addressOf(atime),
+			C.addressOf(ctime)
+		)
+		if rc < (0 as Int32) {
+			return IO.ioErrorFromCode("file stat failed", rc as Int)
+		}
+		return FileStat(
+			sz as Int,
+			kind == (1 as Int32),
+			kind == (2 as Int32),
+			kind == (3 as Int32),
+			mode as Int,
+			mtime as Int,
+			atime as Int,
+			ctime as Int
+		)
+	}
+}
+
+func openFileSync(path String, options FileOpenOptions = (:)) File! {
+	var flags = _flagsFromOptions(options)
+	var fd = nira_disk_open_file(C.stringToZPointer(path), flags)
+	if fd < (0 as Int64) {
+		return IO.ioErrorFromCode("failed to open file \{path}", fd as Int)
+	}
+	return File(fd as Int, options.append)
+}
+
+func openFile(path String, options FileOpenOptions = (:)) Task<File> {
+	var box = IOErrBox()
+	var f = await Task<File>.detach(() -> {
+		return Disk.openFileSync(path, options) or {
+			box.set(error)
+			return File(-1, false)
+		}
+	})!
+	if box.hasError { return box.toError() }
+	return f
+}
 
 func readFile(path String) Task<[Byte]> {
 	var handle = nira_disk_open_file(C.stringToZPointer(path), 1 as Int32) as Int
 	if handle < 0 {
-		return Error("failed to open path: \{path}")
+		return IO.ioErrorFromCode("failed to open path: \{path}", handle) as Error
 	}
 	var buffer = ByteBuffer(16 * 1024)
 	var out [Byte] = []
@@ -30,25 +406,26 @@ func readFile(path String) Task<[Byte]> {
 	return out
 }
 
-func _writeBufferAsync(path String, buffer ByteBuffer, count Int) Task<Bool> {
+func writeFile(path String, data [Byte]) Task<Bool> {
 	var handle = nira_disk_open_file(C.stringToZPointer(path), (2 | 4 | 16) as Int32) as Int
 	if handle < 0 {
-		return Error("failed to open for write: \{path}")
+		return IO.ioErrorFromCode("failed to open for write: \{path}", handle) as Error
 	}
-	if count == 0 {
+	if data.count == 0 {
 		nira_disk_close_file(handle as Int64)
 		return true
 	}
 	var offset = 0
-	while offset < count {
-		var remaining = count - offset
+	while offset < data.count {
+		var remaining = data.count - offset
+		var buffer = IO.sliceBufferAt(data, offset, remaining)
 		var written = await AsyncIO.write(handle, offset, buffer, remaining) or {
 			nira_disk_close_file(handle as Int64)
 			return error
 		}
 		if written <= 0 {
 			nira_disk_close_file(handle as Int64)
-			return Error("failed to write path: \{path}")
+			return IOError("failed to write path: \{path}", 0, IOErrorKind.unknown) as Error
 		}
 		offset += written
 	}
@@ -56,12 +433,159 @@ func _writeBufferAsync(path String, buffer ByteBuffer, count Int) Task<Bool> {
 	return true
 }
 
-func writeFile(path String, data [Byte]) Task<Bool> {
-	if data.count == 0 {
-		return await Disk._writeBufferAsync(path, ByteBuffer(1), 0)!
+func appendFileSync(path String, data [Byte]) Bool! {
+	var dataPtr = if data.count > 0: C.bytesToPointer(data) else: null
+	var rc = nira_disk_append_file(C.stringToZPointer(path), dataPtr, data.count as Int64)
+	if rc < (0 as Int32) {
+		return IO.ioErrorFromCode("appendFile failed for \{path}", rc as Int)
 	}
-	var buffer = C.pointerToByteBuffer(C.bytesToPointer(data), data.count)
-	return await Disk._writeBufferAsync(path, buffer, buffer.count)!
+	return true
+}
+
+func appendFile(path String, data [Byte]) Task<Bool> {
+	var box = IOErrBox()
+	var ok = await Task<Bool>.detach(() -> {
+		return Disk.appendFileSync(path, data) or {
+			box.set(error)
+			return false
+		}
+	})!
+	if box.hasError { return box.toError() }
+	return ok
+}
+
+func copyFileSync(src String, dst String) Bool! {
+	var rc = nira_disk_copy_file(C.stringToZPointer(src), C.stringToZPointer(dst))
+	if rc < (0 as Int32) {
+		return IO.ioErrorFromCode("copyFile failed", rc as Int)
+	}
+	return true
+}
+
+func copyFile(src String, dst String) Task<Bool> {
+	var box = IOErrBox()
+	var ok = await Task<Bool>.detach(() -> {
+		return Disk.copyFileSync(src, dst) or {
+			box.set(error)
+			return false
+		}
+	})!
+	if box.hasError { return box.toError() }
+	return ok
+}
+
+func statSync(path String) FileStat! {
+	var sz Int64 = 0 as Int64
+	var kind Int32 = 0 as Int32
+	var mode Int32 = 0 as Int32
+	var mtime Int64 = 0 as Int64
+	var atime Int64 = 0 as Int64
+	var ctime Int64 = 0 as Int64
+	var rc = nira_disk_stat(
+		C.stringToZPointer(path),
+		1 as Int32,
+		C.addressOf(sz),
+		C.addressOf(kind),
+		C.addressOf(mode),
+		C.addressOf(mtime),
+		C.addressOf(atime),
+		C.addressOf(ctime)
+	)
+	if rc < (0 as Int32) {
+		return IO.ioErrorFromCode("stat failed for \{path}", rc as Int)
+	}
+	return FileStat(
+		sz as Int,
+		kind == (1 as Int32),
+		kind == (2 as Int32),
+		kind == (3 as Int32),
+		mode as Int,
+		mtime as Int,
+		atime as Int,
+		ctime as Int
+	)
+}
+
+func lstatSync(path String) FileStat! {
+	var sz Int64 = 0 as Int64
+	var kind Int32 = 0 as Int32
+	var mode Int32 = 0 as Int32
+	var mtime Int64 = 0 as Int64
+	var atime Int64 = 0 as Int64
+	var ctime Int64 = 0 as Int64
+	var rc = nira_disk_stat(
+		C.stringToZPointer(path),
+		0 as Int32,
+		C.addressOf(sz),
+		C.addressOf(kind),
+		C.addressOf(mode),
+		C.addressOf(mtime),
+		C.addressOf(atime),
+		C.addressOf(ctime)
+	)
+	if rc < (0 as Int32) {
+		return IO.ioErrorFromCode("lstat failed for \{path}", rc as Int)
+	}
+	return FileStat(
+		sz as Int,
+		kind == (1 as Int32),
+		kind == (2 as Int32),
+		kind == (3 as Int32),
+		mode as Int,
+		mtime as Int,
+		atime as Int,
+		ctime as Int
+	)
+}
+
+func stat(path String) Task<FileStat> {
+	var box = IOErrBox()
+	var res = await Task<FileStat>.detach(() -> {
+		return Disk.statSync(path) or {
+			box.set(error)
+			return FileStat()
+		}
+	})!
+	if box.hasError { return box.toError() }
+	return res
+}
+
+func symlinkSync(target String, linkPath String) Bool! {
+	var rc = nira_disk_symlink(C.stringToZPointer(target), C.stringToZPointer(linkPath))
+	if rc < (0 as Int32) {
+		return IO.ioErrorFromCode("symlink failed", rc as Int)
+	}
+	return true
+}
+
+func readLinkSync(path String) String! {
+	var buf = ByteBuffer(4096)
+	var ptr = C.byteBufferToPointer(buf)
+	var n = nira_disk_readlink(C.stringToZPointer(path), ptr, 4096 as Int32)
+	if n < (0 as Int32) {
+		return IO.ioErrorFromCode("readLink failed for \{path}", n as Int)
+	}
+	return C.pointerToString(ptr, n as Int)
+}
+
+func realPathSync(path String) String! {
+	var buf = ByteBuffer(4096)
+	var ptr = C.byteBufferToPointer(buf)
+	var n = nira_disk_realpath(C.stringToZPointer(path), ptr, 4096 as Int32)
+	if n < (0 as Int32) {
+		return IO.ioErrorFromCode("realPath failed for \{path}", n as Int)
+	}
+	return C.pointerToString(ptr, n as Int)
+}
+
+func tempDir() String {
+	var buf = ByteBuffer(4096)
+	var ptr = C.byteBufferToPointer(buf)
+	var n = nira_disk_temp_dir(ptr, 4096 as Int32)
+	if n <= (0 as Int32) {
+		return "/tmp"
+	}
+	return C.pointerToString(ptr, n as Int)
 }
 
 func removeFile(path String) Task<Bool> {

@@ -5,8 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char nira_regex_err_buf[512];
-static int64_t nira_regex_err_offset = -1;
+#if defined(__TINYC__)
+#define NIRA_REGEX_TLS
+#elif defined(_MSC_VER)
+#define NIRA_REGEX_TLS __declspec(thread)
+#else
+#define NIRA_REGEX_TLS _Thread_local
+#endif
+
+static NIRA_REGEX_TLS char nira_regex_err_buf[512];
+static NIRA_REGEX_TLS int64_t nira_regex_err_offset = -1;
 
 uint8_t *nira_regex_last_error(void) {
 	return (uint8_t *)nira_regex_err_buf;

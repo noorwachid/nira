@@ -380,6 +380,11 @@ class NodeWriter {
 		} else if node is InterfaceDecl {
 			beginNode(node)
 			fieldStr("name", node.name)
+			if node.parents.count > 0 {
+				var pNodes [Node] = []
+				for p in node.parents { pNodes.append(p) }
+				fieldNodes("parents", pNodes)
+			}
 			emitList(node.members)
 			endNode()
 		} else if node is EnumDecl {
@@ -712,5 +717,5 @@ class NodeWriter {
 func writeNode(node Node?) {
 	var printer = NodeWriter()
 	printer.render(node)
-	IO.writeSync(C.pointerToBytes(C.stringToPointer(printer.buf), printer.buf.count))
+	var _ = IO.write(printer.buf.toBytes()).value or { 0 }
 }

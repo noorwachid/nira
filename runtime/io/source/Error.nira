@@ -1,0 +1,89 @@
+enum IOErrorKind {
+	unknown = 0,
+	notFound = 1,
+	permissionDenied = 2,
+	alreadyExists = 3,
+	invalidInput = 4,
+	brokenPipe = 5,
+	wouldBlock = 6,
+	interrupted = 7,
+	timedOut = 8,
+	connectionRefused = 9,
+	connectionReset = 10,
+	addressInUse = 11,
+	addressNotAvailable = 12,
+	notConnected = 13,
+	eof = 14,
+	closed = 15,
+	unsupported = 16,
+}
+
+class IOError: Error {
+	var code Int
+	var kind IOErrorKind
+
+	create(message String, code Int = 0, kind IOErrorKind = IOErrorKind.unknown) {
+		self.message = message
+		self.code = code
+		self.kind = kind
+	}
+}
+
+func errorKindFromCode(code Int) IOErrorKind {
+	var k = nira_io_error_kind(code as Int32) as Int
+	if k == 1 { return IOErrorKind.notFound }
+	if k == 2 { return IOErrorKind.permissionDenied }
+	if k == 3 { return IOErrorKind.alreadyExists }
+	if k == 4 { return IOErrorKind.invalidInput }
+	if k == 5 { return IOErrorKind.brokenPipe }
+	if k == 6 { return IOErrorKind.wouldBlock }
+	if k == 7 { return IOErrorKind.interrupted }
+	if k == 8 { return IOErrorKind.timedOut }
+	if k == 9 { return IOErrorKind.connectionRefused }
+	if k == 10 { return IOErrorKind.connectionReset }
+	if k == 11 { return IOErrorKind.addressInUse }
+	if k == 12 { return IOErrorKind.addressNotAvailable }
+	if k == 13 { return IOErrorKind.notConnected }
+	if k == 14 { return IOErrorKind.eof }
+	if k == 15 { return IOErrorKind.closed }
+	if k == 16 { return IOErrorKind.unsupported }
+	return IOErrorKind.unknown
+}
+
+func ioErrorFromCode(prefix String, code Int) IOError {
+	var absCode = if code < 0: -code else: code
+	var msg = C.zPointerToString(nira_io_strerror(absCode as Int32))
+	var kind = errorKindFromCode(absCode)
+	if msg.count == 0 {
+		return IOError("\{prefix} (errno \{absCode})", absCode, kind)
+	}
+	return IOError("\{prefix}: \{msg}", absCode, kind)
+}
+
+class IOErrBox {
+	var hasError Bool
+	var message String
+	var code Int
+	var kind IOErrorKind
+
+	create() {
+		self.hasError = false
+		self.message = ""
+		self.code = 0
+		self.kind = IOErrorKind.unknown
+	}
+
+	func set(err Error) {
+		self.hasError = true
+		self.message = err.message
+		if err is IOError {
+			var ioErr = err as IOError
+			self.code = ioErr.code
+			self.kind = ioErr.kind
+		}
+	}
+
+	func toError() Error {
+		return IOError(message, code, kind)
+	}
+}

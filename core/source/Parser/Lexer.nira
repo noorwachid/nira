@@ -711,10 +711,6 @@ class Lexer {
 		columnMarked = column
 	}
 
-	func isSymbol(c Byte) Bool {
-		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c == '_')
-	}
-
 	func isDigit(c Byte) Bool {
 		return c >= '0' && c <= '9'
 	}

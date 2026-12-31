@@ -8,7 +8,7 @@ class WindowsCompiler: Compiler {
 	func _findExecutableInPath(name String) String {
 		var exeName = if name.endsWith(".exe"): name else: "\{name}.exe"
 		var pathEnv = IO.getEnv("PATH")
-		if pathEnv.count > 0 {
+		if pathEnv != null && pathEnv.count > 0 {
 			var start = 0
 			while start <= pathEnv.count {
 				var sep = start

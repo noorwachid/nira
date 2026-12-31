@@ -44,6 +44,52 @@ func testSignalOnCallback() Task<Bool> {
 	return true
 }
 
+func testMultiWatcherAndOnce() Task<Bool> {
+	assertTrue(IO.signalNumber(KernelSignal.winch) > 0, "SIGWINCH code positive")
+	assertTrue(IO.signalNumber(KernelSignal.kill) > 0, "SIGKILL code positive")
+
+	var s1 = Signal(KernelSignal.user1)
+	var s2 = Signal(KernelSignal.user1)
+	var c1 = 0
+	var c2 = 0
+
+	s1.on(code -> {
+		c1 += 1
+	})
+	s2.onOnce(code -> {
+		c2 += 1
+	})
+	assertTrue(s1.isActive && s2.isActive, "both watchers active")
+	TaskScheduler.step()
+	assertTrue(s1.raise(), "raise SIGUSR1 #1")
+
+	var ticks = 0
+	while (c1 < 1 || c2 < 1) && ticks < 2000 {
+		TaskScheduler.step()
+		if c1 < 1 || c2 < 1 { Task.sleep(1) }
+		ticks += 1
+	}
+	assertEqInt(c1, 1, "watcher 1 received #1")
+	assertEqInt(c2, 1, "onOnce watcher 2 received #1")
+
+	# Stopping watcher 2 must NOT tear down watcher 1
+	s2.stop()
+	assertFalse(s2.isActive, "watcher 2 stopped")
+	assertTrue(s1.isActive, "watcher 1 still active")
+
+	assertTrue(s1.raise(), "raise SIGUSR1 #2")
+	ticks = 0
+	while c1 < 2 && ticks < 2000 {
+		TaskScheduler.step()
+		if c1 < 2 { Task.sleep(1) }
+		ticks += 1
+	}
+	assertEqInt(c1, 2, "watcher 1 still received #2 after watcher 2 stopped")
+	assertEqInt(c2, 1, "watcher 2 did not receive #2")
+	s1.stop()
+	return true
+}
+
 func main() {
 	var ok1 = await testSignalWait() or {
 		fail("testSignalWait: \{error.message}")
@@ -56,6 +102,12 @@ func main() {
 		return
 	}
 	assertTrue(ok2, "testSignalOnCallback")
+
+	var ok3 = await testMultiWatcherAndOnce() or {
+		fail("testMultiWatcherAndOnce: \{error.message}")
+		return
+	}
+	assertTrue(ok3, "testMultiWatcherAndOnce")
 }
 
 main()

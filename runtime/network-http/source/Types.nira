@@ -340,4 +340,6 @@ typealias FetchOptions = (
 	insecureTls Bool = false,
 	caFile String = "",
 	timeoutMs Int = 30000,
+	maxRedirects Int = 5,
+	noRedirects Bool = false,
 )

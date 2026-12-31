@@ -1,5 +1,9 @@
 import TestSuite
 
+interface Closable {
+	func close() Bool
+}
+
 interface Readable {
 	func read() String
 }
@@ -8,11 +12,20 @@ interface Writeable {
 	func write(msg String) Int
 }
 
-class Console: Readable, Writeable {
+interface Duplex: Readable, Writeable, Closable {
+}
+
+interface NamedDuplex: Duplex {
+	func name() String
+}
+
+class Console: NamedDuplex {
 	var last String
+	var closed Bool
 
 	create() {
 		self.last = ""
+		self.closed = false
 	}
 
 	func read() String {
@@ -22,6 +35,15 @@ class Console: Readable, Writeable {
 	func write(msg String) Int {
 		self.last = msg
 		return msg.count
+	}
+
+	func close() Bool {
+		self.closed = true
+		return true
+	}
+
+	func name() String {
+		return "console"
 	}
 }
 
@@ -33,10 +55,38 @@ func doWrite(writeable Writeable, msg String) Int {
 	return writeable.write(msg)
 }
 
+func doClose(closable Closable) Bool {
+	return closable.close()
+}
+
+func doDuplex(duplex Duplex, msg String) String {
+	var n = duplex.write(msg)
+	var r1 = duplex.read()
+	var n2 = doWrite(duplex, "up:\{msg}")
+	var r2 = doRead(duplex)
+	var c = doClose(duplex)
+	if !c || n != msg.count || n2 != msg.count + 3 {
+		return "fail"
+	}
+	return "\{r1}|\{r2}"
+}
+
+func doNamed(nd NamedDuplex) String {
+	var dup Duplex = nd
+	return "\{nd.name()}:\{doDuplex(dup, "hi")}"
+}
+
 func main() {
 	var console = Console()
 	assertEqInt(doWrite(console, "ok"), 2, "interface write")
 	assertEqString(doRead(console), "read:ok", "interface read")
+	assertEqString(doDuplex(console, "abc"), "read:abc|read:up:abc", "duplex composed interface + upcast")
+	assertEqBool(console.closed, true, "duplex close propagated")
+
+	var console2 = Console()
+	assertEqString(doNamed(console2), "console:read:hi|read:up:hi", "transitive interface inheritance")
+	var r Readable = console2 as Readable
+	assertEqString(r.read(), "read:up:hi", "explicit interface cast")
 }
 
 main()

@@ -2,7 +2,7 @@ import IO
 
 func fail(msg String) {
 	var errMsg = "ASSERTION FAILED: \{msg}\n"
-	IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(errMsg), errMsg.count))
+	var _ = IO.writeError(errMsg.toBytes()).value or { 0 }
 	IO.exit(1)
 }
 

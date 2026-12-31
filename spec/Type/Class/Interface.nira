@@ -6,7 +6,10 @@ interface Writeable {
 	func write()
 }
 
-class Console: Readable, Writeable {
+interface Duplex: Readable, Writeable {
+}
+
+class Console: Duplex {
 	create () {
 	}
 	func read() {
@@ -25,6 +28,13 @@ func read(readable Readable) {
 
 func write(writeable Writeable) {
 	writeable.write()
+}
+
+func useDuplex(duplex Duplex) {
+	duplex.read()
+	duplex.write()
+	read(duplex)
+	write(duplex)
 }
 
 # under the hood, Any is 2 WORD

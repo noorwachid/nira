@@ -1,20 +1,32 @@
 enum KernelSignal {
-	interrupt,
-	terminate,
-	hangup,
-	quit,
-	user1,
-	user2,
-	child,
-	pipe,
-	alarm,
+	interrupt = 0,
+	terminate = 1,
+	hangup = 2,
+	quit = 3,
+	kill = 4,
+	abort = 5,
+	stop = 6,
+	cont = 7,
+	user1 = 8,
+	user2 = 9,
+	child = 10,
+	pipe = 11,
+	alarm = 12,
+	winch = 13,
+	breakSignal = 14,
+}
+
+func signalNumber(kind KernelSignal) Int {
+	return nira_signal_number(kind as Int as Int32) as Int
 }
 
 class Signal {
 	var _kind KernelSignal
 	var _code Int
 	var _watching Bool
+	var _watcherId Int
 	var _watchTask Task<Void>?
+	var _ioTask Task<Int>?
 
 	var code Int {
 		get { return _code }
@@ -24,25 +36,47 @@ class Signal {
 		get { return _kind }
 	}
 
+	var isActive Bool {
+		get { return _watching }
+	}
+
 	create(kind KernelSignal) {
 		self._kind = kind
 		self._code = nira_signal_number(kind as Int as Int32) as Int
 		self._watching = false
+		self._watcherId = -1
 		self._watchTask = null
+		self._ioTask = null
 	}
 
-	func _watchLoop(callback (Int) -> Task<Void>) Task<Void> {
-		var fd = nira_signal_watch(_code as Int32) as Int
+	create FromCode(code Int) {
+		self._kind = KernelSignal.interrupt
+		self._code = code
+		self._watching = false
+		self._watcherId = -1
+		self._watchTask = null
+		self._ioTask = null
+	}
+
+	func _watchLoop(callback (Int) -> Task<Void>, once Bool) Task<Void> {
+		var wid Int32 = -1 as Int32
+		var fd = nira_signal_watch(_code as Int32, C.addressOf(wid)) as Int
 		if fd < 0 {
 			_watching = false
+			_watcherId = -1
 			_watchTask = null
 			return
 		}
+		_watcherId = wid as Int
 		var buf = ByteBuffer(16)
 		while _watching {
-			var n = await AsyncIO.read(fd, -1, buf) or {
+			var ioT = AsyncIO.read(fd, -1, buf)
+			_ioTask = ioT
+			var n = await ioT or {
+				_ioTask = null
 				break
 			}
+			_ioTask = null
 			if !_watching || n <= 0 {
 				break
 			}
@@ -51,11 +85,20 @@ class Signal {
 			while bi < bytes.count {
 				if !_watching { break }
 				await callback(bytes[bi] as Int) or { }
+				if once {
+					_watching = false
+					break
+				}
 				bi += 1
 			}
 		}
+		var closeWid = _watcherId
+		_watcherId = -1
 		_watching = false
 		_watchTask = null
+		if closeWid >= 0 {
+			nira_signal_unwatch(closeWid as Int32)
+		}
 	}
 
 	func on(callback (Int) -> Task<Void>) {
@@ -63,21 +106,34 @@ class Signal {
 			return
 		}
 		_watching = true
-		_watchTask = _watchLoop(callback)
+		_watchTask = _watchLoop(callback, false)
+	}
+
+	func onOnce(callback (Int) -> Task<Void>) {
+		if _watching || _code <= 0 {
+			return
+		}
+		_watching = true
+		_watchTask = _watchLoop(callback, true)
 	}
 
 	func wait() Task<Int> {
 		if _code <= 0 {
-			return Error("invalid signal")
+			return IOError("invalid signal", 0, IOErrorKind.invalidInput) as Error
 		}
-		var fd = nira_signal_watch(_code as Int32) as Int
+		var wid Int32 = -1 as Int32
+		var fd = nira_signal_watch(_code as Int32, C.addressOf(wid)) as Int
 		if fd < 0 {
-			return IO.ioErrorFromCode("signal watch failed", fd)
+			return IO.ioErrorFromCode("signal watch failed", fd) as Error
 		}
 		var buf = ByteBuffer(16)
-		var n = await AsyncIO.read(fd, -1, buf)!
+		var n = await AsyncIO.read(fd, -1, buf) or {
+			nira_signal_unwatch(wid)
+			return error
+		}
+		nira_signal_unwatch(wid)
 		if n <= 0 {
-			return Error("signal watch closed")
+			return IOError("signal watch closed", 0, IOErrorKind.closed) as Error
 		}
 		var bytes = C.pointerToBytes(C.byteBufferToPointer(buf), n)
 		return bytes[0] as Int
@@ -85,12 +141,18 @@ class Signal {
 
 	func stop() {
 		_watching = false
+		if _ioTask != null {
+			TaskScheduler.cancel(_ioTask)
+			_ioTask = null
+		}
 		if _watchTask != null {
 			TaskScheduler.cancel(_watchTask)
 			_watchTask = null
 		}
-		if _code > 0 {
-			nira_signal_unwatch(_code as Int32)
+		if _watcherId >= 0 {
+			var wid = _watcherId
+			_watcherId = -1
+			nira_signal_unwatch(wid as Int32)
 		}
 	}
 

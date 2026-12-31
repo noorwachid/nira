@@ -8,11 +8,14 @@
 
 	sources: [
 		"source/Binding.nira",
+		"source/Error.nira",
+		"source/Interface.nira",
+		"source/Buffer.nira",
 		"source/Stream.nira",
+		"source/Pipe.nira",
+		"source/Tty.nira",
 		"source/Stdio.nira",
-		"source/StdioSync.nira",
 		"source/Stderr.nira",
-		"source/StderrSync.nira",
 		"source/Process.nira",
 		"source/Signal.nira",
 	],

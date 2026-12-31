@@ -793,6 +793,7 @@ class InterfaceDecl: Node {
 	var name String
 	var typeParams [String]
 	var modulePath [String]
+	var parents [TypeLiteral]
 	var members [Node]
 
 	create(
@@ -803,6 +804,7 @@ class InterfaceDecl: Node {
 	) {
 		base(range)
 		self.modulePath = []
+		self.parents = []
 		self.name = name
 		self.typeParams = typeParams
 		self.members = members

@@ -160,6 +160,7 @@ class _CGen {
 	var interfaceOrder [String]
 	var emittedAnyTypes [String: Bool]
 	var emittedUnionHelpers [String: Bool]
+	var emittedIfaceUpcasts [String: Bool]
 
 	var typeProtos _StringBuf
 	var typeHelpers _StringBuf
@@ -303,6 +304,7 @@ class _CGen {
 		self.interfaceOrder = []
 		self.emittedAnyTypes = [:]
 		self.emittedUnionHelpers = [:]
+		self.emittedIfaceUpcasts = [:]
 		self.typeProtos = _StringBuf()
 		self.typeHelpers = _StringBuf()
 		self.extraProtos = _StringBuf()
@@ -687,10 +689,6 @@ class _CGen {
 		if t is ParenType { return unwrapUnionType(t.inner) }
 		if t is UnionType { return t as UnionType }
 		return null
-	}
-
-	func isUnionType(t Type?) Bool {
-		return unwrapUnionType(t) != null
 	}
 
 	func isClassSubclassMangled(childM String, baseM String) Bool {
@@ -1638,27 +1636,92 @@ class _CGen {
 		extraHelpers.append("};\n\n")
 	}
 
+	func collectAllInterfaceParents(im String) [String] {
+		var result [String] = []
+		if !interfaceTable.has(im) { return result }
+		var visited [String: Bool] = [:]
+		visited[im] = true
+		var queue [String] = [im]
+		var qi = 0
+		while qi < queue.count {
+			var cur = queue[qi]
+			qi += 1
+			if !interfaceTable.has(cur) { continue }
+			var ie = interfaceTable[cur]
+			var idl = ie.decl as InterfaceDecl
+			for p in idl.parents {
+				var pm = resolveInterfaceMangledFromType(p.type, ie.modulePath)
+				if pm.count > 0 && interfaceTable.has(pm) && !visited.has(pm) {
+					visited[pm] = true
+					result.append(pm)
+					queue.append(pm)
+				}
+			}
+		}
+		return result
+	}
+
+	func collectAllInterfaceMethods(im String) [FuncDecl] {
+		var result [FuncDecl] = []
+		if !interfaceTable.has(im) { return result }
+		var seenMethods [String: Bool] = [:]
+		var visitedIfaces [String: Bool] = [:]
+		var queue [String] = [im]
+		var qi = 0
+		while qi < queue.count {
+			var cur = queue[qi]
+			qi += 1
+			if visitedIfaces.has(cur) || !interfaceTable.has(cur) { continue }
+			visitedIfaces[cur] = true
+			var ie = interfaceTable[cur]
+			var idl = ie.decl as InterfaceDecl
+			for mem in idl.members {
+				if mem is FuncDecl {
+					if !seenMethods.has(mem.name) {
+						seenMethods[mem.name] = true
+						result.append(mem)
+					}
+				}
+			}
+			for p in idl.parents {
+				var pm = resolveInterfaceMangledFromType(p.type, ie.modulePath)
+				if pm.count > 0 && interfaceTable.has(pm) && !visitedIfaces.has(pm) {
+					queue.append(pm)
+				}
+			}
+		}
+		return result
+	}
+
 	func ensureIfaceVtable(cm String, im String) {
 		var key = "\{cm}_\{im}"
 		if emittedIfaceVtables.has(key) { return }
 		emittedIfaceVtables[key] = true
 		if !interfaceTable.has(im) { return }
-		var idl = interfaceTable[im].decl as InterfaceDecl
+		var parents = collectAllInterfaceParents(im)
+		for pm in parents {
+			ensureIfaceVtable(cm, pm)
+		}
+		var methods = collectAllInterfaceMethods(im)
 		var vtName = "Nri_\{im}VTable"
 		extraProtos.append("static const \{vtName} NryIfaceVt_\{cm}_\{im};\n")
 		extraHelpers.append("static const \{vtName} NryIfaceVt_\{cm}_\{im} = {\n")
-		for mem in idl.members {
-			if mem is FuncDecl {
-				var defM = findMethodOwnerInChain(cm, mem.name)
-				if defM.count == 0 { defM = cm }
-				var retC = buildFuncReturnCType(mem)
-				extraHelpers.append("    .\{mem.name} = (\{retC} (*)(void*")
-				for p in mem.params {
-					var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
-					extraHelpers.append(", \{cType(pt)}")
-				}
-				extraHelpers.append("))Nrm\{innerDeclName(defM)}_\{mem.name},\n")
+		for mem in methods {
+			var defM = findMethodOwnerInChain(cm, mem.name)
+			if defM.count == 0 { defM = cm }
+			var retC = buildFuncReturnCType(mem)
+			extraHelpers.append("    .\{mem.name} = (\{retC} (*)(void*")
+			for p in mem.params {
+				var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+				extraHelpers.append(", \{cType(pt)}")
 			}
+			extraHelpers.append("))Nrm\{innerDeclName(defM)}_\{mem.name},\n")
+		}
+		for pm in parents {
+			extraHelpers.append("    ._super_\{pm} = &NryIfaceVt_\{cm}_\{pm},\n")
+		}
+		if methods.count == 0 && parents.count == 0 {
+			extraHelpers.append("    ._unused = 0,\n")
 		}
 		extraHelpers.append("};\n\n")
 	}
@@ -1907,6 +1970,19 @@ class _CGen {
 			var mMod = mangleSymbol(contextMod, sym)
 			if structTable.has(mMod) { return mMod }
 			return mangleSymbol([], sym)
+		}
+		return "Nr\{encodeTypeInner(t)}"
+	}
+
+	func resolveInterfaceMangledFromType(t Type?, contextMod [String]) String {
+		if t == null { return "" }
+		if t is UnitType {
+			var sym = t.symbol
+			var mMod = mangleSymbol(contextMod, sym)
+			if interfaceTable.has(mMod) { return mMod }
+			var mRoot = mangleSymbol([], sym)
+			if interfaceTable.has(mRoot) { return mRoot }
+			return mRoot
 		}
 		return "Nr\{encodeTypeInner(t)}"
 	}
@@ -2446,14 +2522,19 @@ class _CGen {
 						}
 					}
 				} else if interfaceTable.has(cur) {
-					var idl = interfaceTable[cur].decl as InterfaceDecl
-					for mem in idl.members {
-						if mem is FuncDecl {
-							queue = _markReachableType(getFuncReturnType(mem), reached, queue)
-							for p in mem.params {
-								var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
-								queue = _markReachableType(pt, reached, queue)
-							}
+					var ie = interfaceTable[cur]
+					var idl = ie.decl as InterfaceDecl
+					for p in idl.parents {
+						var pm = resolveInterfaceMangledFromType(p.type, ie.modulePath)
+						if pm.count > 0 && interfaceTable.has(pm) {
+							queue = _markReachableMangled(pm, reached, queue)
+						}
+					}
+					for mem in collectAllInterfaceMethods(cur) {
+						queue = _markReachableType(getFuncReturnType(mem), reached, queue)
+						for p in mem.params {
+							var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+							queue = _markReachableType(pt, reached, queue)
 						}
 					}
 				} else if unionTable.has(cur) {
@@ -2606,49 +2687,55 @@ class _CGen {
 		# 3b. Interface structs, vtable structs, and dispatch helpers
 		for m in interfaceOrder {
 			if splitPrune && !reached.has(m) { continue }
-			var ie = interfaceTable[m]
-			var idl = ie.decl as InterfaceDecl
-			var inner = innerDeclName(m)
 			var vtName = "Nri_\{m}VTable"
 			outTypes.append("typedef struct \{vtName} \{vtName};\n")
 			outTypes.append("typedef struct \{m} \{m};\n")
+		}
+		for m in interfaceOrder {
+			if splitPrune && !reached.has(m) { continue }
+			var inner = innerDeclName(m)
+			var vtName = "Nri_\{m}VTable"
+			var methods = collectAllInterfaceMethods(m)
+			var parents = collectAllInterfaceParents(m)
 			outTypes.append("struct \{vtName} {\n")
-			for mem in idl.members {
-				if mem is FuncDecl {
-					var retC = buildFuncReturnCType(mem)
-					outTypes.append("    \{retC} (*\{mem.name})(void*")
-					for p in mem.params {
-						var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
-						outTypes.append(", \{cType(pt)}")
-					}
-					outTypes.append(");\n")
+			for mem in methods {
+				var retC = buildFuncReturnCType(mem)
+				outTypes.append("    \{retC} (*\{mem.name})(void*")
+				for p in mem.params {
+					var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+					outTypes.append(", \{cType(pt)}")
 				}
+				outTypes.append(");\n")
+			}
+			for pm in parents {
+				outTypes.append("    const Nri_\{pm}VTable* _super_\{pm};\n")
+			}
+			if methods.count == 0 && parents.count == 0 {
+				outTypes.append("    int _unused;\n")
 			}
 			outTypes.append("};\n")
 			outTypes.append("struct \{m} {\n    void* self;\n    const \{vtName}* vtable;\n};\n\n")
 			typeHelpers.append("static inline \{m} Nrra\{inner}(\{m} v) {\n    NrxRetain(v.self);\n    return v;\n}\n")
-			for mem in idl.members {
-				if mem is FuncDecl {
-					var retC = buildFuncReturnCType(mem)
-					var isV = retC == "void"
-					var fnName = "Nrm\{inner}_\{mem.name}"
-					typeHelpers.append("static inline \{retC} \{fnName}(\{m} _iface")
-					var idx = 0
-					for p in mem.params {
-						var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
-						typeHelpers.append(", \{cDeclVar(pt, "_a\{idx}")}")
-						idx += 1
-					}
-					typeHelpers.append(") {\n    ")
-					if !isV { typeHelpers.append("return ") }
-					typeHelpers.append("_iface.vtable->\{mem.name}(_iface.self")
-					var j = 0
-					while j < mem.params.count {
-						typeHelpers.append(", _a\{j}")
-						j += 1
-					}
-					typeHelpers.append(");\n}\n")
+			for mem in methods {
+				var retC = buildFuncReturnCType(mem)
+				var isV = retC == "void"
+				var fnName = "Nrm\{inner}_\{mem.name}"
+				typeHelpers.append("static inline \{retC} \{fnName}(\{m} _iface")
+				var idx = 0
+				for p in mem.params {
+					var pt Type? = if p.typeLiteral != null: p.typeLiteral.type else: null
+					typeHelpers.append(", \{cDeclVar(pt, "_a\{idx}")}")
+					idx += 1
 				}
+				typeHelpers.append(") {\n    ")
+				if !isV { typeHelpers.append("return ") }
+				typeHelpers.append("_iface.vtable->\{mem.name}(_iface.self")
+				var j = 0
+				while j < mem.params.count {
+					typeHelpers.append(", _a\{j}")
+					j += 1
+				}
+				typeHelpers.append(");\n}\n")
 			}
 		}
 
@@ -5017,6 +5104,8 @@ class _CGen {
 		if classTable.has(cm) { return cm }
 		var sm = resolveStructMangledFromType(t, curModulePath)
 		if structTable.has(sm) { return sm }
+		var im = resolveInterfaceMangledFromType(t, curModulePath)
+		if interfaceTable.has(im) { return im }
 		return cm
 	}
 
@@ -5325,11 +5414,24 @@ class _CGen {
 			}
 			return "\{hName}(\{valExpr})"
 		}
-		if isInterfaceType(targetType) && valNode.type != null && !isInterfaceType(valNode.type) {
-			var im = resolveOwnerMangled(targetType)
-			var cm = resolveClassMangledFromType(valNode.type, curModulePath)
-			ensureIfaceVtable(cm, im)
-			return "((\{im}){ .self = (void*)(\{valExpr}), .vtable = &NryIfaceVt_\{cm}_\{im} })"
+		if isInterfaceType(targetType) && valNode.type != null {
+			var targetIm = resolveOwnerMangled(targetType)
+			if !isInterfaceType(valNode.type) {
+				var cm = resolveClassMangledFromType(valNode.type, curModulePath)
+				ensureIfaceVtable(cm, targetIm)
+				return "((\{targetIm}){ .self = (void*)(\{valExpr}), .vtable = &NryIfaceVt_\{cm}_\{targetIm} })"
+			} else {
+				var valIm = resolveOwnerMangled(valNode.type)
+				if targetIm != valIm && targetIm.count > 0 && valIm.count > 0 {
+					var upName = "NryIfaceUp_\{valIm}_\{targetIm}"
+					if !emittedIfaceUpcasts.has(upName) {
+						emittedIfaceUpcasts[upName] = true
+						extraProtos.append("static inline \{targetIm} \{upName}(\{valIm} v);\n")
+						extraHelpers.append("static inline \{targetIm} \{upName}(\{valIm} v) {\n    return (\{targetIm}){ .self = v.self, .vtable = v.vtable ? v.vtable->_super_\{targetIm} : NULL };\n}\n\n")
+					}
+					return "\{upName}(\{valExpr})"
+				}
+			}
 		}
 		if targetType is OptionalType && !isStrongRefType((targetType as OptionalType).inner) {
 			if valNode.type == null || !(valNode.type is OptionalType) {
@@ -5661,6 +5763,9 @@ class _CGen {
 			}
 			if dstU != null && expr.expr.type != null {
 				return wrapAssignValue(dstU, expr.expr, emitExpr(expr.expr))
+			}
+			if isInterfaceType(expr.type) && expr.expr.type != null {
+				return wrapAssignValue(expr.type, expr.expr, emitExpr(expr.expr))
 			}
 			if expr.type != null {
 				var fpCast = cFuncPtrCastType(expr.type)
@@ -7526,7 +7631,17 @@ class _CGen {
 			var ownerM = resolveOwnerMangled(tt)
 			if interfaceTable.has(ownerM) {
 				var fnName = "Nrm\{innerDeclName(ownerM)}_\{baseCallee.member}"
-				return "\{fnName}(\{emitExpr(baseCallee.target)}\{emitCallArgsList(c.args, true)})"
+				var imethods = collectAllInterfaceMethods(ownerM)
+				var ips [FuncParam] = []
+				var hasIps = false
+				for im in imethods {
+					if im.name == baseCallee.member {
+						ips = im.params
+						hasIps = true
+						break
+					}
+				}
+				return "\{fnName}(\{emitExpr(baseCallee.target)}\{emitCallArgsList(c.args, true, ips, hasIps)})"
 			}
 			if classTable.has(ownerM) {
 				var isBaseCall = baseCallee.target is ID && baseCallee.target.symbol == "base"

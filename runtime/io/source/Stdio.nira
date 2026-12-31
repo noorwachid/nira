@@ -1,5 +1,39 @@
+func stdin() Stream {
+	return Stream(nira_io_stdin_handle() as Int, false)
+}
+
+func stdout() Stream {
+	return Stream(nira_io_stdout_handle() as Int, false)
+}
+
+func stderr() Stream {
+	return Stream(nira_io_stderr_handle() as Int, false)
+}
+
+func isStdinTty() Bool {
+	return isTty(nira_io_stdin_handle() as Int)
+}
+
+func isStdoutTty() Bool {
+	return isTty(nira_io_stdout_handle() as Int)
+}
+
+func isStderrTty() Bool {
+	return isTty(nira_io_stderr_handle() as Int)
+}
+
 func read(maxBytes Int = 4096) Task<[Byte]> {
 	return await IO.readHandle(nira_io_stdin_handle() as Int, maxBytes)!
+}
+
+func readLine(maxBytes Int = 65536) Task<[Byte]> {
+	var sin = IO.stdin()
+	return await IO.readLineFrom(sin, maxBytes)!
+}
+
+func readExact(count Int) Task<[Byte]> {
+	var sin = IO.stdin()
+	return await IO.readExactFrom(sin, count)!
 }
 
 func _stdinReadLoop(callback ([Byte]) -> Task<Void>, maxBytes Int) Task<Void> {
@@ -29,4 +63,12 @@ func stopRead() {
 
 func write(data [Byte]) Task<Int> {
 	return await IO.writeHandle(nira_io_stdout_handle() as Int, data)!
+}
+
+func tryWrite(data [Byte]) Int! {
+	return IO.tryWriteHandle(nira_io_stdout_handle() as Int, data)!
+}
+
+func tryWriteAll(data [Byte]) Int! {
+	return IO.tryWriteAllHandle(nira_io_stdout_handle() as Int, data)!
 }

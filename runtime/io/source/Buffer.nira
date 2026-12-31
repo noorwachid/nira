@@ -1,0 +1,142 @@
+class BufferedReader: Readable {
+	var _reader Readable
+	var _chunkSize Int
+	var _buf [Byte]
+	var _pos Int
+
+	create(reader Readable, bufferSize Int = 4096) {
+		self._reader = reader
+		self._chunkSize = if bufferSize > 0: bufferSize else: 4096
+		self._buf = []
+		self._pos = 0
+	}
+
+	var bufferedCount Int {
+		get { return _buf.count - _pos }
+	}
+
+	func _compactIfEmpty() {
+		if _pos >= _buf.count {
+			_buf = []
+			_pos = 0
+		}
+	}
+
+	func _fill() Task<Int> {
+		_compactIfEmpty()
+		var chunk = await _reader.read(_chunkSize)!
+		if chunk.count == 0 {
+			return 0
+		}
+		if _buf.count == 0 {
+			_buf = chunk
+			_pos = 0
+		} else {
+			var i = 0
+			while i < chunk.count {
+				_buf.append(chunk[i])
+				i += 1
+			}
+		}
+		return chunk.count
+	}
+
+	func read(maxBytes Int = 4096) Task<[Byte]> {
+		var empty [Byte] = []
+		if maxBytes <= 0 {
+			return empty
+		}
+		if _pos >= _buf.count {
+			var got = await _fill()!
+			if got == 0 {
+				return empty
+			}
+		}
+		var avail = _buf.count - _pos
+		var take = if maxBytes < avail: maxBytes else: avail
+		var out [Byte] = []
+		var i = 0
+		while i < take {
+			out.append(_buf[_pos + i])
+			i += 1
+		}
+		_pos += take
+		_compactIfEmpty()
+		return out
+	}
+
+	func readUntil(delim Byte, maxBytes Int = 65536) Task<[Byte]> {
+		var out [Byte] = []
+		var limit = if maxBytes > 0: maxBytes else: 65536
+		while out.count < limit {
+			if _pos >= _buf.count {
+				var got = await _fill()!
+				if got == 0 {
+					break
+				}
+			}
+			while _pos < _buf.count && out.count < limit {
+				var b = _buf[_pos]
+				_pos += 1
+				out.append(b)
+				if b == delim {
+					_compactIfEmpty()
+					return out
+				}
+			}
+			_compactIfEmpty()
+		}
+		return out
+	}
+
+	func readLine(maxBytes Int = 65536) Task<[Byte]> {
+		return await readUntil('\n' as Byte, maxBytes)!
+	}
+
+	func readExact(count Int) Task<[Byte]> {
+		return await IO.readExactFrom(self, count)!
+	}
+}
+
+class BufferedWriter: Writable {
+	var _writer Writable
+	var _capacity Int
+	var _buf [Byte]
+
+	create(writer Writable, bufferSize Int = 4096) {
+		self._writer = writer
+		self._capacity = if bufferSize > 0: bufferSize else: 4096
+		self._buf = []
+	}
+
+	var bufferedCount Int {
+		get { return _buf.count }
+	}
+
+	func flush() Task<Int> {
+		if _buf.count == 0 {
+			return 0
+		}
+		var pending = _buf
+		_buf = []
+		return await _writer.write(pending)!
+	}
+
+	func write(data [Byte]) Task<Int> {
+		if data.count == 0 {
+			return 0
+		}
+		if _buf.count == 0 && data.count >= _capacity {
+			return await _writer.write(data)!
+		}
+		var i = 0
+		while i < data.count {
+			_buf.append(data[i])
+			i += 1
+			if _buf.count >= _capacity {
+				await flush()!
+			}
+		}
+		return data.count
+	}
+}

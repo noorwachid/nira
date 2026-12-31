@@ -28,17 +28,17 @@ class WindowsPlatform: Platform {
 	func getUserBinDir(system Bool) String {
 		if system {
 			var pf = IO.getEnv("ProgramFiles")
-			if pf.count > 0 {
+			if pf != null && pf.count > 0 {
 				return Disk.join(pf, "nira/bin")
 			}
 			return "C:\\Program Files\\nira\\bin"
 		}
 		var localAppData = IO.getEnv("LOCALAPPDATA")
-		if localAppData.count > 0 {
+		if localAppData != null && localAppData.count > 0 {
 			return Disk.join(localAppData, "nira/bin")
 		}
 		var profile = IO.getEnv("USERPROFILE")
-		if profile.count > 0 {
+		if profile != null && profile.count > 0 {
 			return Disk.join(profile, ".local/bin")
 		}
 		return "C:\\nira\\bin"
@@ -47,17 +47,17 @@ class WindowsPlatform: Platform {
 	func getUserLibDir(system Bool) String {
 		if system {
 			var pf = IO.getEnv("ProgramFiles")
-			if pf.count > 0 {
+			if pf != null && pf.count > 0 {
 				return Disk.join(pf, "nira/lib")
 			}
 			return "C:\\Program Files\\nira\\lib"
 		}
 		var localAppData = IO.getEnv("LOCALAPPDATA")
-		if localAppData.count > 0 {
+		if localAppData != null && localAppData.count > 0 {
 			return Disk.join(localAppData, "nira/lib")
 		}
 		var profile = IO.getEnv("USERPROFILE")
-		if profile.count > 0 {
+		if profile != null && profile.count > 0 {
 			return Disk.join(profile, ".local/lib")
 		}
 		return "C:\\nira\\lib"
@@ -65,11 +65,11 @@ class WindowsPlatform: Platform {
 
 	func getUserRuntimeDir() String {
 		var localAppData = IO.getEnv("LOCALAPPDATA")
-		if localAppData.count > 0 {
+		if localAppData != null && localAppData.count > 0 {
 			return Disk.join(localAppData, "nira/runtime")
 		}
 		var profile = IO.getEnv("USERPROFILE")
-		if profile.count > 0 {
+		if profile != null && profile.count > 0 {
 			return Disk.join(profile, ".local/share/nira/runtime")
 		}
 		return "C:\\nira\\runtime"
@@ -78,28 +78,28 @@ class WindowsPlatform: Platform {
 	func getDefaultRuntimeRepositories() [String] {
 		var repos [String] = []
 		var localAppData = IO.getEnv("LOCALAPPDATA")
-		if localAppData.count > 0 {
+		if localAppData != null && localAppData.count > 0 {
 			var r = Disk.join(localAppData, "nira/runtime")
 			if Disk.Sync.isDirectory(r) {
 				repos.append(r)
 			}
 		}
 		var appData = IO.getEnv("APPDATA")
-		if appData.count > 0 {
+		if appData != null && appData.count > 0 {
 			var r = Disk.join(appData, "nira/runtime")
 			if Disk.Sync.isDirectory(r) {
 				repos.append(r)
 			}
 		}
 		var profile = IO.getEnv("USERPROFILE")
-		if profile.count > 0 {
+		if profile != null && profile.count > 0 {
 			var r = Disk.join(profile, ".local/share/nira/runtime")
 			if Disk.Sync.isDirectory(r) {
 				repos.append(r)
 			}
 		}
 		var pf = IO.getEnv("ProgramFiles")
-		if pf.count > 0 {
+		if pf != null && pf.count > 0 {
 			var r = Disk.join(pf, "nira/runtime")
 			if Disk.Sync.isDirectory(r) {
 				repos.append(r)

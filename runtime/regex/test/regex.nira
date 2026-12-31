@@ -2,7 +2,7 @@ import Regex
 import TestSuite
 
 func testCompileAndError() {
-	var re = Regex.Matcher("[a-z]+") or {
+	var re = Regex.Pattern("[a-z]+") or {
 		fail("compile failed: \{error.message}")
 		return
 	}
@@ -10,20 +10,23 @@ func testCompileAndError() {
 	assertFalse(re.isMatch("12345"), "isMatch false")
 
 	var gotErr = false
-	var badRx Regex.Matcher? = Regex.Matcher("[unclosed") or {
+	var isCompileErr = false
+	var badRx Regex.Pattern? = Regex.Pattern("[unclosed") or {
 		gotErr = true
+		isCompileErr = error is Regex.CompileError
 		null
 	}
 	assertTrue(gotErr, "invalid regex should fail to compile")
+	assertTrue(isCompileErr, "error is Regex.CompileError")
 	assertTrue(badRx == null, "or { null } should evaluate to null on error")
 }
 
 func testFindAndGroups() {
-	var re = Regex.Matcher("(\\w+)=(\\d+)") or {
+	var re = Regex.Pattern("(\\w+)=(\\d+)") or {
 		fail("compile failed: \{error.message}")
 		return
 	}
-	var m = re.find("foo=12 bar=34")
+	var m Regex.Match? = re.find("foo=12 bar=34")
 	assertTrue(m != null, "find should match")
 	if m != null {
 		assertEqString(m.matched, "foo=12", "matched")
@@ -41,15 +44,15 @@ func testFindAndGroups() {
 	assertEqString(all[2].groups[2], "56", "findAll[2] group 2")
 }
 
-func testReplaceSplitAndFlags() {
-	var re = Regex.Matcher("([a-z]+)-(\\d+)") or {
+func testReplaceSplitAndModifiers() {
+	var re = Regex.Pattern("([a-z]+)-(\\d+)") or {
 		fail("compile failed: \{error.message}")
 		return
 	}
 	assertEqString(re.replace("a-1 b-2", "$2:$1"), "1:a b-2", "replace first")
 	assertEqString(re.replaceAll("a-1 b-2", "$2:$1"), "1:a 2:b", "replaceAll")
 
-	var splitRe = Regex.Matcher("[,;\\s]+") or {
+	var splitRe = Regex.Pattern("[,;\\s]+") or {
 		fail("split compile failed: \{error.message}")
 		return
 	}
@@ -59,35 +62,50 @@ func testReplaceSplitAndFlags() {
 	assertEqString(parts[1], "two", "split[1]")
 	assertEqString(parts[2], "three", "split[2]")
 
-	var ciRe = Regex.Matcher("hello", [.caseInsensitive]) or {
+	var ciMods Flags<Regex.Modifiers> = [.caseInsensitive]
+	var ciRe = Regex.Pattern("hello", ciMods) or {
 		fail("caseInsensitive compile failed: \{error.message}")
 		return
 	}
-	assertTrue(ciRe.isMatch("HeLLo"), "case insensitive flag")
+	assertTrue(ciRe.isMatch("HeLLo"), "case insensitive modifier")
 
-	var ml = Regex.Matcher("^bar", [.multiline]) or {
+	var ml = Regex.Pattern("^bar", [.multiline]) or {
 		fail("multiline compile failed: \{error.message}")
 		return
 	}
 	assertTrue(ml.isMatch("foo\nbar"), "multiline ^ matches line 2")
 
-	var da = Regex.Matcher("a.b", [.dotAll]) or {
+	var da = Regex.Pattern("a.b", [.dotAll]) or {
 		fail("dotAll compile failed: \{error.message}")
 		return
 	}
 	assertTrue(da.isMatch("a\nb"), "dotAll . matches newline")
 
-	var multi = Regex.Matcher("^hello", [.caseInsensitive, .multiline]) or {
-		fail("multi-flag compile failed: \{error.message}")
+	var multi = Regex.Pattern("^hello", [.caseInsensitive, .multiline]) or {
+		fail("multi-modifier compile failed: \{error.message}")
 		return
 	}
 	assertTrue(multi.isMatch("world\nHELLO"), "caseInsensitive + multiline")
 }
 
+func testEscape() {
+	var literal = "a+b*(c)?[0-9]{1,2}^$.|\\foo"
+	var escaped = Regex.escape(literal)
+	var re = Regex.Pattern("^\{escaped}$") or {
+		fail("escaped pattern compile failed: \{error.message}")
+		return
+	}
+	assertTrue(re.isMatch(literal), "escaped pattern matches original literal")
+	assertFalse(re.isMatch("aaabbb(c)[0-9]"), "escaped pattern does not act as regex")
+	assertEqString(Regex.escape(""), "", "escape empty string")
+	assertEqString(Regex.escape("plain123"), "plain123", "escape plain string unchanged")
+}
+
 func main() {
 	testCompileAndError()
 	testFindAndGroups()
-	testReplaceSplitAndFlags()
+	testReplaceSplitAndModifiers()
+	testEscape()
 }
 
 main()

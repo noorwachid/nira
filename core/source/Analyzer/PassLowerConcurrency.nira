@@ -238,7 +238,7 @@ class PassLowerConcurrency {
 			selfId.type = smType
 			if ret.value != null {
 				var rv = _rewriteVarsAndErrors(ret.value, fieldNames, smType, isVoidRet) as Node
-				if rv.type != null && rv.type is UnitType && rv.type.symbol == "Error" {
+				if rv.type != null && ((rv.type is UnitType && rv.type.symbol == "Error") || ctx.isAssignableTypeChain(ctx.typeError, rv.type)) {
 					var rejMem = MemberAccess(r, selfId, "rejectError")
 					rejMem.type = ClosureType([ctx.typeError], ctx.typeVoid)
 					var rejCall = Call(r, rejMem, [rv])
@@ -443,6 +443,8 @@ class PassLowerConcurrency {
 				# Loop body
 				loopBreakStates.append(afterState)
 				loopContinueStates.append(headState)
+				lctx.loopBreakStates = loopBreakStates
+				lctx.loopContinueStates = loopContinueStates
 				curStateBox.value = bodyState
 				var bodyStmts = _lowerStmtList(
 					if wh.body is Block: (wh.body as Block).body else: [wh.body],
@@ -450,6 +452,8 @@ class PassLowerConcurrency {
 				)
 				loopBreakStates.remove(loopBreakStates.count - 1)
 				loopContinueStates.remove(loopContinueStates.count - 1)
+				lctx.loopBreakStates = loopBreakStates
+				lctx.loopContinueStates = loopContinueStates
 				bodyStmts = _emitJump(wh.range, bodyStmts, smType, headState)
 				_curCases.append(SwitchCase(wh.range, [IntLiteral(wh.range, curStateBox.value)], Block(wh.range, bodyStmts)))
 
@@ -545,6 +549,8 @@ class PassLowerConcurrency {
 				# Body
 				loopBreakStates.append(afterState)
 				loopContinueStates.append(stepState)
+				lctx.loopBreakStates = loopBreakStates
+				lctx.loopContinueStates = loopContinueStates
 				curStateBox.value = bodyState
 				var bodyStmts = _lowerStmtList(
 					if fr.body is Block: (fr.body as Block).body else: [fr.body],
@@ -552,6 +558,8 @@ class PassLowerConcurrency {
 				)
 				loopBreakStates.remove(loopBreakStates.count - 1)
 				loopContinueStates.remove(loopContinueStates.count - 1)
+				lctx.loopBreakStates = loopBreakStates
+				lctx.loopContinueStates = loopContinueStates
 				bodyStmts = _emitJump(fr.range, bodyStmts, smType, stepState)
 				_curCases.append(SwitchCase(fr.range, [IntLiteral(fr.range, curStateBox.value)], Block(fr.range, bodyStmts)))
 

@@ -47,7 +47,7 @@ int32_t nira_disk_is_executable(uint8_t* path) {
 			return 1;
 		}
 	}
-	return 1;
+	return 0;
 }
 
 int64_t nira_disk_file_size(uint8_t* path) {
@@ -111,6 +111,28 @@ int32_t nira_disk_write_file(uint8_t* path, uint8_t* data, int64_t len) {
 	}
 	fclose(f);
 	return 1;
+}
+
+int32_t nira_disk_append_file(uint8_t* path, uint8_t* data, int64_t len) {
+	if (!path || !path[0]) return -EINVAL;
+	int fd = _open((const char*)path, _O_WRONLY | _O_CREAT | _O_APPEND | _O_BINARY, _S_IREAD | _S_IWRITE);
+	if (fd < 0) return -(int32_t)errno;
+	int64_t off = 0;
+	while (data && off < len) {
+		unsigned int chunk = (unsigned int)((len - off) > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : (len - off));
+		int w = _write(fd, data + off, chunk);
+		if (w > 0) { off += (int64_t)w; continue; }
+		int err = errno ? errno : EIO;
+		_close(fd);
+		return -(int32_t)err;
+	}
+	_close(fd);
+	return 0;
+}
+
+int32_t nira_disk_copy_file(uint8_t* src, uint8_t* dst) {
+	if (!src || !src[0] || !dst || !dst[0]) return -EINVAL;
+	return CopyFileA((const char*)src, (const char*)dst, FALSE) ? 0 : -(int32_t)GetLastError();
 }
 
 int32_t nira_disk_remove_file(uint8_t* path) {
@@ -245,16 +267,165 @@ void nira_disk_dir_close(void* handle) {
 }
 
 int64_t nira_disk_open_file(uint8_t* path, int32_t flags) {
-	if (!path || !path[0]) return -1;
+	if (!path || !path[0]) return -EINVAL;
 	int rd = (flags & 1) != 0;
 	int wr = (flags & 2) != 0;
 	int oflags = _O_BINARY | ((rd && wr) ? _O_RDWR : (wr ? _O_WRONLY : _O_RDONLY));
 	if (flags & 4) oflags |= _O_CREAT;
 	if (flags & 8) oflags |= _O_APPEND;
 	if (flags & 16) oflags |= _O_TRUNC;
-	return (int64_t)_open((const char*)path, oflags, _S_IREAD | _S_IWRITE);
+	if (flags & 32) oflags |= _O_EXCL;
+	int fd = _open((const char*)path, oflags, _S_IREAD | _S_IWRITE);
+	if (fd < 0) return -(int64_t)errno;
+	return (int64_t)fd;
 }
 
 void nira_disk_close_file(int64_t handle) {
 	if (handle >= 0) _close((int)handle);
+}
+
+int64_t nira_disk_seek(int64_t handle, int64_t offset, int32_t whence) {
+	if (handle < 0) return -EBADF;
+	int w = (whence == 1) ? SEEK_CUR : ((whence == 2) ? SEEK_END : SEEK_SET);
+	int64_t r = _lseeki64((int)handle, offset, w);
+	if (r < 0) return -(int64_t)errno;
+	return r;
+}
+
+int64_t nira_disk_read(int64_t handle, uint8_t* buf, int64_t maxBytes) {
+	if (handle < 0 || !buf || maxBytes <= 0) return -EINVAL;
+	unsigned int chunk = (unsigned int)(maxBytes > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : maxBytes);
+	int n = _read((int)handle, buf, chunk);
+	if (n < 0) return -(int64_t)errno;
+	return (int64_t)n;
+}
+
+int64_t nira_disk_write(int64_t handle, uint8_t* data, int64_t len) {
+	if (handle < 0) return -EBADF;
+	if (!data || len <= 0) return 0;
+	int64_t written = 0;
+	while (written < len) {
+		unsigned int chunk = (unsigned int)((len - written) > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : (len - written));
+		int n = _write((int)handle, data + written, chunk);
+		if (n > 0) { written += (int64_t)n; continue; }
+		return -(int64_t)(errno ? errno : EIO);
+	}
+	return written;
+}
+
+int64_t nira_disk_pread(int64_t handle, uint8_t* buf, int64_t maxBytes, int64_t offset) {
+	if (handle < 0 || !buf || maxBytes <= 0) return -EINVAL;
+	int64_t prev = _lseeki64((int)handle, 0, SEEK_CUR);
+	if (_lseeki64((int)handle, offset, SEEK_SET) < 0) return -(int64_t)errno;
+	int n = _read((int)handle, buf, (unsigned int)maxBytes);
+	int err = errno;
+	if (prev >= 0) _lseeki64((int)handle, prev, SEEK_SET);
+	if (n < 0) return -(int64_t)err;
+	return (int64_t)n;
+}
+
+int64_t nira_disk_pwrite(int64_t handle, uint8_t* data, int64_t len, int64_t offset) {
+	if (handle < 0) return -EBADF;
+	if (!data || len <= 0) return 0;
+	int64_t prev = _lseeki64((int)handle, 0, SEEK_CUR);
+	if (_lseeki64((int)handle, offset, SEEK_SET) < 0) return -(int64_t)errno;
+	int64_t written = 0;
+	int err = 0;
+	while (written < len) {
+		unsigned int chunk = (unsigned int)((len - written) > 0x7FFFFFFFLL ? 0x7FFFFFFFLL : (len - written));
+		int n = _write((int)handle, data + written, chunk);
+		if (n > 0) { written += (int64_t)n; continue; }
+		err = errno ? errno : EIO;
+		break;
+	}
+	if (prev >= 0) _lseeki64((int)handle, prev, SEEK_SET);
+	if (written < len) return -(int64_t)err;
+	return written;
+}
+
+int32_t nira_disk_truncate(int64_t handle, int64_t size) {
+	if (handle < 0 || size < 0) return -EINVAL;
+	errno_t rc = _chsize_s((int)handle, size);
+	return rc == 0 ? 0 : -(int32_t)rc;
+}
+
+int32_t nira_disk_sync(int64_t handle) {
+	if (handle < 0) return -EBADF;
+	return _commit((int)handle) == 0 ? 0 : -(int32_t)errno;
+}
+
+int32_t nira_disk_stat(
+	uint8_t* path,
+	int32_t followSymlink,
+	int64_t* outSize,
+	int32_t* outKind,
+	int32_t* outMode,
+	int64_t* outMtime,
+	int64_t* outAtime,
+	int64_t* outCtime
+) {
+	(void)followSymlink;
+	if (!path || !path[0]) return -EINVAL;
+	struct _stat64 st;
+	if (_stat64((const char*)path, &st) != 0) return -(int32_t)errno;
+	if (outSize) *outSize = (int64_t)st.st_size;
+	int32_t k = 0;
+	if (st.st_mode & _S_IFREG) k = 1;
+	else if (st.st_mode & _S_IFDIR) k = 2;
+	if (outKind) *outKind = k;
+	if (outMode) *outMode = (int32_t)(st.st_mode & 07777);
+	if (outMtime) *outMtime = (int64_t)st.st_mtime;
+	if (outAtime) *outAtime = (int64_t)st.st_atime;
+	if (outCtime) *outCtime = (int64_t)st.st_ctime;
+	return 0;
+}
+
+int32_t nira_disk_fstat(
+	int64_t handle,
+	int64_t* outSize,
+	int32_t* outKind,
+	int32_t* outMode,
+	int64_t* outMtime,
+	int64_t* outAtime,
+	int64_t* outCtime
+) {
+	if (handle < 0) return -EBADF;
+	struct _stat64 st;
+	if (_fstat64((int)handle, &st) != 0) return -(int32_t)errno;
+	if (outSize) *outSize = (int64_t)st.st_size;
+	int32_t k = 0;
+	if (st.st_mode & _S_IFREG) k = 1;
+	else if (st.st_mode & _S_IFDIR) k = 2;
+	if (outKind) *outKind = k;
+	if (outMode) *outMode = (int32_t)(st.st_mode & 07777);
+	if (outMtime) *outMtime = (int64_t)st.st_mtime;
+	if (outAtime) *outAtime = (int64_t)st.st_atime;
+	if (outCtime) *outCtime = (int64_t)st.st_ctime;
+	return 0;
+}
+
+int32_t nira_disk_symlink(uint8_t* target, uint8_t* linkPath) {
+	if (!target || !target[0] || !linkPath || !linkPath[0]) return -EINVAL;
+	DWORD attrs = GetFileAttributesA((const char*)target);
+	DWORD flags = (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0;
+	return CreateSymbolicLinkA((const char*)linkPath, (const char*)target, flags) ? 0 : -(int32_t)GetLastError();
+}
+
+int32_t nira_disk_readlink(uint8_t* path, uint8_t* buf, int32_t cap) {
+	(void)path; (void)buf; (void)cap;
+	return -ENOSYS;
+}
+
+int32_t nira_disk_realpath(uint8_t* path, uint8_t* buf, int32_t cap) {
+	if (!path || !path[0] || !buf || cap <= 1) return -EINVAL;
+	DWORD n = GetFullPathNameA((const char*)path, (DWORD)cap, (char*)buf, NULL);
+	if (n == 0 || (int32_t)n >= cap) return -(int32_t)GetLastError();
+	return (int32_t)n;
+}
+
+int32_t nira_disk_temp_dir(uint8_t* buf, int32_t cap) {
+	if (!buf || cap <= 1) return -EINVAL;
+	DWORD n = GetTempPathA((DWORD)cap, (char*)buf);
+	if (n == 0 || (int32_t)n >= cap) return -(int32_t)GetLastError();
+	return (int32_t)n;
 }

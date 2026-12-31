@@ -82,10 +82,6 @@ class PassResolve {
 		ctx.currentFilePath = savedPath
 	}
 
-	func registerModuleRoot(modScope Scope, modPath [String], root Node) {
-		predeclareModuleFiles(modScope, modPath, [root], [])
-	}
-
 	func handleImport(imp Import, currentModPath [String]) {
 		var key = ctx.joinModulePath(imp.path)
 		if ctx.moduleScopes.has(key) {
@@ -646,6 +642,18 @@ class PassResolve {
 
 		for tp in iface.typeParams {
 			typeScope.define(SymbolInfo(tp, SymbolKind.genericParam, iface.range))
+		}
+
+		for p in iface.parents {
+			validateTypeLiteral(typeScope, p)
+			var pSym = ctx.resolveTypeSymbol(p.type, typeScope)
+			if pSym != null {
+				if pSym.kind != SymbolKind.interface {
+					ctx.reportError(p.range, "interface cannot inherit from non-interface '\{pSym.name}'")
+				} else if sym != null && ctx.interfaceExtends(pSym, sym) {
+					ctx.reportError(p.range, "cyclic interface inheritance")
+				}
+			}
 		}
 
 		var i = 0

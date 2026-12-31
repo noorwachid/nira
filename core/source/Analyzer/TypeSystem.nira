@@ -763,6 +763,37 @@ class TypeSystem {
 		return sym != null && sym.kind == SymbolKind.interface
 	}
 
+	func interfaceExtends(subSym SymbolInfo?, superSym SymbolInfo?) Bool {
+		if subSym == null || superSym == null { return false }
+		if subSym.kind != SymbolKind.interface || superSym.kind != SymbolKind.interface { return false }
+		var superKey = "\{ctx.joinModulePath(superSym.modulePath)}::\{superSym.name}"
+		var queue [SymbolInfo] = [subSym]
+		var visited [String: Bool] = [:]
+		var qi = 0
+		while qi < queue.count {
+			var cur = queue[qi]
+			qi += 1
+			var curKey = "\{ctx.joinModulePath(cur.modulePath)}::\{cur.name}"
+			if curKey == superKey { return true }
+			if visited.has(curKey) { continue }
+			visited[curKey] = true
+			if cur.declNode != null && cur.declNode is InterfaceDecl {
+				var idl = cur.declNode as InterfaceDecl
+				var ds = cur.getDeclScope()
+				var lookupSc Scope? = if ds != null: ds else: ctx.rootScope
+				for p in idl.parents {
+					if p.type != null {
+						var pSym = resolveTypeSymbol(p.type, lookupSc)
+						if pSym != null && pSym.kind == SymbolKind.interface {
+							queue.append(pSym)
+						}
+					}
+				}
+			}
+		}
+		return false
+	}
+
 	func classImplementsInterface(clSym SymbolInfo?, ifaceSym SymbolInfo?) Bool {
 		if clSym == null || ifaceSym == null { return false }
 		var cur SymbolInfo? = clSym
@@ -776,8 +807,7 @@ class TypeSystem {
 				for it in cl.interfaces {
 					if it.type != null {
 						var iSym = resolveTypeSymbol(it.type, lookupSc)
-						if iSym != null && iSym.name == ifaceSym.name && iSym.kind == SymbolKind.interface &&
-							ctx.joinModulePath(iSym.modulePath) == ctx.joinModulePath(ifaceSym.modulePath) {
+						if iSym != null && iSym.kind == SymbolKind.interface && interfaceExtends(iSym, ifaceSym) {
 							return true
 						}
 					}
@@ -1089,6 +1119,9 @@ class TypeSystem {
 		}
 		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.interface && valueSym.kind == SymbolKind.class {
 			if classImplementsInterface(valueSym, targetSym) { return true }
+		}
+		if targetSym != null && valueSym != null && targetSym.kind == SymbolKind.interface && valueSym.kind == SymbolKind.interface {
+			if interfaceExtends(valueSym, targetSym) { return true }
 		}
 
 		if (typeEquals(ct, ctx.typeBool) && isCBoolType(cv)) || (isCBoolType(ct) && typeEquals(cv, ctx.typeBool)) {

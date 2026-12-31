@@ -1,3 +1,5 @@
+import IO
+
 enum SocketType {
 	tcp = 1,
 	udp = 2,
@@ -25,7 +27,7 @@ func _readSockAddr(fd Int, isLocal Bool) SocketAddress! {
 	return SocketAddress(host, port as Int, familyFromInt(fam as Int))
 }
 
-class Socket {
+class Socket: IO.Closable {
 	var fd Int
 	var family AddressFamily
 	var socketType SocketType
@@ -54,6 +56,17 @@ class Socket {
 		close()
 	}
 
+	func shutdownWrite() Bool! {
+		if isClosed() {
+			return NetworkError("socket is closed", 0, IOErrorKind.closed)
+		}
+		var rc = nira_net_shutdown_write(fd as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("shutdownWrite failed", rc as Int)
+		}
+		return true
+	}
+
 	func setReuseAddr(enabled Bool) Bool! {
 		var rc = nira_net_set_reuseaddr(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
 		if rc < (0 as Int32) {
@@ -62,10 +75,26 @@ class Socket {
 		return true
 	}
 
+	func setReusePort(enabled Bool) Bool! {
+		var rc = nira_net_set_reuseport(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setReusePort failed", rc as Int)
+		}
+		return true
+	}
+
 	func setNoDelay(enabled Bool) Bool! {
 		var rc = nira_net_set_nodelay(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
 		if rc < (0 as Int32) {
 			return netErrorFromCode("setNoDelay failed", rc as Int)
+		}
+		return true
+	}
+
+	func setKeepAlive(enabled Bool, delaySec Int = 60) Bool! {
+		var rc = nira_net_set_keepalive(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32, delaySec as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setKeepAlive failed", rc as Int)
 		}
 		return true
 	}
@@ -94,22 +123,54 @@ class Socket {
 		return true
 	}
 
+	func setBroadcast(enabled Bool) Bool! {
+		var rc = nira_net_set_broadcast(fd as Int32, if enabled: 1 as Int32 else: 0 as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setBroadcast failed", rc as Int)
+		}
+		return true
+	}
+
+	func setMulticastTtl(ttl Int) Bool! {
+		var rc = nira_net_set_multicast_ttl(fd as Int32, ttl as Int32)
+		if rc < (0 as Int32) {
+			return netErrorFromCode("setMulticastTtl failed", rc as Int)
+		}
+		return true
+	}
+
+	func joinMulticast(groupAddr String) Bool! {
+		var rc = nira_net_join_multicast(fd as Int32, C.stringToZPointer(groupAddr))
+		if rc < (0 as Int32) {
+			return netErrorFromCode("joinMulticast failed", rc as Int)
+		}
+		return true
+	}
+
+	func leaveMulticast(groupAddr String) Bool! {
+		var rc = nira_net_leave_multicast(fd as Int32, C.stringToZPointer(groupAddr))
+		if rc < (0 as Int32) {
+			return netErrorFromCode("leaveMulticast failed", rc as Int)
+		}
+		return true
+	}
+
 	func getLocalAddress() SocketAddress! {
 		if isClosed() {
-			return NetworkError("socket is closed")
+			return NetworkError("socket is closed", 0, IOErrorKind.closed)
 		}
 		return _readSockAddr(fd, true)!
 	}
 
 	func getRemoteAddress() SocketAddress! {
 		if isClosed() {
-			return NetworkError("socket is closed")
+			return NetworkError("socket is closed", 0, IOErrorKind.closed)
 		}
 		return _readSockAddr(fd, false)!
 	}
 }
 
-func createSocketSync(family AddressFamily = AddressFamily.ipv4, socketType SocketType = SocketType.tcp) Socket! {
+func createSocket(family AddressFamily = AddressFamily.ipv4, socketType SocketType = SocketType.tcp) Socket! {
 	var famVal = if family == AddressFamily.ipv6: 6 as Int32 else: 4 as Int32
 	var typeVal = if socketType == SocketType.udp: 2 as Int32 else: 1 as Int32
 	var fd = nira_net_socket(famVal, typeVal)

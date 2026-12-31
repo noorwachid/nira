@@ -33,6 +33,15 @@ func sha256Hex(input String) String! {
 	return Crypto.toHex(digest)
 }
 
+func sha384(data [Byte]) [Byte]! {
+	return _hash("sha384", data)!
+}
+
+func sha384Hex(input String) String! {
+	var digest = _hash("sha384", input.toBytes())!
+	return Crypto.toHex(digest)
+}
+
 func sha512(data [Byte]) [Byte]! {
 	return _hash("sha512", data)!
 }
@@ -58,4 +67,76 @@ func md5(data [Byte]) [Byte]! {
 func md5Hex(input String) String! {
 	var digest = _hash("md5", input.toBytes())!
 	return Crypto.toHex(digest)
+}
+
+class Hasher {
+	var _ptr C.AnyPointer
+	var algorithm String
+
+	create(algorithm String = "sha256")! {
+		var p = nira_crypto_hasher_new(C.stringToZPointer(algorithm))
+		if p == null {
+			return CryptoError(_lastErr())
+		}
+		self._ptr = p
+		self.algorithm = algorithm
+	}
+
+	func isClosed() Bool {
+		return _ptr == null
+	}
+
+	func close() {
+		if _ptr != null {
+			nira_crypto_hasher_free(_ptr)
+			_ptr = null
+		}
+	}
+
+	destroy {
+		close()
+	}
+
+	func update(data [Byte]) Bool! {
+		if _ptr == null {
+			return CryptoError("hasher is closed")
+		}
+		if data.count == 0 {
+			return true
+		}
+		var rc = nira_crypto_hasher_update(_ptr, _bytesPtr(data), data.count as Int64)
+		if rc != (0 as Int32) {
+			return CryptoError(_lastErr())
+		}
+		return true
+	}
+
+	func finalize() [Byte]! {
+		if _ptr == null {
+			return CryptoError("hasher is closed")
+		}
+		var buf = ByteBuffer(64)
+		var outLen = 0 as Int64
+		var rc = nira_crypto_hasher_finalize(_ptr, C.byteBufferToPointer(buf), C.addressOf(outLen))
+		if rc != (0 as Int32) {
+			return CryptoError(_lastErr())
+		}
+		return C.pointerToBytes(C.byteBufferToPointer(buf), outLen as Int)
+	}
+
+	func finalizeHex() String! {
+		var digest = finalize()!
+		return Crypto.toHex(digest)
+	}
+
+	func reset() Bool! {
+		if _ptr == null {
+			return CryptoError("hasher is closed")
+		}
+		var rc = nira_crypto_hasher_reset(_ptr)
+		if rc != (0 as Int32) {
+			return CryptoError(_lastErr())
+		}
+		return true
+	}
 }

@@ -11,7 +11,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char nira_crypto_err_buf[512];
+#if defined(__TINYC__)
+#define NIRA_CRYPTO_TLS
+#elif defined(_MSC_VER)
+#define NIRA_CRYPTO_TLS __declspec(thread)
+#else
+#define NIRA_CRYPTO_TLS _Thread_local
+#endif
+
+static NIRA_CRYPTO_TLS char nira_crypto_err_buf[512];
 
 static void nira_crypto_set_err(const char *prefix) {
 	unsigned long err = ERR_get_error();
@@ -783,4 +791,92 @@ int32_t nira_crypto_rsa_verify_sha256(
 	}
 	nira_crypto_set_err("EVP_DigestVerify failed");
 	return -1;
+}
+
+/* ---- Streaming Hasher ---- */
+
+typedef struct NiraHasher {
+	EVP_MD_CTX *ctx;
+	const EVP_MD *md;
+} NiraHasher;
+
+void *nira_crypto_hasher_new(const uint8_t *alg) {
+	if (alg == NULL || alg[0] == '\0') {
+		nira_crypto_set_err("invalid hash algorithm");
+		return NULL;
+	}
+	const EVP_MD *md = EVP_get_digestbyname((const char *)alg);
+	if (md == NULL) {
+		nira_crypto_set_err("unknown digest algorithm");
+		return NULL;
+	}
+	NiraHasher *h = (NiraHasher *)calloc(1, sizeof(NiraHasher));
+	if (h == NULL) {
+		nira_crypto_set_err("malloc failed");
+		return NULL;
+	}
+	h->ctx = EVP_MD_CTX_new();
+	h->md = md;
+	if (h->ctx == NULL || EVP_DigestInit_ex(h->ctx, md, NULL) != 1) {
+		if (h->ctx != NULL) EVP_MD_CTX_free(h->ctx);
+		free(h);
+		nira_crypto_set_err("EVP_DigestInit_ex failed");
+		return NULL;
+	}
+	return (void *)h;
+}
+
+int32_t nira_crypto_hasher_update(void *handle, const uint8_t *data, int64_t len) {
+	if (handle == NULL || len < 0) {
+		nira_crypto_set_err("invalid hasher update arguments");
+		return -1;
+	}
+	if (len == 0) return 0;
+	if (data == NULL) {
+		nira_crypto_set_err("null data in hasher update");
+		return -1;
+	}
+	NiraHasher *h = (NiraHasher *)handle;
+	if (EVP_DigestUpdate(h->ctx, data, (size_t)len) != 1) {
+		nira_crypto_set_err("EVP_DigestUpdate failed");
+		return -1;
+	}
+	return 0;
+}
+
+int32_t nira_crypto_hasher_finalize(void *handle, uint8_t *out, int64_t *out_len) {
+	if (handle == NULL || out == NULL || out_len == NULL) {
+		nira_crypto_set_err("invalid hasher finalize arguments");
+		return -1;
+	}
+	NiraHasher *h = (NiraHasher *)handle;
+	unsigned int dlen = 0;
+	if (EVP_DigestFinal_ex(h->ctx, out, &dlen) != 1) {
+		nira_crypto_set_err("EVP_DigestFinal_ex failed");
+		return -1;
+	}
+	*out_len = (int64_t)dlen;
+	/* Re-initialize for reuse if caller resets/continues */
+	EVP_DigestInit_ex(h->ctx, h->md, NULL);
+	return 0;
+}
+
+int32_t nira_crypto_hasher_reset(void *handle) {
+	if (handle == NULL) {
+		nira_crypto_set_err("hasher is closed");
+		return -1;
+	}
+	NiraHasher *h = (NiraHasher *)handle;
+	if (EVP_DigestInit_ex(h->ctx, h->md, NULL) != 1) {
+		nira_crypto_set_err("EVP_DigestInit_ex failed");
+		return -1;
+	}
+	return 0;
+}
+
+void nira_crypto_hasher_free(void *handle) {
+	if (handle == NULL) return;
+	NiraHasher *h = (NiraHasher *)handle;
+	if (h->ctx != NULL) EVP_MD_CTX_free(h->ctx);
+	free(h);
 }

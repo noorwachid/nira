@@ -1,4 +1,5 @@
 import Conv
+import IO
 
 struct UdpPacket {
 	var data [Byte]
@@ -15,11 +16,15 @@ struct UdpPacket {
 	}
 }
 
-class UdpSocket {
+class UdpSocket: IO.Closable {
 	var socket Socket
+	var _receiving Bool
+	var _recvTask Task<Void>?
 
 	create(socket Socket = Socket(-1, AddressFamily.ipv4, SocketType.udp)) {
 		self.socket = socket
+		self._receiving = false
+		self._recvTask = null
 	}
 
 	func getFd() Int {
@@ -31,6 +36,7 @@ class UdpSocket {
 	}
 
 	func close() {
+		stopRecv()
 		socket.close()
 	}
 
@@ -50,19 +56,35 @@ class UdpSocket {
 		return socket.setSendTimeoutMs(ms)!
 	}
 
-	func createSync(ipv6 Bool = false) Bool! {
+	func setBroadcast(enabled Bool) Bool! {
+		return socket.setBroadcast(enabled)!
+	}
+
+	func setMulticastTtl(ttl Int) Bool! {
+		return socket.setMulticastTtl(ttl)!
+	}
+
+	func joinMulticast(groupAddr String) Bool! {
+		return socket.joinMulticast(groupAddr)!
+	}
+
+	func leaveMulticast(groupAddr String) Bool! {
+		return socket.leaveMulticast(groupAddr)!
+	}
+
+	func open(ipv6 Bool = false) Bool! {
 		if !socket.isClosed() {
-			socket.close()
+			close()
 		}
 		var fam = if ipv6: AddressFamily.ipv6 else: AddressFamily.ipv4
-		var sock = createSocketSync(fam, SocketType.udp)!
+		var sock = createSocket(fam, SocketType.udp)!
 		socket = sock
 		return true
 	}
 
-	func bindSync(host String, port Int) Bool! {
+	func _bindBlocking(host String, port Int) Bool! {
 		if !socket.isClosed() {
-			socket.close()
+			close()
 		}
 		var fam Int32 = 4 as Int32
 		var fd = nira_net_udp_bind(C.stringToZPointer(host), port as Int32, C.addressOf(fam))
@@ -76,18 +98,18 @@ class UdpSocket {
 	func bind(host String, port Int) Task<Bool> {
 		var box = NetErrBox()
 		var ok = await Task<Bool>.detach(() -> {
-			return self.bindSync(host, port) or {
+			return self._bindBlocking(host, port) or {
 				box.set(error)
 				return false
 			}
 		})!
-		if box.hasError { return Error(box.message) }
+		if box.hasError { return box.toError() }
 		return ok
 	}
 
-	func connectSync(host String, port Int) Bool! {
+	func _connectBlocking(host String, port Int) Bool! {
 		if socket.isClosed() {
-			return NetworkError("udp socket is closed")
+			return NetworkError("udp socket is closed", 0, IOErrorKind.closed)
 		}
 		var rc = nira_net_udp_connect(socket.fd as Int32, C.stringToZPointer(host), port as Int32)
 		if rc < (0 as Int32) {
@@ -96,9 +118,21 @@ class UdpSocket {
 		return true
 	}
 
-	func sendToSync(data [Byte], host String, port Int) Int! {
+	func connect(host String, port Int) Task<Bool> {
+		var box = NetErrBox()
+		var ok = await Task<Bool>.detach(() -> {
+			return self._connectBlocking(host, port) or {
+				box.set(error)
+				return false
+			}
+		})!
+		if box.hasError { return box.toError() }
+		return ok
+	}
+
+	func _sendToBlocking(data [Byte], host String, port Int) Int! {
 		if socket.isClosed() {
-			return NetworkError("udp socket is closed")
+			return NetworkError("udp socket is closed", 0, IOErrorKind.closed)
 		}
 		if data.count == 0 {
 			return 0
@@ -116,9 +150,9 @@ class UdpSocket {
 		return n as Int
 	}
 
-	func recvFromSync(maxBytes Int = 65535) UdpPacket! {
+	func _recvFromBlocking(maxBytes Int = 65535) UdpPacket! {
 		if socket.isClosed() {
-			return NetworkError("udp socket is closed")
+			return NetworkError("udp socket is closed", 0, IOErrorKind.closed)
 		}
 		var buf = ByteBuffer(maxBytes)
 		var bufPtr = C.byteBufferToPointer(buf)
@@ -146,7 +180,7 @@ class UdpSocket {
 
 	func read(maxBytes Int = 65535) Task<[Byte]> {
 		if self.isClosed() {
-			return Error("udp socket is closed")
+			return NetworkError("udp socket is closed", 0, IOErrorKind.closed) as Error
 		}
 		var empty [Byte] = []
 		if maxBytes <= 0 {
@@ -162,7 +196,7 @@ class UdpSocket {
 
 	func write(data [Byte]) Task<Int> {
 		if self.isClosed() {
-			return Error("udp socket is closed")
+			return NetworkError("udp socket is closed", 0, IOErrorKind.closed) as Error
 		}
 		if data.count == 0 {
 			return 0
@@ -175,26 +209,60 @@ class UdpSocket {
 	func sendTo(data [Byte], host String, port Int) Task<Int> {
 		var box = NetErrBox()
 		var res = await Task<Int>.detach(() -> {
-			return self.sendToSync(data, host, port) or {
+			return self._sendToBlocking(data, host, port) or {
 				box.set(error)
 				return -1
 			}
 		})!
-		if box.hasError { return Error(box.message) }
+		if box.hasError { return box.toError() }
 		return res
 	}
 
 	func recvFrom(maxBytes Int = 65535) Task<UdpPacket> {
 		var box = NetErrBox()
 		var res = await Task<UdpPacket>.detach(() -> {
-			return self.recvFromSync(maxBytes) or {
+			return self._recvFromBlocking(maxBytes) or {
 				box.set(error)
 				var empty [Byte] = []
 				return UdpPacket(empty, SocketAddress("", 0))
 			}
 		})!
-		if box.hasError { return Error(box.message) }
+		if box.hasError { return box.toError() }
 		return res
 	}
-}
 
+	func _recvLoop(callback (UdpPacket) -> Task<Void>, maxBytes Int) Task<Void> {
+		while _receiving && !self.isClosed() {
+			var failed = false
+			var pkt = await self.recvFrom(maxBytes) or {
+				failed = true
+				var empty [Byte] = []
+				UdpPacket(empty, SocketAddress("", 0))
+			}
+			if failed || !_receiving {
+				_receiving = false
+				_recvTask = null
+				return
+			}
+			await callback(pkt) or { }
+		}
+		_receiving = false
+		_recvTask = null
+	}
+
+	func onRecv(callback (UdpPacket) -> Task<Void>, maxBytes Int = 65535) {
+		if _receiving || isClosed() {
+			return
+		}
+		_receiving = true
+		_recvTask = _recvLoop(callback, maxBytes)
+	}
+
+	func stopRecv() {
+		_receiving = false
+		if _recvTask != null {
+			TaskScheduler.cancel(_recvTask)
+			_recvTask = null
+		}
+	}
+}

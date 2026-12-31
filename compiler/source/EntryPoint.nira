@@ -9,7 +9,7 @@ import Target.C
 import Nira.Package
 
 func _writeErr(msg String) {
-	IO.writeErrorSync(C.pointerToBytes(C.stringToPointer(msg), msg.count))
+	var _ = IO.writeError(msg.toBytes()).value or { 0 }
 }
 
 func _readTextFile(path String) String {
@@ -37,34 +37,6 @@ func _writeOutputTextFile(path String, text String) Bool {
 		_writeErr("cannot open output file \{path}\n")
 	}
 	return ok
-}
-
-func _listNiraFilesInDir(dirPath String) [String] {
-	var cleanDir = _stripTrailingSlashes(dirPath)
-	var entries = Disk.Sync.listDirectory(cleanDir)
-	var files [String] = []
-	for name in entries {
-		if !name.endsWith(".nira") { continue }
-		var full = Disk.join(cleanDir, name)
-		if !Disk.Sync.isDirectory(full) {
-			files.append(full)
-		}
-	}
-	var n = files.count
-	var i = 0
-	while i < n {
-		var j = i + 1
-		while j < n {
-			if files[j].compare(files[i]) < 0 {
-				var tmp = files[i]
-				files[i] = files[j]
-				files[j] = tmp
-			}
-			j += 1
-		}
-		i += 1
-	}
-	return files
 }
 
 enum _BuildFlag {
@@ -273,18 +245,33 @@ func _parseAstStage(name String) (ok Bool, stage AstStage) {
 	return (ok: false, stage: AstStage.refCount)
 }
 
-func _compileCSourceWithFlags(
-	compiler String,
-	cCode String,
-	outBinPath String,
-	linkLibs [String],
-	cFlags [String]
-) Bool {
-	var args [String] = ["-x", "c", "-", "-o", outBinPath]
-	for fl in cFlags { args.append(fl) }
-	if _needsLibM() { args.append("-lm") }
-	for lib in linkLibs { args.append("-l\{lib}") }
-	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
+func _runCompilerWithStdin(compiler String, args [String], cCode String) Bool {
+	var argv [String] = [compiler]
+	for a in args { argv.append(a) }
+	var opts ProcessOptions = (
+		stdinMode: StdioMode.pipe,
+		stdoutMode: StdioMode.inherit,
+		stderrMode: StdioMode.inherit,
+	)
+	var proc = Process(argv, opts)
+	if proc.startError.count > 0 {
+		proc.close()
+		return false
+	}
+	var bytes = cCode.toBytes()
+	if bytes.count > 0 {
+		var _w = proc.writeStdin(bytes).value or {
+			proc.close()
+			return false
+		}
+	}
+	proc.closeStdin()
+	var code = proc.wait().value or {
+		proc.close()
+		return false
+	}
+	proc.close()
+	return code == 0
 }
 
 func _compileCWithExecv(cCode String, outBinPath String, opts _CCompileOptions) Bool {
@@ -312,7 +299,7 @@ func _compileCWithExecv(cCode String, outBinPath String, opts _CCompileOptions) 
 	if cCfg != null {
 		for lib in cCfg.libraries { args.append("-l\{lib}") }
 	}
-	return IO.executeWithStdin(compiler, args, C.pointerToBytes(C.stringToPointer(cCode), cCode.count)) == 0
+	return _runCompilerWithStdin(compiler, args, cCode)
 }
 
 func _dumpAstFiles(opts _BuildOptions, stageName String, files [ModuleSourceInput]) {
@@ -341,7 +328,7 @@ func _emitOutput(
 			return if _writeOutputTextFile(opts.outPath, cCode): 0 else: 1
 		}
 		if opts.flags.contains(.emitAst) { print("\n/* === Generated C === */") }
-		IO.writeSync(C.pointerToBytes(C.stringToPointer(cCode), cCode.count))
+		var _ = IO.write(cCode.toBytes()).value or { 0 }
 		return 0
 	}
 
@@ -855,6 +842,7 @@ func _hashDeclNodeApi(h UInt64, stmt Node?, fileBytes [Byte]) UInt64 {
 	if stmt is InterfaceDecl {
 		out = _fnvMixStr(out, "iface:\{stmt.name}:\{stmt.typeParams.count}")
 		for tp in stmt.typeParams { out = _fnvMixStr(out, tp) }
+		for p in stmt.parents { out = _hashTypeLit(out, p) }
 		for m in stmt.members { out = _hashDeclNodeApi(out, m, fileBytes) }
 		return out
 	}
@@ -1048,16 +1036,6 @@ func _makePicObjCompileJob(
 		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
 	}
 	return _CCompileJob(compiler, args)
-}
-
-func _compileCFileToPicObj(
-	cFilePath String,
-	objPath String,
-	opts _CCompileOptions
-) Bool {
-	var job = _makePicObjCompileJob(cFilePath, objPath, opts)
-	if job == null { return false }
-	return IO.execute(job.program, job.args) == 0
 }
 
 func _makeSharedLibLinkJob(
@@ -1786,20 +1764,6 @@ func _buildNodeScopedCCfg(
 	return out
 }
 
-class _WaveTask {
-	var node _DepBuildNode
-	var anyChildApiChanged Bool
-	var depApiHashes [String: String]
-	var cachedApiHash String
-
-	create(node _DepBuildNode, anyChildApiChanged Bool, depApiHashes [String: String], cachedApiHash String) {
-		self.node = node
-		self.anyChildApiChanged = anyChildApiChanged
-		self.depApiHashes = depApiHashes
-		self.cachedApiHash = cachedApiHash
-	}
-}
-
 func _prepareDepBuildGraph(
 	manifest PackageManifest,
 	searchRepos [String],
@@ -2336,65 +2300,6 @@ func _compileCFileToTarget(
 	var job = _makeTargetCompileJob(cFilePath, outPath, opts)
 	if job == null { return false }
 	return IO.execute(job.program, job.args) == 0
-}
-
-func _compileSharedLib(
-	cFilePath String,
-	outSoPath String,
-	opts _CCompileOptions
-) Bool {
-	var cCompiler = createCompiler()
-	var compiler = cCompiler.findCCompiler(opts.release)
-	if compiler.count == 0 {
-		_writeErr("error: no C compiler found\n")
-		return false
-	}
-	var args [String] = []
-	if _needsPicFlag() { args.append("-fPIC") }
-	args.append("-shared")
-	args.append(cFilePath)
-	var cCfg = opts.cCfg
-	if cCfg != null {
-		for cs in cCfg.sources { args.append(cs) }
-	}
-	args.append("-o")
-	args.append(outSoPath)
-	if opts.release { args.append("-O2") } else { args.append("-O0") }
-	if opts.debug { args.append("-g") }
-	if cCfg != null {
-		for fl in cCfg.flags { args.append(fl) }
-		for inc in cCfg.includeDirectories { args.append("-I\{inc}") }
-	}
-	if _needsLibM() { args.append("-lm") }
-	if cCfg != null {
-		for lib in cCfg.libraries { args.append("-l\{lib}") }
-	}
-	return IO.execute(compiler, args) == 0
-}
-
-func _buildSharedLibraryPackage(
-	specs [SourceFileSpec],
-	cOut String,
-	soOut String,
-	externalRoots [String],
-	opts _CCompileOptions
-) Bool {
-	var parsed = loadAndParseSourcesAsync(specs)
-	if parsed.count == 0 {
-		_writeErr("error: no source files parsed for library\n")
-		return false
-	}
-	var withRoot [ModuleSourceInput] = [ModuleSourceInput("", Source(Range(), []), [])]
-	for p in parsed { withRoot.append(p) }
-	var res = analyzeModuleWithDiagnostics(withRoot, ".", AstStage.refCount, null)
-	if res.errors.count > 0 {
-		_printSemanticErrors(res.errors)
-		return false
-	}
-	var rootNode = if res.files.count > 0: res.files[0].root else: Source(Range(), [])
-	var cCode = generateCCodeSingle(rootNode, res.importedFiles, externalRoots, true)
-	if !_writeOutputTextFile(cOut, cCode) { return false }
-	return _compileSharedLib(cOut, soOut, opts)
 }
 
 func _resolveLocalIncludePath(incName String, baseDir String, includeDirs [String]) String {
@@ -2998,15 +2903,6 @@ func _compilePackageExecutableIncremental(opts _ExecBuildOptions) Bool {
 	if !res.ok { return false }
 	var cCfg = if opts.cCfg != null: opts.cCfg else: PackageCConfig()
 	return _linkExecutableFromObjs(res.objPaths, opts.binOutPath, (cCfg: cCfg, release: opts.release, debug: opts.debug))
-}
-
-func _astHasImports(root Node?) Bool {
-	if root == null || !(root is Source) { return false }
-	var src = root as Source
-	for stmt in src.body {
-		if stmt is Import { return true }
-	}
-	return false
 }
 
 func _combineSpecs(depSpecs [SourceFileSpec], pkgSpecs [SourceFileSpec]) [SourceFileSpec] {

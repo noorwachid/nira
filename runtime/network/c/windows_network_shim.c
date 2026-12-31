@@ -10,6 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__TINYC__)
+#define NIRA_NET_TLS
+#elif defined(_MSC_VER)
+#define NIRA_NET_TLS __declspec(thread)
+#else
+#define NIRA_NET_TLS _Thread_local
+#endif
+
+static NIRA_NET_TLS char g_net_err_buf[256];
 static volatile LONG nira_wsa_inited = 0;
 
 static void nira_net_ensure_wsa(void) {
@@ -59,7 +68,27 @@ static int32_t nira_net_sockaddr_extract(
 
 uint8_t* nira_net_strerror(int32_t err) {
 	int e = err < 0 ? -err : err;
-	return (uint8_t*)strerror(e);
+	if (e >= 10000) {
+		DWORD n = FormatMessageA(
+			FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+			NULL,
+			(DWORD)e,
+			MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+			g_net_err_buf,
+			(DWORD)sizeof(g_net_err_buf),
+			NULL
+		);
+		if (n > 0) {
+			while (n > 0 && (g_net_err_buf[n - 1] == '\r' || g_net_err_buf[n - 1] == '\n' || g_net_err_buf[n - 1] == ' ')) {
+				g_net_err_buf[--n] = '\0';
+			}
+			return (uint8_t*)g_net_err_buf;
+		}
+	}
+	const char* s = strerror(e);
+	if (s) snprintf(g_net_err_buf, sizeof(g_net_err_buf), "%s", s);
+	else snprintf(g_net_err_buf, sizeof(g_net_err_buf), "WSA error %d", e);
+	return (uint8_t*)g_net_err_buf;
 }
 
 int32_t nira_net_socket(int32_t family, int32_t socktype) {
@@ -77,6 +106,12 @@ void nira_net_close(int32_t fd) {
 	}
 }
 
+int32_t nira_net_shutdown_write(int32_t fd) {
+	if (fd < 0) return -EBADF;
+	if (shutdown((SOCKET)fd, SD_SEND) != 0) return -(int32_t)WSAGetLastError();
+	return 0;
+}
+
 int32_t nira_net_set_reuseaddr(int32_t fd, int32_t enabled) {
 	int val = enabled ? 1 : 0;
 	if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&val, sizeof(val)) != 0) {
@@ -85,9 +120,23 @@ int32_t nira_net_set_reuseaddr(int32_t fd, int32_t enabled) {
 	return 0;
 }
 
+int32_t nira_net_set_reuseport(int32_t fd, int32_t enabled) {
+	(void)fd; (void)enabled;
+	return -ENOSYS;
+}
+
 int32_t nira_net_set_nodelay(int32_t fd, int32_t enabled) {
 	int val = enabled ? 1 : 0;
 	if (setsockopt((SOCKET)fd, IPPROTO_TCP, TCP_NODELAY, (const char*)&val, sizeof(val)) != 0) {
+		return -(int32_t)WSAGetLastError();
+	}
+	return 0;
+}
+
+int32_t nira_net_set_keepalive(int32_t fd, int32_t enabled, int32_t delaySec) {
+	(void)delaySec;
+	int val = enabled ? 1 : 0;
+	if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_KEEPALIVE, (const char*)&val, sizeof(val)) != 0) {
 		return -(int32_t)WSAGetLastError();
 	}
 	return 0;
@@ -112,6 +161,46 @@ int32_t nira_net_set_recv_timeout_ms(int32_t fd, int32_t ms) {
 int32_t nira_net_set_send_timeout_ms(int32_t fd, int32_t ms) {
 	DWORD tv = (DWORD)(ms > 0 ? ms : 0);
 	if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv)) != 0) {
+		return -(int32_t)WSAGetLastError();
+	}
+	return 0;
+}
+
+int32_t nira_net_set_broadcast(int32_t fd, int32_t enabled) {
+	int val = enabled ? 1 : 0;
+	if (setsockopt((SOCKET)fd, SOL_SOCKET, SO_BROADCAST, (const char*)&val, sizeof(val)) != 0) {
+		return -(int32_t)WSAGetLastError();
+	}
+	return 0;
+}
+
+int32_t nira_net_set_multicast_ttl(int32_t fd, int32_t ttl) {
+	DWORD val = (DWORD)ttl;
+	if (setsockopt((SOCKET)fd, IPPROTO_IP, IP_MULTICAST_TTL, (const char*)&val, sizeof(val)) != 0) {
+		return -(int32_t)WSAGetLastError();
+	}
+	return 0;
+}
+
+int32_t nira_net_join_multicast(int32_t fd, uint8_t* groupAddr) {
+	if (fd < 0 || !groupAddr || !groupAddr[0]) return -EINVAL;
+	struct ip_mreq mreq;
+	memset(&mreq, 0, sizeof(mreq));
+	if (inet_pton(AF_INET, (const char*)groupAddr, &mreq.imr_multiaddr) != 1) return -EINVAL;
+	mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+	if (setsockopt((SOCKET)fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, (const char*)&mreq, sizeof(mreq)) != 0) {
+		return -(int32_t)WSAGetLastError();
+	}
+	return 0;
+}
+
+int32_t nira_net_leave_multicast(int32_t fd, uint8_t* groupAddr) {
+	if (fd < 0 || !groupAddr || !groupAddr[0]) return -EINVAL;
+	struct ip_mreq mreq;
+	memset(&mreq, 0, sizeof(mreq));
+	if (inet_pton(AF_INET, (const char*)groupAddr, &mreq.imr_multiaddr) != 1) return -EINVAL;
+	mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+	if (setsockopt((SOCKET)fd, IPPROTO_IP, IP_DROP_MEMBERSHIP, (const char*)&mreq, sizeof(mreq)) != 0) {
 		return -(int32_t)WSAGetLastError();
 	}
 	return 0;
@@ -319,6 +408,41 @@ int32_t nira_net_send_all(int32_t fd, uint8_t* buf, int64_t len) {
 		total += (int64_t)w;
 	}
 	return 0;
+}
+
+int64_t nira_net_try_send(int32_t fd, uint8_t* buf, int64_t len) {
+	if (fd < 0) return -EBADF;
+	if (!buf || len <= 0) return 0;
+	u_long nb = 1;
+	ioctlsocket((SOCKET)fd, FIONBIO, &nb);
+	int w = send((SOCKET)fd, (const char*)buf, (int)len, 0);
+	int err = (w == SOCKET_ERROR) ? WSAGetLastError() : 0;
+	nb = 0;
+	ioctlsocket((SOCKET)fd, FIONBIO, &nb);
+	if (w == SOCKET_ERROR) return -(int64_t)err;
+	return (int64_t)w;
+}
+
+int64_t nira_net_try_send_all(int32_t fd, uint8_t* buf, int64_t len) {
+	if (fd < 0) return -EBADF;
+	if (!buf || len <= 0) return 0;
+	u_long nb = 1;
+	ioctlsocket((SOCKET)fd, FIONBIO, &nb);
+	int64_t total = 0;
+	int err = 0;
+	while (total < len) {
+		int w = send((SOCKET)fd, (const char*)(buf + total), (int)(len - total), 0);
+		if (w > 0) { total += (int64_t)w; continue; }
+		err = (w == SOCKET_ERROR) ? WSAGetLastError() : WSAECONNRESET;
+		break;
+	}
+	nb = 0;
+	ioctlsocket((SOCKET)fd, FIONBIO, &nb);
+	if (total > 0) {
+		if (err == 0 || err == WSAEWOULDBLOCK) return total;
+		return -(int64_t)err;
+	}
+	return err != 0 ? -(int64_t)err : 0;
 }
 
 int32_t nira_net_udp_bind(uint8_t* host, int32_t port, int32_t* outFamily) {

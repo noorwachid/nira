@@ -55,39 +55,12 @@ class PassTypeCheck {
 		return "\{nodeKey(n)}"
 	}
 
-	func registerModuleTypes(modScope Scope, root Node) {
-		populateSignatures(modScope, root)
-	}
-
 	func populateModuleSignatures(scope Scope, roots [Node]) {
 		populateSignaturesForFiles(scope, roots)
 	}
 
 	func checkModuleFiles(scope Scope, roots [Node], filePaths [String]) {
 		checkFiles(scope, roots, filePaths)
-	}
-
-	func checkExternalTopDecls(scope Scope, roots [Node], filePaths [String]) {
-		var savedPath = ctx.currentFilePath
-		var f = 0
-		while f < roots.count {
-			var root = roots[f]
-			if root is Source {
-				ctx.currentFilePath = if f < filePaths.count: filePaths[f] else: ""
-				var src = root
-				var i = 0
-				while i < src.body.count {
-					var s = src.body[i]
-					if s is TypeAliasDecl || s is EnumDecl || s is ForeignDecl || s is Decl {
-						var checked = checkStmt(scope, s)
-						if checked != null { src.body[i] = checked }
-					}
-					i += 1
-				}
-			}
-			f += 1
-		}
-		ctx.currentFilePath = savedPath
 	}
 
 	func getMaterializedTopDecls() [Node] {
@@ -1148,17 +1121,40 @@ class PassTypeCheck {
 		}
 
 		if sym != null {
+			var ifaceQueue [SymbolInfo] = []
 			for it in cl.interfaces {
 				if it.type != null {
 					var iSym = ctx.resolveTypeSymbol(it.type, scope)
-					if iSym != null && iSym.kind == SymbolKind.interface && iSym.declNode != null && iSym.declNode is InterfaceDecl {
-						var idl = iSym.declNode as InterfaceDecl
-						for im in idl.members {
-							if im is FuncDecl {
-								var implMem = ctx.lookupMemberInType(sym, im.name)
-								if implMem == null || implMem.kind != SymbolKind.func {
-									ctx.reportError(cl.range, "class '\{cl.name}' does not implement interface method '\{idl.name}.\{im.name}'")
-								}
+					if iSym != null && iSym.kind == SymbolKind.interface {
+						ifaceQueue.append(iSym)
+					}
+				}
+			}
+			var visitedIfaces [String: Bool] = [:]
+			var iq = 0
+			while iq < ifaceQueue.count {
+				var curIface = ifaceQueue[iq]
+				iq += 1
+				var ikey = "\{ctx.joinModulePath(curIface.modulePath)}::\{curIface.name}"
+				if visitedIfaces.has(ikey) { continue }
+				visitedIfaces[ikey] = true
+				if curIface.declNode != null && curIface.declNode is InterfaceDecl {
+					var idl = curIface.declNode as InterfaceDecl
+					for im in idl.members {
+						if im is FuncDecl {
+							var implMem = ctx.lookupMemberInType(sym, im.name)
+							if implMem == null || implMem.kind != SymbolKind.func {
+								ctx.reportError(cl.range, "class '\{cl.name}' does not implement interface method '\{idl.name}.\{im.name}'")
+							}
+						}
+					}
+					var ids = curIface.getDeclScope()
+					var iLookupSc = if ids != null: ids else: scope
+					for p in idl.parents {
+						if p.type != null {
+							var pSym = ctx.resolveTypeSymbol(p.type, iLookupSc)
+							if pSym != null && pSym.kind == SymbolKind.interface {
+								ifaceQueue.append(pSym)
 							}
 						}
 					}
@@ -1175,6 +1171,12 @@ class PassTypeCheck {
 		var sym = scope.lookupLocal(iface.name)
 		if sym != null && sym.type != null {
 			iface.type = sym.type
+		}
+		for p in iface.parents {
+			if p.type != null {
+				var cp = ctx.canonicalizeType(p.type, scope)
+				if cp != null { p.type = cp }
+			}
 		}
 		var typeScope = if sym != null && sym.memberScope != null: sym.memberScope else: Scope(ScopeKind.typeBody, scope)
 		for m in iface.members {
@@ -3273,6 +3275,54 @@ class PassTypeCheck {
 					var canonMt = ctx.canonicalizeType(mt, msScope)
 					return (found: true, origOwner: curSym, matOwner: searchSym, memSym: direct, memberType: canonMt)
 				}
+			}
+
+			if curSym.declNode != null && curSym.declNode is InterfaceDecl {
+				var ifaceQueue [SymbolInfo] = []
+				var ds0 = curSym.getDeclScope()
+				var lookupSc0 = if ds0 != null: ds0 else: scope
+				var idl0 = curSym.declNode as InterfaceDecl
+				for p0 in idl0.parents {
+					if p0.type != null {
+						var pSym0 = ctx.resolveTypeSymbol(p0.type, lookupSc0)
+						if pSym0 != null && pSym0.kind == SymbolKind.interface {
+							ifaceQueue.append(pSym0)
+						}
+					}
+				}
+				var visitedI [String: Bool] = [:]
+				visitedI["\{ctx.joinModulePath(curSym.modulePath)}::\{curSym.name}"] = true
+				var iq = 0
+				while iq < ifaceQueue.count {
+					var curI = ifaceQueue[iq]
+					iq += 1
+					var ik = "\{ctx.joinModulePath(curI.modulePath)}::\{curI.name}"
+					if visitedI.has(ik) { continue }
+					visitedI[ik] = true
+					if curI.memberScope != null {
+						var msI = curI.memberScope
+						var directI = msI.lookupLocal(memberName)
+						if directI != null {
+							var mtI Type? = if directI.type != null: directI.type else: ctx.typeUnknown
+							var canonMtI = ctx.canonicalizeType(mtI, msI)
+							return (found: true, origOwner: curI, matOwner: curI, memSym: directI, memberType: canonMtI)
+						}
+					}
+					if curI.declNode != null && curI.declNode is InterfaceDecl {
+						var idlI = curI.declNode as InterfaceDecl
+						var dsI = curI.getDeclScope()
+						var lookupScI = if dsI != null: dsI else: scope
+						for pI in idlI.parents {
+							if pI.type != null {
+								var pSymI = ctx.resolveTypeSymbol(pI.type, lookupScI)
+								if pSymI != null && pSymI.kind == SymbolKind.interface {
+									ifaceQueue.append(pSymI)
+								}
+							}
+						}
+					}
+				}
+				break
 			}
 
 			if curSym.declNode != null && curSym.declNode is ClassDecl {
